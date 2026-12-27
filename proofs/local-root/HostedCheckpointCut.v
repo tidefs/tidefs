@@ -1,0 +1,218 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import Arith Bool List Lia.
+Import ListNotations.
+
+(* Install grants outlive per-lane executor slots. A publication turn needs
+   every grant to have rejoined and every earlier dependent edit delivered.
+   No read or dirty admission takes this exclusive grant. *)
+Inductive Gate := Installing (n : nat) | Publishing.
+Inductive Action := Place | Join | Checkpoint (earlier : nat) | Published | Read | Dirty.
+Definition step (gate : Gate) (a : Action) : option Gate :=
+  match gate, a with
+  | Installing n, Place => Some (Installing (S n))
+  | Installing (S n), Join => Some (Installing n)
+  | Installing O, Checkpoint O => Some Publishing
+  | Publishing, Published => Some (Installing O)
+  | _, Read | _, Dirty => Some gate
+  | _, _ => None
+  end.
+Theorem cut_needs_quiescence state earlier next :
+  step state (Checkpoint earlier) = Some next ->
+  state = Installing 0 /\ earlier = 0 /\ next = Publishing.
+Proof. destruct state as [[|n]|], earlier; simpl; try discriminate. intros H. inversion H. auto. Qed.
+Theorem no_interleaved_install : step Publishing Place = None.
+Proof. reflexivity. Qed.
+Theorem independent_progress state :
+  step state Read = Some state /\ step state Dirty = Some state.
+Proof. destruct state as [[|n]|]; split; reflexivity. Qed.
+Definition outstanding_after_completion (remaining position : nat) :=
+  if position <? remaining then Nat.pred remaining else remaining.
+Theorem unrelated_completion_has_no_effect remaining position :
+  remaining <= position -> outstanding_after_completion remaining position = remaining.
+Proof. intros H. unfold outstanding_after_completion. apply Nat.ltb_ge in H. now rewrite H. Qed.
+Theorem related_completion_reduces remaining position :
+  position < remaining -> S (outstanding_after_completion remaining position) = remaining.
+Proof. intros H. unfold outstanding_after_completion. rewrite (proj2 (Nat.ltb_lt _ _) H). lia. Qed.
+Print Assumptions cut_needs_quiescence.
+Print Assumptions related_completion_reduces.
+
+(* One already sealed singleton may lend one placement, not publication,
+   to a later funded overwrite. The install remains held after the first
+   selector leaves. No successor contributes to that selector's evidence. *)
+Module DisjointFollower.
+Record cut := Cut { ticket : nat; root : nat; busy : bool; placed : nat }.
+Definition issue c n disjoint funded :=
+  if busy c && (placed c =? 0) && disjoint && funded && (0 <? n) && (n <=? 3)
+  then Some (Cut (ticket c) (root c) true n) else None.
+Definition exact c generation := root c + S (placed c) =? generation.
+Definition leave c := Cut (ticket c) (root c) false (placed c).
+Definition fresh c := negb (busy c) && (placed c =? 0).
+Theorem no_second_turn c n d f c' : issue c n d f = Some c' ->
+  busy c = true /\ d = true /\ f = true /\ placed c = 0 /\ ticket c' = ticket c /\
+  root c' = root c /\ fresh (leave c') = false /\ exact c' (root c + S n) = true.
+Proof.
+  unfold issue. destruct (_ && _) eqn:E; [|discriminate].
+  intro Q. inversion Q; subst. rewrite !andb_true_iff, Nat.eqb_eq, Nat.ltb_lt, Nat.leb_le in E.
+  unfold fresh, leave, exact. cbn. rewrite Nat.eqb_refl. destruct n; [lia|]. cbn. tauto.
+Qed.
+Theorem exact_not_lower_bound c n : exact c n = true -> n = root c + S (placed c).
+Proof. unfold exact. rewrite Nat.eqb_eq. auto. Qed.
+Print Assumptions no_second_turn.
+Print Assumptions exact_not_lower_bound.
+End DisjointFollower.
+
+(* The converse: a volume can buy one canonical turn across the sole
+   pre-selector file WRITE. The weak reservation must have the same owner
+   and incarnation throughout. Nobody can spend a dead grant as a new one. *)
+Module PriorFile.
+Record hold := Held { owner : nat; birth : nat; preparing : bool }.
+Definition exact a b := (owner a =? owner b) && (birth a =? birth b)
+                       && preparing a && preparing b.
+Definition allow a peers independent singleton :=
+  match peers with
+  | (b :: nil)%list => exact a b && independent && singleton
+  | _ => false
+  end.
+Theorem bind a peers i s : allow a peers i s = true ->
+  peers = (a :: nil)%list /\ preparing a = true /\ i = true /\ s = true.
+Proof.
+  destruct peers as [|b [|c tl]]; try discriminate.
+  destruct a as [o t p], b as [o' t' p']. unfold allow, exact. cbn.
+  rewrite !andb_true_iff, !Nat.eqb_eq. intros [[[ [ [H T] P] Q] I] S].
+  subst. repeat split; reflexivity.
+Qed.
+Theorem same_handle_during_selection a first second :
+  allow a first true true = true -> allow a second true true = true -> first = second.
+Proof. intros H G. apply bind in H. apply bind in G. intuition congruence. Qed.
+Print Assumptions bind.
+Print Assumptions same_handle_during_selection.
+End PriorFile.
+
+(* The export-rebake predecessor remains singleton-only. An ordinary
+   metadata cut can use a separate two-copy predecessor with obligatory
+   handoff, never the named-volume inventory exception. Assume the Store
+   authenticates both members, and binds them to the original digest. *)
+Module FileRoster.
+Inductive roster := Single | Mirror.
+Inductive route := Ordinary | PairHandoff | Refuse.
+Definition select (r : roster) (local quiet partial : bool) :=
+  if local && quiet && negb partial then
+    match r with Single => Ordinary | Mirror => PairHandoff end
+  else Refuse.
+Definition terminal (where_ : route) (live left right handoff : bool) :=
+  match where_ with
+  | Refuse => false
+  | Ordinary => live && left
+  | PairHandoff => live && left && right && handoff
+  end.
+Theorem mirror_needs_both local quiet partial live left right handoff :
+  terminal (select Mirror local quiet partial) live left right handoff = true ->
+  local = true /\ quiet = true /\ partial = false /\ live = true /\
+  left = true /\ right = true /\ handoff = true.
+Proof.
+  unfold select. destruct (local && quiet && negb partial) eqn:E; try discriminate.
+  unfold terminal. rewrite !andb_true_iff, negb_true_iff in E. rewrite !andb_true_iff. tauto.
+Qed.
+Theorem partial_refuses r local quiet : select r local quiet true = Refuse.
+Proof. unfold select. now rewrite andb_false_r. Qed.
+Print Assumptions mirror_needs_both.
+Print Assumptions partial_refuses.
+End FileRoster.
+
+Module FullMemberCompletion.
+(* A singleton selector may issue full sync rather than data-only. On a
+   strict mirror, the last full sync covers the attached replacement, not
+   just the selector. The stamps are live only until the cut returns. *)
+Inductive phase := Prepared | DataChoice | FullChoice | BothAttached.
+Definition covers (done : phase) (members : nat) :=
+  match done with FullChoice => Nat.eqb members 1 | BothAttached => Nat.eqb members 2
+                | _ => false end.
+Definition exact (done : phase) (sealed live : list nat) (same_ticket quiet : bool) :=
+  if list_eq_dec Nat.eq_dec live sealed
+  then covers done (length sealed) && same_ticket && quiet else false.
+Lemma rejoin done sealed live same_ticket quiet :
+  exact done sealed live same_ticket quiet = true ->
+  sealed = live /\ covers done (length sealed) = true /\ same_ticket = true /\ quiet = true.
+Proof.
+  unfold exact. destruct (list_eq_dec Nat.eq_dec live sealed); [|discriminate].
+  rewrite !andb_true_iff. intuition congruence.
+Qed.
+Lemma no_late_append done sealed live same_ticket quiet :
+  sealed <> live -> exact done sealed live same_ticket quiet = false.
+Proof. unfold exact. destruct (list_eq_dec Nat.eq_dec live sealed); congruence. Qed.
+Lemma data_only sealed live same_ticket quiet :
+  exact DataChoice sealed live same_ticket quiet = false.
+Proof. unfold exact. destruct (list_eq_dec Nat.eq_dec live sealed); reflexivity. Qed.
+Print Assumptions rejoin.
+Print Assumptions no_late_append.
+Print Assumptions data_only.
+End FullMemberCompletion.
+
+Module SiblingFile.
+(* Identical logical inode numbers across different engines are ordinary.
+   Compare the dataset identities; the lower certificate must still bind
+   the same outstanding write and exclude its ranges and subject keys. *)
+Record ready := { older : nat; root : nat; held : nat; prior : nat;
+                  staged_only : bool; empty_buffers : bool; quiet : bool }.
+Definition offer (r : ready) := negb (Nat.eqb (older r) (root r)) &&
+  Nat.eqb (held r) (prior r) && staged_only r && empty_buffers r && quiet r.
+Inductive answer := Wait | Fenced | Durable.
+Definition admit (r : ready) (posted full : bool) :=
+  if offer r && posted then if full then Durable else Fenced else Wait.
+Lemma separates r p f : admit r p f = Durable ->
+  older r <> root r /\ held r = prior r /\ staged_only r = true /\
+  empty_buffers r = true /\ quiet r = true /\ p = true /\ f = true.
+Proof.
+  unfold admit. destruct (offer r && p) eqn:E; [destruct f|]; try discriminate.
+  unfold offer in E. rewrite !andb_true_iff, negb_true_iff, Nat.eqb_neq, Nat.eqb_eq in E.
+  intuition.
+Qed.
+Lemma no_fallback r f : admit r false f = Wait.
+Proof. unfold admit. rewrite andb_false_r. reflexivity. Qed.
+Lemma uncertain r : offer r = true -> admit r true false = Fenced.
+Proof. intro H. unfold admit. rewrite H. reflexivity. Qed.
+Print Assumptions separates.
+Print Assumptions no_fallback.
+Print Assumptions uncertain.
+End SiblingFile.
+
+Module TicketPolicy.
+(* A submission can lose liveness at any boundary; the original ticket
+   can only lose authority, never turn into a different kind of ticket. *)
+Definition fallback (ordinary alive posted : bool) := ordinary && alive && negb posted.
+Definition import_fenced (selected checked : bool) := selected && negb checked.
+Lemma sibling_decline alive posted : fallback false alive posted = false.
+Proof. reflexivity. Qed.
+Lemma lost ordinary posted : fallback ordinary false posted = false.
+Proof. destruct ordinary; reflexivity. Qed.
+Lemma late_check : import_fenced true false = true.
+Proof. reflexivity. Qed.
+Print Assumptions sibling_decline.
+Print Assumptions lost.
+Print Assumptions late_check.
+End TicketPolicy.
+
+Module UnissuedPlan.
+(* Only the typed successor can cross a clean decline. The physical price
+   and any frontier supplied to the encoding closure do not cross it. *)
+Inductive attempt := Refused | Sent | Failed.
+Inductive result := Hold | Stop | Collect | Guarded (candidate credit : nat).
+Definition decide a (live ordinary authority : bool) (root fresh : nat) :=
+  match a with
+  | Failed => Stop
+  | Sent => Collect
+  | Refused => if live && authority then
+                 if ordinary then Guarded root fresh else Hold
+               else Stop
+  end.
+Lemma only_unissued a l o ok x y r c : decide a l o ok x y = Guarded r c ->
+  a = Refused /\ l = true /\ o = true /\ ok = true /\ r = x /\ c = y.
+Proof. destruct a,l,o,ok; simpl; intros H; inversion H; auto 8. Qed.
+Lemma no_second_issue l o ok x y : decide Sent l o ok x y = Collect.
+Proof. reflexivity. Qed.
+Lemma refusal_preserves_head x y : decide Refused true false true x y = Hold.
+Proof. reflexivity. Qed.
+Print Assumptions only_unissued.
+Print Assumptions no_second_issue.
+Print Assumptions refusal_preserves_head.
+End UnissuedPlan.

@@ -5,6 +5,8 @@ import hashlib
 import os
 import signal
 import subprocess
+import threading
+import time
 import sys
 from pathlib import Path
 
@@ -89,6 +91,19 @@ elif kind == 'write':
         assert independent_write_lock(fault) == 'conflict'
     assert os.write(fd, contents['fault']) == 4096
     if cut:
+        def stop_at_injection():
+            child = os.pidfd_open(int(owner[0]))
+            try:
+                for _ in range(1200):
+                    if (Path(owner[1]) / 'arrived').exists():
+                        signal.pidfd_send_signal(child, signal.SIGKILL)
+                        return
+                    time.sleep(.01)
+                raise AssertionError('no provider cut')
+            finally:
+                os.close(child)
+        gate = threading.Thread(target=stop_at_injection)
+        gate.start()
         try:
             os.close(fd)
         except OSError as error:
@@ -96,6 +111,8 @@ elif kind == 'write':
             print(f'target close: {errno.errorcode[error.errno]}', flush=True)
         else:
             raise AssertionError('target close acknowledged before member cut')
+        gate.join()
+        assert (Path(owner[1]) / 'arrived').exists()
         sys.exit(0)
     expect_eio('target close', lambda: os.close(fd))
     if stage == 'write':

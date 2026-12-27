@@ -1,12 +1,226 @@
 # Foreground storage redesign: independent placement, ordered durability
 
-**Status: design proposal, not implemented.** The current TideFS path was
+**Status: integration in progress, not performance qualified.** The original path was
 traced at `fafc6997cfe2e14b0e6f717aca7f7632e12c8001`. The private
 host-worker experiment and the installed baselines below are separate
 results. This design changes where work and authority sit. It does not
 reduce the durability contract or change deployed Pools.
 
 ## Succession design and acceptance
+
+### Integrate the mounted transaction, not a second pilot
+
+At `f3e628449d`, file and named-volume publication already meet at
+`PoolRuntime::try_select_shared_checkpoint` and the Pool's canonical root.
+Keep that decision. A file contributes names, inode versions, dirty ranges
+and intent obligations. A volume contributes geometry, ranges and flush
+order. A prepared body has neither the authority nor the information to
+reply to either caller. Moving the whole mutable owner to an I/O thread
+would still exclude the next edit; giving each mount its own workers would
+still multiply queues and memory with the number of mounts.
+
+One imported Pool instead reserves slots in the host's READ and WRITE
+services. All its datasets draw from those same slots. Reserve service for
+barriers independently of bulk traffic. Charge the largest allowed input,
+result and descriptors per slot, not just a thread. A private connected
+socket identifies the reservation and a monotonic number identifies its
+use. The service receives immutable bytes or exact positioned ranges and
+the retained import description, never an instruction to reopen a Pool.
+Before the first slot, both sides must agree on lane operations, packet
+sizes, image size and the complete barrier protocol. Reject a stale
+provider or repeated socket rather than retrying work on another lane.
+The provider releases its member rights before reporting a terminal result.
+Loss of a result poisons that use, not permission to retry a write. Import
+exclusion must survive outstanding rights even if the submitting owner dies.
+The owner checks returned bytes against the original expectation. A checksum
+returned by the provider alone is not that expectation.
+
+Park replies on the existing FUSE poll loop. Preserve the dirty image for
+reads while the close owns its exact generation. A different edit can spend
+only credit above all accepted writes and their remaining settlement costs.
+Seal a finite frontier without waiting for a peer; protect old locations
+through the last reader, publication and retirement. Only verified exact
+dependencies, followed by the selecting barrier, confer durability. Neither
+the workers nor the in-memory reservation table participate in recovery.
+No alternate on-disk development format is a fallback.
+
+Reject this change if a held member barrier prevents an unrelated buffered
+write, second-handle readback or cold verified read with credit available;
+if a failed close moves its error to a later sync; or if releasing, killing
+or replacing an owner permits stale results, partial selection or early
+reuse. Repeat across mounts and owner processes at one and two lane workers.
+On small hosts throttle parallel work before exhausting completion space;
+at high fanout measure the shared admission and single publication costs.
+Compare the installed path with stock and OpenZFS through sync **and** cold
+recovery. Parallel progress cannot justify a slower serial archive, shifted
+replay cost, or an untimed filesystem pass.
+
+### What crosses the process boundary
+
+The managed local Linux mount registers its existing imported Pool with
+one host service. Named mounts on that owner share the registration. The
+service also accepts registrations from other local owners. The first
+client can start it by private re-exec of the installed binary. No other
+installation, device search or Pool import is involved. `tidefsd <pool>`
+remains the control owner. The `tidefs-io` process cannot grant a write,
+resolve a dataset, choose another location, repair a receipt or publish
+a root on its own.
+
+The host here means one trusted `/run/tidefs/host-io` runtime directory.
+The host holds an exclusive lock there. Each client verifies the service
+peer, and the service verifies clients. Isolated runtime directories do
+not provide a common service. Failure to establish the required service
+fails startup, rather than silently creating a private mount executor.
+Registration uses a versioned private protocol, not the storage format.
+A surviving incompatible service cannot interpret a new request as an old
+one. Drain its users and let it exit before rolling out an incompatible
+binary. A service PID is an observation, never a lifetime or fencing token.
+
+| Work | What the worker gets | What stays with the owner |
+|---|---|---|
+| READ | Positioned member ranges or an immutable projection of resident data | Handle, overlay and EOF, expected identities, eligibility to retain a verified frame, cache invalidation and reply |
+| WRITE input | A sealed request image | Independent digest, witness check, permissions, append, accounting and dirty acceptance |
+| WRITE placement | Exact offsets and framed bytes from a paid reservation | Live placement history, unused space, dependent names, new birth and retirement |
+| Barrier | Ordered comparisons, writes, sync and readback for one stage | Selection ticket, exact predecessor and dependency set, permission to issue the next stage or acknowledge the caller |
+| Scrub, trim, rebalance | Separately admitted reads, an eligible paid replica replacement on Scrub and a reserved copy destination on Rebalance | Classification, receipt publication, discard eligibility, relocation plan, readback and selection |
+
+A registration reserves connected slots, not threads. READ, WRITE input
+and placement each get one to eight ports per Pool. The barrier and each
+maintenance lane get one per Pool. Each host lane admits at most 128
+ports. The normal image limit is 512 KiB. A large file layout or plain
+chunk can borrow one wider slot per import (at most 1 MiB plus 8 KiB for
+framing and receipt). This does not raise request or WRITE limits. Extra
+workers compete for Pool and node capacity without pinning CPUs.
+Exhausting an optional compute
+permit does not move a storage job onto a CPU queue. The native FUSE loop
+polls replies, cancellation and carrier loss. It retains a bounded request
+when an earlier namespace operation would otherwise block dispatch. It
+cannot selectively pull a READ past arbitrary unread kernel requests.
+
+A busy READ port between records leaves the already verified rows, stamps
+and charged assembly with the request. A stale view restarts the read;
+a failed verification does not. After verification, an automatic access
+time can enter the new group while a previous root is being selected.
+The caller sees the new time, but the old acknowledgement covers only
+the sealed one. An empty read, cancellation, `O_NOATIME` or a kernel
+read-before-write loan must not consume a pending relatime update.
+
+### Which operation can finish first?
+
+A file's `write` can finish when the owner has accepted and funded its
+bytes. A later read must include those bytes even if a close has pinned
+the old image. `FLUSH` still waits for the required content seal and
+returns its error. A verified seal alone does not publish an inode.
+`fsync`, directory and mount sync retain their own dirty boundaries. A
+synchronous write retains the accepted count until its sync succeeds.
+A checkpoint that receives a clean refusal before handoff can reuse its
+signed dependency list and typed Pool root. The guarded publisher prices
+its own physical work and uses fresh member frontiers. A turn admitted
+ahead of an unrelated file has no right to take this fallback.
+
+A replacement rename binds both parents and both entries, checks the
+open victim again and distinguishes refusal before selection from failure
+after selection. A fresh required orphan record and its receipt follow
+the verified root. They are not dependencies that can be installed first.
+
+The ordinary paid close appends a complete replayable prefix with its
+stop. It cannot skip an earlier unverified append. A disjoint install on
+a raw singleton can instead use a reserved gap outside that prefix. An
+already materialized root file or a separate eligible volume can overtake
+one such unselected file in another dataset. The publisher must hold the
+original reservation and prove disjoint keys, addresses, births and
+credit. If the root would need additional staging or a different
+publisher, wait. Never turn this refusal into a guarded append. In the
+opposite direction a funded overwrite can sometimes transfer bytes while
+a root is selecting. It cannot select until the earlier decision finishes.
+Neither case changes the recovery order.
+
+On one receiver, a direct file sync can start its paid seal behind one
+already selecting disjoint sync. It cannot issue another checkpoint or
+return success or failure ahead of that sync. For a cold, single-grain
+replacement, verify the old allocation through READ even if every byte
+is overwritten. Recheck both the manifest and the leaf receipt at the
+owner. On a matching WRITE terminal, release only the execution slot;
+keep the exact image and reservation through the ordered selection. No
+second install is implied. A pressure cut admits new writes only after
+freezing its epoch and identifying the live publisher. An abandoned
+obligation is not a frozen epoch.
+
+The raw inventory bounds the detached chain to 128 additions and 16 MiB
+of recovery data. Refill uses a retaining inventory checkpoint. The
+maintenance caller can release the mutable owner during verification and
+member I/O because this turn moves no live record, has exclusive physical
+custody and protects every existing claim. It must rejoin that same
+member, generation and credit floor. A timeout does not release a member
+claim. Failure after possible effects fences the shared import. A clean
+unwritten refusal requires positive evidence, not merely a failed syscall.
+
+### What happens when a close or maintenance job runs out of room?
+
+A file seal can meet the mutation count limit. A named filesystem can
+also require an immediate commit even below that limit. Keep the verified
+file binding in its original commit group until the other installations
+finish. If the first waiter is gone, a later close can drive the same
+obligation. So can the next write, before the owner admits it. Dropping a
+waiter does not erase the group's publication debt or roll back earlier
+writes. Cancelling that write cannot cancel an already posted selection.
+
+A successful flush need not clean an adapter's sync ranges. On a normal
+buffered release without a flush request, the engine can retire a linked
+handle under the owner after ruling out a remaining seal and an unpaid
+commit. On loss or timeout, retire only session state. Neither an old
+range nor an orphan gives cleanup permission to start another write.
+
+Maintenance uses the same admission interlock, with three different
+proofs. None can count the next physical window as free ahead of time.
+
+* A retaining fold can preserve grants above a checked floor. The owner
+  freezes the inventory and the price, not a second list of all occupied
+  addresses. The management caller sorts retained ranges once and intersects
+  free space with the predecessor's replay and metadata exclusions. A
+  no-space result can suppress the same quote but grants no births. A moving
+  repack requires a quiescent window with no competing grants or read
+  pins. Rebalance reads a planned source. On an eligible raw singleton,
+  the worker uses the same sealed image with the new header and trailer
+  to write that reserved destination. The management caller stages any
+  remaining copies and inventory outside the mutable owner. The publisher
+  checks the original root and receipt again before switching selectors.
+* A mounted mirror repair first compares both replicas. A clean source
+  and a corrupt target are necessary but not sufficient. The owner checks
+  the live and retained roots, reserves the replacement generation and
+  persists a pending death for the bad replica's old physical record
+  before it lends the new append to Scrub. This adds a target barrier to
+  eligible detached repairs. The worker cannot change the good copy,
+  supersede the old receipt or authorize reuse. The owner still verifies
+  the exact record, syncs and reads back the target, publishes and
+  reconciles the replacement. Loss of an issued write fences the import.
+  A proven pre-publication refusal can retry only the same transition.
+* Trim observations identify candidates. Neither a read completion nor
+  the number of bytes inspected is evidence that bytes were discarded or
+  can safely be reused.
+
+### Qualification boundary
+
+* The asynchronous cases require eligible layouts, bounded frames and
+  verified evidence. The ordinary guarded algorithms remain necessary for
+  unsupported geometry, transformations, and commits outside the funded
+  bounds. They are not interchangeable with a busy port or a lost result.
+* The changed-row planner does not make the entire manifest incremental.
+  The flat authenticated transcripts and predecessor index are still a
+  cost. A retaining fold still examines the predecessor. Qualified mirror
+  reads do not authorize a new mirror repair or relocation publisher.
+* Test [member failure and owner cuts](../../validation/mounted-close-member-write-failure/README.md)
+  separately from [capacity sharing](../../validation/mounted-host-capacity/README.md).
+  A shared PID alone establishes neither routing nor progress. Hold the
+  actual operation, observe the independent reply and exact service
+  activity before release, and verify recovery from a fresh owner.
+* A sequential extractor can still wait once per file even if concurrent
+  requests progress. Count the actual member waits and compare against
+  [the whole archive journey](../../validation/source-tree-slice/linux-7.0-full-owner-cut-comparison.md).
+  Do not move an error from close to sync to meet that comparison.
+
+The following trial notes describe the named revisions, not a result
+for this integration.
 
 ### Keep fixed-read range assembly
 

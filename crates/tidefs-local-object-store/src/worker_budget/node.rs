@@ -12,7 +12,7 @@ use super::WorkerBudget;
 
 #[derive(Debug)]
 pub(super) struct SlotSet {
-    // Keep the shared policy lock until the last worker permit and owner exit.
+    // Retain the directory (and explicit policy lock, if any) to last use.
     _directory: File,
     slots: Vec<File>,
     // An open description can lock itself again; first claim its local bit.
@@ -56,6 +56,32 @@ impl SlotSet {
         Ok(Some(Self { _directory: directory, slots, held: AtomicU32::new(0) }))
     }
 
+    /// Root-only ephemeral worker identities in the provider's private
+    /// directory. Never create an administrator policy or take a lock on
+    /// the provider's lifetime lock. Unequal CPU views use nested suffixes
+    /// of the same names, so their last, non-optional slot always agrees.
+    pub(super) fn automatic(path: &Path, count: usize) -> io::Result<Self> {
+        let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+        let directory = File::from(open(path, flags | OFlags::DIRECTORY, Mode::empty())?);
+        let directory_meta = directory.metadata()?;
+        if directory_meta.uid() != 0 || directory_meta.mode() & 0o077 != 0 {
+            return Err(io::Error::other("untrusted automatic host worker directory"));
+        }
+        let max = usize::from(WorkerBudget::MAX_WORKERS);
+        let mut slots = Vec::with_capacity(count.min(max));
+        for index in max.saturating_sub(count)..max {
+            let name = format!("worker-{index}");
+            let file = File::from(openat(&directory, name.as_str(), flags | OFlags::CREATE,
+                Mode::RUSR | Mode::WUSR)?);
+            let meta = file.metadata()?;
+            if !meta.is_file() || meta.uid() != 0 || meta.mode() & 0o077 != 0 || meta.nlink() != 1 {
+                return Err(io::Error::other("untrusted automatic host worker slot"));
+            }
+            slots.push(file);
+        }
+        Ok(Self { _directory: directory, slots, held: AtomicU32::new(0) })
+    }
+
     pub(super) fn len(&self) -> usize {
         self.slots.len()
     }
@@ -64,9 +90,9 @@ impl SlotSet {
         self.try_reserve_in(count, &self.slots)
     }
 
-    pub(super) fn try_reserve_optional(&self) -> Option<u32> {
+    pub(super) fn try_reserve_optional(&self, count: usize) -> Option<u32> {
         let (_, optional) = self.slots.split_last()?;
-        self.try_reserve_in(1, optional)
+        self.try_reserve_in(count, optional)
     }
 
     fn try_reserve_in(&self, count: usize, slots: &[File]) -> Option<u32> {

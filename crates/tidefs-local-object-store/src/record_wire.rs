@@ -149,6 +149,13 @@ pub(crate) fn encode_header(dst: &mut [u8; RECORD_HEADER_LEN], record: Header) {
     write_u64(&mut dst[40..48], header_checksum);
 }
 
+/// Only a negative guard at a raw-window boundary. Even a damaged header
+/// naming the new epoch must not be mistaken for bytes of a foreign era.
+/// A match is not authentication: decode and verify the whole record.
+pub(crate) fn observed_window_epoch(src: &[u8; RECORD_HEADER_LEN]) -> u64 {
+    read_u64(&src[88..96])
+}
+
 pub(crate) fn decode_header(
     src: &[u8; RECORD_HEADER_LEN],
     raw_receipt_key: impl FnOnce() -> Option<[u8; 32]>,
@@ -174,7 +181,7 @@ pub(crate) fn decode_header(
         ));
     }
     let compression_algorithm = src[14];
-    let raw_window_epoch = read_u64(&src[88..96]);
+    let raw_window_epoch = observed_window_epoch(src);
     if src[15] > 2 || (version != RECORD_FORMAT_VERSION && (src[15] != 0 || raw_window_epoch != 0))
     {
         return Err(HeaderError::Corrupt("reserved header bytes are not zero"));

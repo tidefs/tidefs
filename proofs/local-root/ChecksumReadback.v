@@ -24,6 +24,22 @@ Section OrderedReadback.
     first_error (left ++ right) = first_of (first_error left) (first_error right).
   Proof. induction left as [|[e|] tail IH]; simpl; auto. Qed.
 
+  (* Width refusal has not run the verifier. A completed verifier's
+     first error is final; do not retry it as an admission failure. *)
+  Definition complete_or_inline records (completed : option (option Error)) :=
+    match completed with
+    | Some result => result
+    | None => first_error (map verify records)
+    end.
+
+  Lemma refused_width_uses_physical_order records :
+    complete_or_inline records None = first_error (map verify records).
+  Proof. reflexivity. Qed.
+
+  Lemma completed_failure_is_final records error :
+    complete_or_inline records (Some (Some error)) = Some error.
+  Proof. reflexivity. Qed.
+
   Theorem bounded_waves_match_serial (waves : list (list Record)) :
     first_error (map verify (concat waves)) =
     fold_right (fun wave later => first_of (first_error (map verify wave)) later)

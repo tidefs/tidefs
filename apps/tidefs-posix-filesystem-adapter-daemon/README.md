@@ -4,6 +4,12 @@ Library carrier connecting Linux FUSE requests to the TideFS VFS engine and
 Pool-backed local filesystem. Operators reach it through `tidefsctl pool
 mount`; this package's binary is not a second mount entrypoint.
 
+The local Linux session parks replies in
+[`foreground.rs`](src/fuse_vfs_adapter/foreground.rs). The imported
+Pool, not the individual session, owns the host I/O registration. See
+[request and publication ownership](../../docs/design/foreground-storage-redesign.md#what-crosses-the-process-boundary)
+for the boundary between the shared workers and `tidefsd`.
+
 ## Authority
 
 Use this README for orientation only. Current behavior and status live in:
@@ -11,7 +17,7 @@ Use this README for orientation only. Current behavior and status live in:
 - source handlers under `src/` and mounted/runtime tests under `tests/`;
 - FUSE boundary policy in `docs/FUSE_ADAPTER_CONTRACT_ASSUMPTIONS.md`;
 - workflow and artifact authority in `docs/GITHUB_CI.md`;
-- live GitHub issues and pull requests.
+- ongoing work in the [product backlog](../../docs/PRODUCT_BACKLOG.md).
 
 Do not use this app README as an operation matrix, xfstests scorecard, errno
 table, writeback/cache capability manual, or runtime proof.

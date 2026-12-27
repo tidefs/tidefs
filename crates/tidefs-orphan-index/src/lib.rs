@@ -293,6 +293,19 @@ impl OrphanIndex {
         )
     }
 
+    /// Size of the committed log, excluding uncommitted changes. This
+    /// does not allocate or compute any checksums.
+    #[must_use]
+    pub fn encoded_log_size(&self) -> Option<usize> {
+        self.len().checked_mul(LOG_RECORD_SIZE)?.checked_add(12)
+    }
+
+    /// Includes one new committed row without changing this index.
+    #[must_use]
+    pub fn encoded_log_size_with(&self, inode: u64) -> Option<usize> {
+        self.encoded_log_size()?.checked_add(if self.contains(inode) { 0 } else { LOG_RECORD_SIZE })
+    }
+
     /// Encode the entire index as an append-only log buffer.
     ///
     /// Format: `[u32 LE entry_count][u64 LE watermark_position][entries...]`
@@ -302,13 +315,12 @@ impl OrphanIndex {
     /// On crash, `recover_from_log()` scans and verifies each record.
     #[must_use]
     pub fn encode_log(&self) -> Vec<u8> {
-        let inode_ids: Vec<u64> = self.iter().collect();
         // Format: 4-byte count | 8-byte watermark position | entries...
-        let mut buf = Vec::with_capacity(12 + inode_ids.len() * LOG_RECORD_SIZE);
-        let count: u32 = inode_ids.len() as u32;
+        let mut buf = Vec::with_capacity(self.encoded_log_size().expect("addressable orphan log"));
+        let count: u32 = self.len() as u32;
         buf.extend_from_slice(&count.to_le_bytes());
         buf.extend_from_slice(&self.watermark.position.to_le_bytes());
-        for inode_id in inode_ids {
+        for inode_id in self.iter() {
             let enc = inode_id.to_le_bytes();
             buf.extend_from_slice(&enc);
             let csum = Self::entry_checksum(&enc);

@@ -85,6 +85,16 @@ pub(crate) struct EncodedMap {
     pub pages: Vec<Vec<u8>>,
 }
 
+impl EncodedMap {
+    /// The transaction manifest lists a map's leaves immediately before its root.
+    pub(crate) fn objects(&self) -> impl Iterator<Item = (bool, &[u8])> {
+        self.pages
+            .iter()
+            .map(|page| (true, page.as_slice()))
+            .chain(std::iter::once((false, self.root.as_slice())))
+    }
+}
+
 pub(crate) fn encode_storage(inode: InodeId, birth: u64, map: &ExtentMap) -> Result<EncodedMap> {
     let mut body = Vec::new();
     map.serialize_tracking(&mut body).map_err(|_| corrupt())?;

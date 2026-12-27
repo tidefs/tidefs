@@ -1,0 +1,1265 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+use super::{
+    ContentLayout, ContentManifestObject, DatasetId, DirectManifestCacheReport, FileSystemError,
+    FilesystemObjectKeyspace, InodeId, OpenFileRead, OpenFileReadCharge, OpenReadView, OpenReadViews,
+    PoolDatasetOwner, SharedPoolDatasetOwner,
+};
+use crate::content::hosted_read::{self, Chunk};
+use crate::content::FileContentIdentity;
+use crate::write_buffer::DirtyReadPlan;
+use std::io::{self, Write};
+use std::ops::Range;
+use std::os::fd::{AsFd, BorrowedFd};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, TryLockError, Weak};
+use tidefs_cache_core::BudgetCategory;
+use tidefs_local_object_store::host_io::{Completion, HostIo, Image, Lane, MAX_IMAGE, Pending as HostPending};
+use tidefs_local_object_store::pool::{HostedMemberPost, HostedMemberRead, HostedMemberRecord, HostedReadStamp};
+use tidefs_local_object_store::{IntegrityDigest64, ObjectKey, StoreError};
+use tidefs_types_vfs_core::Errno;
+
+/// A reply may linearize on this accepted interval. It is not a clean
+/// cache fill and has no physical placement or durability implication.
+pub struct HostedOverlay {
+    input: tidefs_vfs_engine::WriteImage,
+    range: Range<usize>,
+}
+
+impl HostedOverlay {
+    pub fn image(&self) -> &Image {
+        self.input.backing::<tidefs_local_object_store::host_io::RetainedInput>()
+            .expect("captured transferable extent").image()
+    }
+    pub fn range(&self) -> Range<usize> { self.range.clone() }
+    pub fn bytes(&self) -> &[u8] { &self.input[self.range.clone()] }
+}
+
+/// A bounded admission decision, before the caller parks a FUSE reply.
+pub enum HostedReadPost {
+    Overlay(HostedOverlay),
+    /// A snapshot of dirty data and zeros only. The original source
+    /// cannot be modified by the provider, even before the length seal.
+    Sparse(HostPending),
+    Pending(HostedRead),
+    Ready(HostedReadData),
+    Busy,
+    Unsupported,
+}
+
+/// A pending step can switch descriptors or temporarily have none.
+/// Every other outcome retires this continuation.
+pub enum HostedReadPoll {
+    Pending,
+    Ready(HostedReadData),
+    /// The exact representation would not fit the hosted path. Only the
+    /// guarded compatibility reader may retry it, without partial data.
+    Replan,
+    /// The captured view or indexed birth changed. Rebind the hosted path.
+    Stale,
+    Cancelled,
+}
+
+/// Verified bytes for the captured file size, not a current cache admission.
+pub struct HostedReadData {
+    backing: Data,
+    size: u64,
+    cacheable: bool,
+}
+
+enum Data {
+    Empty,
+    Owned(Assembly),
+    Window { image: Image, _space: ReadResultSpace },
+    Image(Arc<VerifiedRecord>, Range<usize>),
+    Composite { bytes: Vec<u8>, _charge: OpenFileReadCharge },
+}
+
+impl HostedReadData {
+    pub fn bytes(&self) -> &[u8] {
+        match &self.backing {
+            Data::Empty => &[],
+            Data::Owned(reply) => &reply.bytes,
+            Data::Window { image, .. } => image,
+            Data::Image(image, slice) => &image.bytes()[slice.clone()],
+            Data::Composite { bytes, .. } => bytes,
+        }
+    }
+
+    pub fn visible_size(&self) -> u64 { self.size }
+
+    /// False for a snapshot of accepted, still-mutable file state. Do not
+    /// put these bytes into a clean page cache, even with an old fill ticket.
+    pub fn cacheable(&self) -> bool { self.cacheable }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ReadKey {
+    key: ObjectKey,
+    expected: Option<(u64, u64)>,
+    checksum: Option<IntegrityDigest64>,
+}
+
+impl ReadKey {
+    fn chunk(chunk: &Chunk) -> Self {
+        Self { key: chunk.key, expected: Some(chunk.expected), checksum: Some(chunk.checksum()) }
+    }
+}
+
+use tidefs_local_object_store::host_io::ReadResultSpace;
+
+// Limit the actual frame descriptors, not just entries in the index.
+// A process may host several views/imports, all sharing this ceiling.
+const MAX_RESIDENT_FRAME_FDS: usize = 2 * 2 * super::HOSTED_READ_VIEWS_PER_TIER;
+static RESIDENT_FRAME_FDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+struct ResidentFrameFd;
+
+impl ResidentFrameFd {
+    fn acquire() -> Option<Self> {
+        RESIDENT_FRAME_FDS.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            (n < MAX_RESIDENT_FRAME_FDS).then_some(n + 1)
+        }).ok()?;
+        Some(Self)
+    }
+}
+
+impl Drop for ResidentFrameFd {
+    fn drop(&mut self) { RESIDENT_FRAME_FDS.fetch_sub(1, Ordering::Relaxed); }
+}
+
+enum RecordSpace {
+    Resident { _cache: OpenFileReadCharge, _fd: ResidentFrameFd },
+    Returning { _space: ReadResultSpace, _decoded: Option<OpenFileReadCharge> },
+}
+
+struct VerifiedRecord {
+    key: ReadKey,
+    body: RecordBody,
+    // Checked once for an inline record, relative to its sealed payload.
+    inline: Option<Range<usize>>,
+    // Kept with the actual image, including a reply which outlives eviction.
+    _charge: RecordSpace,
+}
+
+enum RecordBody {
+    Raw(HostedMemberRecord),
+    Decoded { stamp: HostedReadStamp, image: Image },
+}
+
+impl VerifiedRecord {
+    fn bytes(&self) -> &[u8] {
+        match &self.body {
+            RecordBody::Raw(record) => record.bytes(),
+            RecordBody::Decoded { image, .. } => image,
+        }
+    }
+
+    fn stamp(&self) -> &HostedReadStamp {
+        match &self.body {
+            RecordBody::Raw(record) => record.stamp(),
+            RecordBody::Decoded { stamp, .. } => stamp,
+        }
+    }
+
+    fn window(&self, host: &HostIo, range: Range<usize>) -> std::io::Result<Option<HostPending>> {
+        match &self.body {
+            RecordBody::Raw(record) => record.window(host, range),
+            RecordBody::Decoded { image, .. } => {
+                let Some(offer) = host.reserve(Lane::Read)? else { return Ok(None); };
+                offer.window(image, range.start, range.len()).map(Some)
+            }
+        }
+    }
+
+    fn slice(&self, inode: InodeId, chunk: &Chunk) -> Result<Range<usize>, Errno> {
+        if self.key != ReadKey::chunk(chunk) { return Err(Errno::EIO); }
+        match &self.body {
+            RecordBody::Raw(record) => match chunk.inspect(inode, record).map_err(|_| Errno::EIO)? {
+                hosted_read::InspectedChunk::Plain(range) => Ok(range),
+                hosted_read::InspectedChunk::Lz4(_) => Err(Errno::EIO),
+            },
+            RecordBody::Decoded { image, .. } if image.len() == chunk.len() => Ok(chunk.decoded_range()),
+            RecordBody::Decoded { .. } => Err(Errno::EIO),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ReadCache {
+    manifest: Option<HostedManifest>,
+    frames: [Option<Arc<VerifiedRecord>>; 2],
+    flights: [Weak<Flight>; 2],
+}
+
+struct HostedManifest {
+    stamp: HostedReadStamp,
+    manifest: ContentManifestObject,
+    charge: OpenFileReadCharge,
+    stats: Arc<Mutex<DirectManifestCacheReport>>,
+}
+
+impl Drop for HostedManifest {
+    fn drop(&mut self) {
+        let dataset = self.charge.credit.partition.expect("dataset manifest credit");
+        self.stats.lock().unwrap().record(dataset.as_bytes(), |stats| {
+            stats.retained_entries -= 1;
+            stats.retained_bytes -= self.charge.credit.size;
+        });
+    }
+}
+
+// The first continuation polls the host port. Joiners poll one sticky wake
+// belonging to this flight, never the reusable host port. One cancelled reply
+// cannot drain the wake, cancel peers, or return the physical pin early.
+struct Flight {
+    key: ReadKey,
+    state: Mutex<FlightState>,
+}
+
+#[derive(Default)]
+struct FlightState {
+    wake: Option<Arc<std::fs::File>>,
+    result: Option<Result<Arc<VerifiedRecord>, Errno>>,
+}
+
+impl Flight {
+    fn finished(&self) -> bool {
+        self.state.lock().unwrap().result.is_some()
+    }
+
+    fn finish(&self, result: Result<Arc<VerifiedRecord>, Errno>) {
+        let mut state = self.state.lock().unwrap();
+        if state.result.is_some() { return; }
+        state.result = Some(result);
+        if let Some(fd) = &state.wake {
+            let mut fd = fd.as_ref();
+            // Exactly one 8-byte write to a live, empty nonblocking eventfd.
+            loop {
+                match fd.write(&1u64.to_ne_bytes()) {
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    _ => break,
+                }
+            }
+        }
+    }
+
+    fn join(self: &Arc<Self>) -> Result<Phase, Errno> {
+        let mut state = self.state.lock().unwrap();
+        let wake = if let Some(wake) = &state.wake {
+            Arc::clone(wake)
+        } else {
+            use rustix::event::{eventfd, EventfdFlags};
+            let fd = eventfd(u32::from(state.result.is_some()), EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)
+                .map_err(|_| Errno::EAGAIN)?;
+            let wake = Arc::new(std::fs::File::from(fd));
+            state.wake = Some(Arc::clone(&wake));
+            wake
+        };
+        Ok(Phase::Join { flight: Arc::clone(self), wake })
+    }
+}
+
+struct Driver {
+    flight: Arc<Flight>,
+    space: Option<ReadResultSpace>,
+    member: HostedMemberRead,
+}
+
+impl Drop for Driver {
+    fn drop(&mut self) {
+        self.flight.finish(Err(Errno::EIO));
+    }
+}
+
+enum Phase {
+    Drive(Driver),
+    RetryRecord(ReadKey),
+    RetryAccept(Arc<VerifiedRecord>),
+    Deliver(Data),
+    // The port pays for the transfer. The resulting image can outlive
+    // that port while a sibling starts its next transfer.
+    Projection {
+        pending: HostPending,
+        comparison: Option<(Arc<VerifiedRecord>, Range<usize>)>,
+        space: ReadResultSpace,
+    },
+    Join { flight: Arc<Flight>, wake: Arc<std::fs::File> },
+}
+
+// The VFS validates handle generation independently. The cache binds only
+// the inode view; any validated handle for that view can share it.
+struct ViewBinding {
+    registry: Arc<Mutex<OpenReadViews>>,
+    slot: Option<usize>,
+    dataset: [u8; 16],
+    binding: (u64, u64),
+    view: Arc<OpenFileRead>,
+}
+
+impl ViewBinding {
+    fn current(&self) -> Result<bool, Errno> {
+        let Some(slot) = self.slot else { return Ok(self.view.source.hosted_generation_current()); };
+        let registry = self.registry.try_lock().map_err(lock_errno)?;
+        Ok(self.view.source.hosted_generation_current() && registry[slot].as_ref()
+            .is_some_and(|entry| entry.dataset == self.dataset && Arc::ptr_eq(&entry.read, &self.view)))
+    }
+
+    fn matches(&self, stamp: &HostedReadStamp) -> Result<bool, Errno> {
+        self.view.source.hosted_matches(stamp).map_err(store_errno)
+    }
+
+    fn charge(&self, category: BudgetCategory, bytes: u64) -> Option<OpenFileReadCharge> {
+        let governor = &self.view.charge.governor;
+        let partition = self.view.charge.credit.partition.expect("dataset view credit");
+        let credit = governor.admit_for_partition(partition, category, bytes).ok()?;
+        Some(OpenFileReadCharge { governor: governor.clone(), credit })
+    }
+}
+
+/// A request-local continuation, with no mutable Pool borrow or kernel buffer.
+#[must_use = "collect the exact host read before dropping a live continuation"]
+pub struct HostedRead {
+    phase: Option<Phase>,
+    view: ViewBinding,
+    host: HostIo,
+    stats: Arc<Mutex<DirectManifestCacheReport>>,
+    offset: u64,
+    len: usize,
+    next: usize,
+    manifest_stamp: Option<HostedReadStamp>,
+    rows: RangeRows,
+    output: Option<Assembly>,
+    composite: Option<Composite>,
+    dirty_owner: Option<SharedPoolDatasetOwner>,
+    size: u64,
+    cancelled: bool,
+}
+
+struct Assembly {
+    bytes: Vec<u8>,
+    _charge: OpenFileReadCharge,
+}
+
+struct Row {
+    chunk: Chunk,
+    stamp: Option<HostedReadStamp>,
+}
+
+// A plain one-frame request needs no queue allocation. A request crossing
+// many small records prepays the bound from its authenticated grain and the
+// requested range, never the number of records in the whole file.
+#[derive(Default)]
+struct RangeRows {
+    head: [Option<Row>; 2],
+    rest: Vec<Row>,
+    credit: Option<OpenFileReadCharge>,
+    failure: Option<Errno>,
+}
+
+impl RangeRows {
+    fn add(&mut self, view: &ViewBinding, chunk: Chunk, limit: usize) -> bool {
+        if chunk.expected.0 == 0 { return false; }
+        let row = Row { chunk, stamp: None };
+        if let Some(slot) = self.head.iter_mut().find(|slot| slot.is_none()) {
+            *slot = Some(row);
+            return true;
+        }
+        let bound = limit.saturating_sub(self.head.len());
+        if self.rest.len() >= bound {
+            self.failure = Some(Errno::EIO);
+            return false;
+        }
+        if self.credit.is_none() {
+            let charge = (bound * std::mem::size_of::<Row>()) as u64;
+            let Some(credit) = view.charge(BudgetCategory::DataCache, charge) else {
+                self.failure = Some(Errno::EAGAIN);
+                return false;
+            };
+            if self.rest.try_reserve_exact(bound).is_err() {
+                self.failure = Some(Errno::ENOMEM);
+                return false;
+            }
+            self.credit = Some(credit);
+        }
+        self.rest.push(row);
+        true
+    }
+
+    fn finish(self, supported: bool) -> Result<Option<Self>, Errno> {
+        if let Some(errno) = self.failure { return Err(errno); }
+        Ok(supported.then_some(self))
+    }
+
+    fn get_mut(&mut self, index: usize) -> Option<&mut Row> {
+        if index < self.head.len() { return self.head[index].as_mut(); }
+        self.rest.get_mut(index - self.head.len())
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &Row> {
+        self.head.iter().flatten().chain(&self.rest)
+    }
+}
+
+struct Composite {
+    plan: DirtyReadPlan,
+    base_len: usize,
+    bytes: Vec<u8>,
+    charge: OpenFileReadCharge,
+    _work_charge: OpenFileReadCharge,
+}
+
+impl Composite {
+    fn clean(&mut self, output: Range<usize>, src: &[u8]) {
+        let bytes = &mut self.bytes;
+        let start = output.start;
+        self.plan.gaps(output, |gap| {
+            bytes[gap.clone()].copy_from_slice(&src[gap.start - start..gap.end - start]);
+        });
+    }
+
+    fn finish(self) -> Data {
+        Data::Composite { bytes: self.bytes, _charge: self.charge }
+    }
+}
+
+fn lock_errno<T>(error: TryLockError<T>) -> Errno {
+    match error {
+        TryLockError::WouldBlock => Errno::EAGAIN,
+        TryLockError::Poisoned(_) => Errno::EIO,
+    }
+}
+
+fn store_errno(err: StoreError) -> Errno {
+    if matches!(&err, StoreError::Io { source, .. } if source.kind() == io::ErrorKind::WouldBlock) {
+        return Errno::EAGAIN;
+    }
+    super::vfs_engine_impl::map_errno(&FileSystemError::from(err))
+}
+
+impl SharedPoolDatasetOwner {
+    fn hosted_view(&self, inode: InodeId) -> Result<Option<(usize, Arc<OpenFileRead>)>, Errno> {
+        let registry = self.open_file_reads.try_lock().map_err(lock_errno)?;
+        Ok(self.hosted_open_read_slots().find_map(|slot| {
+            let entry = registry[slot].as_ref()?;
+            (entry.dataset == self.dataset && entry.read.file.inode == inode
+                && entry.read.source.hosted_generation_current())
+                .then(|| (slot, Arc::clone(&entry.read)))
+        }))
+    }
+
+    fn hosted_member_file(owner: &PoolDatasetOwner, record: &super::InodeRecord) -> bool {
+        if Self::plain_member_file(owner, record) { return true; }
+        cfg!(feature = "data-policy") && record.kind() == super::NodeKind::File
+            && owner.filesystem.content_compression_policy.algorithm == super::ContentCompressionAlgorithm::Lz4
+            && !owner.filesystem.dedup_enabled
+            && !owner.filesystem.state.corrupted_inodes.contains(&record.inode_id)
+    }
+
+    fn resident_identity(owner: &PoolDatasetOwner, inode: InodeId) -> Option<FileContentIdentity> {
+        // A hosted miss cannot become an inode media lookup while holding
+        // the owner. OPEN may have already populated the resident cache.
+        let project = |record: &super::InodeRecord| Self::hosted_member_file(owner, record)
+            .then(|| FileContentIdentity::from(record));
+        match owner.filesystem.inode_cache.borrow_mut().get(inode) {
+            Some(cached) => project(&cached.inode),
+            None => owner.filesystem.state.inodes.get(&inode).and_then(project),
+        }
+    }
+
+    fn resident_file(owner: &PoolDatasetOwner, inode: InodeId)
+        -> Result<Option<(FileContentIdentity, tidefs_local_object_store::pool::DetachedMemberSource)>, Errno>
+    {
+        let Some(file) = Self::resident_identity(owner, inode) else { return Ok(None); };
+        let Some(source) = owner.store.pool().hosted_member_source().map_err(store_errno)? else { return Ok(None); };
+        Ok(Some((file, source)))
+    }
+
+    fn install_hosted_view(
+        &self, owner: &PoolDatasetOwner, inode: InodeId, may_evict: bool,
+    ) -> Result<Option<(usize, Arc<OpenFileRead>)>, Errno> {
+        if owner.store.publication_requires_reopen() { return Err(Errno::EIO); }
+        if owner.has_read_only_projection(inode) { return Ok(None); }
+        if let Some(view) = self.hosted_view(inode)? { return Ok(Some(view)); }
+        if owner.has_buffered_file_state(inode) || owner.inode_has_pending_sync_work(inode) { return Ok(None); }
+        let Some((file, source)) = Self::resident_file(owner, inode)? else { return Ok(None); };
+        let mut registry = self.open_file_reads.try_lock().map_err(lock_errno)?;
+        let slots = &mut registry[self.hosted_open_read_slots()];
+        let index = if let Some(index) = slots.iter().position(Option::is_none) {
+            index
+        } else {
+            if !may_evict { return Ok(None); }
+            let index = slots.iter().position(|slot| {
+                let entry = slot.as_ref().expect("full hosted registry");
+                // No other reader can clone an idle entry under this lock.
+                if Arc::strong_count(&entry.read) != 1 { return false; }
+                !entry.read.source.hosted_generation_current()
+                    || !entry.read.hosted_recent.swap(false, Ordering::Relaxed)
+            });
+            index.or_else(|| slots.iter().position(|slot| slot.as_ref()
+                .is_some_and(|entry| Arc::strong_count(&entry.read) == 1))).ok_or(Errno::EAGAIN)?
+        };
+        let victim = slots[index].take();
+        drop(registry);
+        drop(victim);
+        // The owner excludes a second installer, including while charging.
+        let view = self.charge_open_read_candidate(file, source).ok_or(Errno::EAGAIN)?;
+        let mut registry = self.open_file_reads.lock().unwrap();
+        let slot = self.hosted_open_read_slots().start + index;
+        registry[slot] = Some(OpenReadView { dataset: self.dataset, bindings: [None; 2], read: Arc::clone(&view) });
+        Ok(Some((slot, view)))
+    }
+
+    /// OPEN opportunistically fills an empty slot, without evicting a view
+    /// that has seen real demand. Multiple handles do not need multiple slots.
+    pub fn register_hosted_read(&self, inode: InodeId, _binding: (u64, u64)) {
+        if self.supports_open_read() {
+            if let Some(owner) = self.try_borrow_mut() {
+                let _ = self.install_hosted_view(&owner, inode, false);
+            }
+        }
+    }
+
+    /// A captured hit linearizes when its charged immutable window is
+    /// borrowed, but a later loss of authority must still suppress delivery.
+    pub fn check_hosted_reply(&self) -> Result<(), Errno> {
+        self.try_borrow_checked()?.owner.ensure_mounted_fence("deliver hosted read")
+            .map_err(|error| super::vfs_engine_impl::map_errno(&error))
+    }
+
+    /// One authoritative read over the accepted overlay and verified base.
+    /// A reply is not necessarily a clean cache fill. Both immediate and
+    /// deferred completion must consult `HostedReadData::cacheable()`.
+    pub fn post_hosted_read(
+        &self, host: &HostIo, inode: InodeId, binding: (u64, u64), offset: u64, len: usize,
+    ) -> Result<HostedReadPost, Errno> {
+        use HostedReadPost::*;
+        if host.lost() { return Err(Errno::EIO); }
+        if !self.supports_open_read() || len > 1024 * 1024 { return Ok(Unsupported); }
+        let result = (|| {
+            let (slot, view) = match self.hosted_view(inode)? {
+                Some((slot, view)) => (Some(slot), view),
+                None => {
+                    let owner = match self.try_borrow_checked() {
+                        Ok(owner) => owner,
+                        Err(Errno::EBUSY) => return Ok(Busy),
+                        Err(error) => return Err(error),
+                    };
+                    if owner.filesystem.write_buffers.contains_key(&inode) {
+                        return self.post_dirty_read(host, &owner, inode, binding, offset, len);
+                    }
+                    if owner.inode_has_pending_sync_work(inode) {
+                        // A just-closed file has real immutable placements
+                        // even before the next filesystem checkpoint. It
+                        // is not a clean open view. Do not retain or fill it.
+                        if owner.has_buffered_file_state(inode) || owner.has_read_only_projection(inode) {
+                            return Ok(Unsupported);
+                        }
+                        owner.ensure_mounted_fence("read materialized file")
+                            .map_err(|error| super::vfs_engine_impl::map_errno(&error))?;
+                        let Some((file, source)) = Self::resident_file(&owner, inode)? else { return Ok(Unsupported); };
+                        (None, self.charge_open_read_candidate(file, source).ok_or(Errno::EAGAIN)?)
+                    } else {
+                        let Some((slot, view)) = self.install_hosted_view(&owner, inode, true)? else { return Ok(Unsupported); };
+                        (Some(slot), view)
+                    }
+                }
+            };
+            view.hosted_recent.store(true, Ordering::Relaxed);
+            let len = view.file.size.saturating_sub(offset).min(len as u64) as usize;
+            let binding = ViewBinding { registry: Arc::clone(&self.open_file_reads),
+                slot, dataset: self.dataset, binding, view };
+            if !binding.current()? { return Ok(Busy); }
+            if len == 0 {
+                return Ok(Ready(HostedReadData { backing: Data::Empty, size: binding.view.file.size, cacheable: slot.is_some() }));
+            }
+            let size = binding.view.file.size;
+            let mut read = HostedRead {
+                phase: None, view: binding, host: host.clone(), stats: Arc::clone(&self.direct_manifest_stats),
+                offset, len, next: 0, manifest_stamp: None, rows: RangeRows::default(), output: None, composite: None, dirty_owner: slot.is_none().then(|| self.clone()),
+                size, cancelled: false,
+            };
+            let first = read.start()?;
+            match read.advance(first)? {
+                Progress::Waiting => Ok(Pending(read)),
+                // Raw and decoded residents both have an immutable source.
+                // A wider request is outside the current Window credit.
+                Progress::Data(Data::Image(record, range)) if range.len() <= MAX_IMAGE => {
+                    if !read.view.current()? { return Ok(Busy); }
+                    let Some(space) = host.reserve_read_result() else { return Ok(Busy); };
+                    let pending = match record.window(host, range.clone()) {
+                        Ok(Some(pending)) => pending,
+                        Ok(None) => return Ok(Busy),
+                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(Busy),
+                        Err(_) => return Err(Errno::EIO),
+                    };
+                    read.phase = Some(Phase::Projection { pending, comparison: Some((record, range)), space });
+                    Ok(Pending(read))
+                }
+                Progress::Data(bytes) => Ok(Ready(read.reply(bytes)?)),
+                Progress::Busy => Ok(Busy),
+                Progress::Unsupported => Ok(Unsupported),
+                Progress::Record(_) => unreachable!("advance consumes records"),
+            }
+        })();
+        match result { Err(Errno::EAGAIN) => Ok(Busy), other => other }
+    }
+
+    fn post_dirty_read(
+        &self, host: &HostIo, owner: &PoolDatasetOwner, inode: InodeId,
+        binding: (u64, u64), offset: u64, len: usize,
+    ) -> Result<HostedReadPost, Errno> {
+        use HostedReadPost::*;
+        owner.ensure_mounted_fence("read dirty overlay").map_err(|e| super::vfs_engine_impl::map_errno(&e))?;
+        if owner.has_read_only_projection(inode) { return Ok(Unsupported); }
+        // Never call inode() here: a cache miss may synchronously read the
+        // member. Dirty ingress installs this record in the resident tree.
+        let Some(live) = owner.filesystem.state.inodes.get(&inode) else { return Ok(Unsupported); };
+        if !Self::hosted_member_file(owner, live) { return Ok(Unsupported); }
+        let size = owner.visible_size(inode, live.size);
+        let len = size.saturating_sub(offset).min(len as u64) as usize;
+        let buffer = &owner.filesystem.write_buffers[&inode];
+        if len == 0 {
+            return Ok(Ready(HostedReadData { backing: Data::Empty, size, cacheable: false }));
+        }
+        if let Some((image, begin)) = buffer.shared_cover(offset, len) {
+            if image.backing::<tidefs_local_object_store::host_io::RetainedInput>().is_some() {
+                return Ok(Overlay(HostedOverlay { input: image.clone(), range: begin..begin + len }));
+            }
+        }
+        let base = owner.filesystem.buffered_write_base_records.get(&inode).map(FileContentIdentity::from);
+        let base_len = base.map_or(len, |base| base.size.saturating_sub(offset).min(len as u64) as usize);
+        // If every predecessor byte is covered, no member lookup or
+        // private assembly is needed. A gap past the old EOF is a hole.
+        if len <= MAX_IMAGE && buffer.contains_range(offset, base_len as u64) {
+            let Some(offer) = host.reserve(Lane::Read).map_err(|_| Errno::EIO)? else { return Ok(Busy); };
+            let pieces = buffer.intersections(offset, len).map(|(range, bytes)| (range.start, bytes));
+            return match offer.assemble(len, pieces) {
+                Ok(pending) => Ok(Sparse(pending)),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(Busy),
+                Err(_) => Err(Errno::EIO),
+            };
+        }
+        let (governor, dataset) = self.read_cache_budget();
+        let charge = |n: usize| -> Result<OpenFileReadCharge, Errno> {
+            let credit = governor.admit_for_partition(dataset, BudgetCategory::DataCache, n as u64)
+                .map_err(|_| Errno::EAGAIN)?;
+            Ok(OpenFileReadCharge { governor: governor.clone(), credit })
+        };
+        let credit = charge(len + std::mem::size_of::<HostedReadData>())?;
+        let work = charge(buffer.overlay_plan_bytes(offset, len) + std::mem::size_of::<HostedRead>())?;
+        let mut bytes = vec![0; len];
+        let plan = buffer.capture_dirty(offset, &mut bytes);
+        let view = if plan.needs_clean(0..base_len) {
+            let Some(file) = base else { return Ok(Unsupported); };
+            let Some(source) = owner.store.pool().hosted_member_source().map_err(store_errno)? else { return Ok(Unsupported); };
+            let view = self.charge_open_read_candidate(file, source).ok_or(Errno::EAGAIN)?;
+            Some(ViewBinding { registry: Arc::clone(&self.open_file_reads), slot: None,
+                dataset: self.dataset, binding, view })
+        } else { None };
+        let composite = Composite { plan, base_len, bytes, charge: credit, _work_charge: work };
+        let Some(view) = view else {
+            return Ok(Ready(HostedReadData { backing: composite.finish(), size, cacheable: false }));
+        };
+        let mut read = HostedRead {
+            phase: None, view, host: host.clone(), stats: Arc::clone(&self.direct_manifest_stats),
+            offset, len, next: 0, manifest_stamp: None, rows: RangeRows::default(), output: None, composite: Some(composite),
+            dirty_owner: Some(self.clone()), size, cancelled: false,
+        };
+        let first = read.start()?;
+        match read.advance(first)? {
+            Progress::Waiting => Ok(Pending(read)),
+            Progress::Data(bytes) => Ok(Ready(read.reply(bytes)?)),
+            Progress::Busy => Ok(Busy),
+            Progress::Unsupported => Ok(Unsupported),
+            Progress::Record(_) => unreachable!("advance consumes records"),
+        }
+    }
+}
+
+enum Progress {
+    Waiting,
+    Record(Arc<VerifiedRecord>),
+    Data(Data),
+    Busy,
+    Unsupported,
+}
+
+impl HostedRead {
+    /// `None` while pending means retry admission, not provider readiness.
+    pub fn readiness(&self) -> Option<BorrowedFd<'_>> {
+        match self.phase.as_ref()? {
+            Phase::Drive(driver) => Some(driver.member.readiness()),
+            Phase::Projection { pending, .. } => Some(pending.readiness()),
+            Phase::Join { wake, .. } => Some(wake.as_ref().as_fd()),
+            Phase::RetryRecord(_) | Phase::RetryAccept(_) | Phase::Deliver(_) => None,
+        }
+    }
+
+    /// Suppress delivery. A cancelled driver still services the exact host
+    /// completion for live joiners; joiner cancellation is reply-local.
+    pub fn cancel(&mut self) { self.cancelled = true; }
+
+    /// Expiry is custody-only: consume one already-returned terminal,
+    /// never advance the plan, accept bytes, or take an owner turn.
+    pub fn expire(mut self) {
+        let Some(phase) = self.phase.take() else { return; };
+        match phase {
+            Phase::Drive(mut driver) => {
+                let error = match driver.member.drain_returned() {
+                    // This flight has no verified result. An unexpired
+                    // joiner may replan under its own original deadline.
+                    Ok(true) => Errno::EAGAIN,
+                    Ok(false) => {
+                        // Fence before waking joiners; Drop leaves the
+                        // actually lent member's raw reuse pin in place.
+                        self.host.disconnect();
+                        Errno::EIO
+                    }
+                    // A terminal syscall error is not an admission retry.
+                    // Pending already revokes a malformed or lost status.
+                    Err(_) => Errno::EIO,
+                };
+                driver.flight.finish(Err(error));
+            }
+            Phase::Projection { mut pending, comparison: _source, space: _space } => {
+                drop(pending.poll());
+                drop(pending);
+            }
+            Phase::Join { .. } | Phase::RetryRecord(_) | Phase::RetryAccept(_) | Phase::Deliver(_) => {}
+        }
+    }
+
+    pub fn collect(&mut self, current_binding: Option<(u64, u64)>) -> Result<HostedReadPoll, Errno> {
+        match self.collect_inner(current_binding) {
+            Err(Errno::ESTALE) => Ok(HostedReadPoll::Stale),
+            other => other,
+        }
+    }
+
+    fn collect_inner(&mut self, current_binding: Option<(u64, u64)>) -> Result<HostedReadPoll, Errno> {
+        if current_binding != Some(self.view.binding) { self.cancel(); }
+        let phase = self.phase.take().ok_or(Errno::EIO)?;
+        let record = match phase {
+            Phase::RetryRecord(key) => {
+                if self.cancelled { return Ok(HostedReadPoll::Cancelled); }
+                let result = self.post_record(key)?;
+                return self.finish_progress(result);
+            }
+            Phase::RetryAccept(record) => record,
+            Phase::Deliver(data) => return self.deliver(data),
+            Phase::Projection { mut pending, comparison, space } => {
+                let image = match pending.poll() {
+                    Ok(None) => {
+                        self.phase = Some(Phase::Projection { pending, comparison, space });
+                        return Ok(HostedReadPoll::Pending);
+                    }
+                    Ok(Some(Completion::Read(image))) => image,
+                    _ => return Err(Errno::EIO),
+                };
+                if self.cancelled { return Ok(HostedReadPoll::Cancelled); }
+                if let Some((record, range)) = comparison {
+                    if record.bytes().get(range) != Some(&image[..]) { return Err(Errno::EIO); }
+                }
+                return self.deliver(Data::Window { image, _space: space });
+            }
+            Phase::Drive(mut driver) => {
+                match driver.member.collect().map_err(|error| {
+                    // A terminal WouldBlock is not a refusal to post.
+                    if matches!(&error, StoreError::Io { operation: "collect hosted read", source, .. }
+                        if source.kind() == io::ErrorKind::WouldBlock)
+                    {
+                        Errno::EIO
+                    } else { store_errno(error) }
+                }) {
+                    Ok(None) => {
+                        self.phase = Some(Phase::Drive(driver));
+                        return Ok(HostedReadPoll::Pending);
+                    }
+                    Ok(Some(record)) => {
+                        let result = self.share(driver.flight.key, record,
+                            driver.space.take().expect("funded frame result"));
+                        driver.flight.finish(result.clone());
+                        result?
+                    }
+                    Err(error) => {
+                        driver.flight.finish(Err(error));
+                        return Err(error);
+                    }
+                }
+            }
+            Phase::Join { flight, wake } => {
+                if self.cancelled { return Ok(HostedReadPoll::Cancelled); }
+                let result = flight.state.lock().unwrap().result.clone();
+                let Some(result) = result else {
+                    self.phase = Some(Phase::Join { flight, wake });
+                    return Ok(HostedReadPoll::Pending);
+                };
+                result?
+            }
+        };
+        if self.cancelled { return Ok(HostedReadPoll::Cancelled); }
+        self.finish_progress(Progress::Record(record))
+    }
+
+    fn finish_progress(&mut self, progress: Progress) -> Result<HostedReadPoll, Errno> {
+        match self.advance(progress)? {
+            Progress::Waiting => Ok(HostedReadPoll::Pending),
+            Progress::Data(data) => self.deliver(data),
+            Progress::Busy => Err(Errno::EAGAIN),
+            Progress::Unsupported => Ok(HostedReadPoll::Replan),
+            Progress::Record(_) => unreachable!("advance consumes records"),
+        }
+    }
+
+    fn deliver(&mut self, data: Data) -> Result<HostedReadPoll, Errno> {
+        if self.cancelled { return Ok(HostedReadPoll::Cancelled); }
+        match self.validate_reply(&data) {
+            Ok(()) => Ok(HostedReadPoll::Ready(self.make_reply(data))),
+            Err(Errno::EAGAIN) => {
+                self.phase = Some(Phase::Deliver(data));
+                Ok(HostedReadPoll::Pending)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn keyspace(&self) -> FilesystemObjectKeyspace {
+        FilesystemObjectKeyspace::new(DatasetId::from_bytes(self.view.dataset))
+    }
+
+    fn start(&mut self) -> Result<Progress, Errno> {
+        let file = self.view.view.file;
+        let plan = {
+            let cache = self.view.view.hosted_cache.try_lock().map_err(lock_errno)?;
+            match cache.manifest.as_ref() {
+                Some(entry) if self.view.matches(&entry.stamp)? => {
+                    Some((entry.stamp.clone(), self.plan_chunks(&entry.manifest)?))
+                }
+                _ => None,
+            }
+        };
+        if self.view.slot.is_some() {
+            if let Ok(mut stats) = self.stats.try_lock() {
+                stats.record(&self.view.dataset, |stats| {
+                    if plan.is_some() { stats.hits = stats.hits.saturating_add(1); }
+                    else { stats.misses = stats.misses.saturating_add(1); }
+                });
+            }
+        }
+        if let Some((stamp, chunks)) = plan {
+            self.manifest_stamp = Some(stamp);
+            // Project a fully resident sparse interval directly into
+            // one provider reply. A mixed hit/miss already has a READ
+            // driver, and the ordinary single whole row uses window().
+            if let Some(mut rows) = chunks {
+                if let Some(progress) = self.project_resident(&mut rows)? {
+                    self.rows = rows;
+                    return Ok(progress);
+                }
+                return self.start_chunks(Some(rows));
+            }
+            return Ok(Progress::Unsupported);
+        }
+        self.post_record(ReadKey { key: hosted_read::content_key(self.keyspace(), file), expected: None, checksum: None })
+    }
+
+    fn project_resident(&mut self, rows: &mut RangeRows) -> Result<Option<Progress>, Errno> {
+        if self.len > MAX_IMAGE || !rows.rest.is_empty() || self.composite.is_some()
+            || rows.head[0].as_ref().is_some_and(|row| row.chunk.output == (0..self.len))
+        { return Ok(None); }
+        // At most the two resident frames. Check every stamp again at
+        // delivery. Never hold the cache index across the copy or post.
+        let mut captured = [None, None];
+        let cache = self.view.view.hosted_cache.try_lock().map_err(lock_errno)?;
+        for (slot, row) in captured.iter_mut().zip(rows.head.iter_mut().flatten()) {
+            let key = ReadKey::chunk(&row.chunk);
+            let Some(record) = cache.frames.iter().flatten().find(|frame| frame.key == key) else { return Ok(None); };
+            if !self.view.matches(record.stamp())? { return Ok(None); }
+            let slice = record.slice(self.view.view.file.inode, &row.chunk)?;
+            if slice.len() != row.chunk.output.len() || row.chunk.output.end > self.len
+                || record.bytes().get(slice.clone()).is_none()
+            { return Err(Errno::EIO); }
+            *slot = Some((Arc::clone(record), slice, row.chunk.output.start));
+            row.stamp = Some(record.stamp().clone());
+        }
+        drop(cache);
+        if !self.view.current()? { return Ok(Some(Progress::Busy)); }
+        let Some(space) = self.host.reserve_read_result() else { return Ok(Some(Progress::Busy)); };
+        let Some(offer) = self.host.reserve(Lane::Read).map_err(|_| Errno::EIO)? else { return Ok(Some(Progress::Busy)); };
+        let pieces = captured.iter().flatten().map(|(frame, slice, start)| (*start, &frame.bytes()[slice.clone()]));
+        match offer.assemble(self.len, pieces) {
+            Ok(pending) => {
+                self.phase = Some(Phase::Projection { pending, comparison: None, space });
+                Ok(Some(Progress::Waiting))
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(Some(Progress::Busy)),
+            Err(_) => Err(Errno::EIO),
+        }
+    }
+
+    fn post_record(&mut self, key: ReadKey) -> Result<Progress, Errno> {
+        match self.try_post_record(key) {
+            Ok(Progress::Busy) | Err(Errno::EAGAIN) => {
+                self.phase = Some(Phase::RetryRecord(key));
+                Ok(Progress::Waiting)
+            }
+            result => result,
+        }
+    }
+
+    fn try_post_record(&mut self, key: ReadKey) -> Result<Progress, Errno> {
+        if self.host.lost() { return Err(Errno::EIO); }
+        if !self.view.current()? { return Err(Errno::ESTALE); }
+        let mut cache = self.view.view.hosted_cache.try_lock().map_err(lock_errno)?;
+        for index in 0..cache.frames.len() {
+            let Some(record) = cache.frames[index].as_ref().filter(|record| record.key == key) else { continue; };
+            if self.view.matches(record.stamp())? {
+                let record = Arc::clone(record);
+                cache.frames.swap(0, index);
+                return Ok(Progress::Record(record));
+            }
+            cache.frames[index] = None;
+        }
+        if let Some(flight) = cache.flights.iter().filter_map(Weak::upgrade)
+            .find(|flight| flight.key == key && !flight.finished())
+        {
+            self.phase = Some(flight.join()?);
+            return Ok(Progress::Waiting);
+        }
+        let Some(slot) = cache.flights.iter_mut().find(|slot| slot.upgrade().is_none_or(|flight| flight.finished())) else {
+            return Ok(Progress::Busy);
+        };
+        let Some(space) = self.host.reserve_read_result() else { return Ok(Progress::Busy); };
+        let Some(mut member) = self.view.view.source.pin_hosted() else { return Ok(Progress::Busy); };
+        let chunk = key.expected.is_some() && cfg!(feature = "data-policy");
+        let posted = member.post_read_result(&self.host, key.key, key.expected, chunk, &space);
+        match posted.map_err(store_errno)? {
+            HostedMemberPost::Posted => {
+                let flight = Arc::new(Flight { key, state: Mutex::default() });
+                *slot = Arc::downgrade(&flight);
+                self.phase = Some(Phase::Drive(Driver { flight, member, space: Some(space) }));
+                Ok(Progress::Waiting)
+            }
+            HostedMemberPost::Busy => Ok(Progress::Busy),
+            HostedMemberPost::Unsupported => Ok(Progress::Unsupported),
+        }
+    }
+
+    fn share(&self, key: ReadKey, mut record: HostedMemberRecord, space: ReadResultSpace)
+        -> Result<Arc<VerifiedRecord>, Errno>
+    {
+        let returning = |record, space, inline| Arc::new(VerifiedRecord {
+            key, body: RecordBody::Raw(record), inline, _charge: RecordSpace::Returning { _space: space, _decoded: None },
+        });
+        if key.expected.is_none() {
+            // Manifests use their own cache. Retain only the inline image,
+            // not a second encoded copy of a cached manifest.
+            if hosted_read::is_manifest(record.bytes()) { return Ok(returning(record, space, None)); }
+            let inline = Some(hosted_read::inline_payload(self.view.view.file, record.bytes())
+                .map_err(|error| super::vfs_engine_impl::map_errno(&error))?);
+            if self.view.slot.is_none() { return Ok(returning(record, space, inline)); }
+            if !self.view.current()? || !self.view.matches(record.stamp())? { return Err(Errno::EAGAIN); }
+            let bytes = (record.image_len() + std::mem::size_of::<VerifiedRecord>()) as u64;
+            let Some(charge) = self.resident_frame_space(bytes) else {
+                return Ok(returning(record, space, inline));
+            };
+            record.release_wide_for_resident();
+            let record = Arc::new(VerifiedRecord { key, body: RecordBody::Raw(record), inline, _charge: charge });
+            drop(space);
+            self.remember_record(&record);
+            return Ok(record);
+        }
+        let row = if self.next < self.rows.head.len() {
+            self.rows.head[self.next].as_ref()
+        } else {
+            self.rows.rest.get(self.next - self.rows.head.len())
+        }.ok_or(Errno::EIO)?;
+        let chunk = &row.chunk;
+        if key != ReadKey::chunk(chunk) { return Err(Errno::EIO); }
+        let inspected = chunk.inspect(self.view.view.file.inode, &record)
+            .map_err(|error| super::vfs_engine_impl::map_errno(&error))?;
+        if !self.view.current()? || !self.view.matches(record.stamp())? { return Err(Errno::EAGAIN); }
+
+        // Unlink the older resident before buying another descriptor. An
+        // outstanding reply still owns the old bytes and descriptor credit.
+        if self.view.slot.is_some() {
+            if let Ok(mut cache) = self.view.view.hosted_cache.try_lock() {
+                cache.frames[1] = None;
+            }
+        }
+
+        let record = match inspected {
+            hosted_read::InspectedChunk::Plain(_) => {
+                let bytes = (record.image_len() + std::mem::size_of::<VerifiedRecord>()) as u64;
+                let Some(charge) = self.resident_frame_space(bytes) else {
+                    return Ok(returning(record, space, None));
+                };
+                record.release_wide_for_resident();
+                drop(space);
+                Arc::new(VerifiedRecord { key, body: RecordBody::Raw(record), inline: None, _charge: charge })
+            }
+            hosted_read::InspectedChunk::Lz4(payload) => {
+                let bytes = (chunk.len() + std::mem::size_of::<VerifiedRecord>()) as u64;
+                let cache = self.view.charge(BudgetCategory::DataCache, bytes).ok_or(Errno::EAGAIN)?;
+                let resident = self.view.slot.and_then(|_| ResidentFrameFd::acquire());
+                // The original READ result remains funded during decode.
+                // Refusal to retain uses the same bounded return slot,
+                // never a heap copy or an unaccounted cached descriptor.
+                let image = chunk.decode(self.view.view.source.hosted_worker_budget(), payload)
+                    .map_err(|_| Errno::EIO)?;
+                if image.len() != chunk.len() { return Err(Errno::EIO); }
+                if !self.view.current()? || !self.view.matches(record.stamp())? { return Err(Errno::EAGAIN); }
+                let stamp = record.stamp().clone();
+                drop(record);
+                let charge = if let Some(fd) = resident {
+                    drop(space);
+                    RecordSpace::Resident { _cache: cache, _fd: fd }
+                } else {
+                    RecordSpace::Returning { _space: space, _decoded: Some(cache) }
+                };
+                Arc::new(VerifiedRecord { key, body: RecordBody::Decoded { stamp, image }, inline: None, _charge: charge })
+            }
+        };
+        self.remember_record(&record);
+        Ok(record)
+    }
+
+    fn resident_frame_space(&self, bytes: u64) -> Option<RecordSpace> {
+        self.view.slot?;
+        let fd = ResidentFrameFd::acquire()?;
+        let cache = self.view.charge(BudgetCategory::DataCache, bytes)?;
+        Some(RecordSpace::Resident { _cache: cache, _fd: fd })
+    }
+
+    fn remember_record(&self, record: &Arc<VerifiedRecord>) {
+        if matches!(&record._charge, RecordSpace::Resident { .. }) {
+            if let Ok(mut cache) = self.view.view.hosted_cache.try_lock() {
+                cache.frames.swap(0, 1);
+                cache.frames[0] = Some(Arc::clone(record));
+            }
+        }
+    }
+
+    fn plan_chunks(&self, manifest: &ContentManifestObject) -> Result<Option<RangeRows>, Errno> {
+        let mut rows = RangeRows::default();
+        let len = self.composite.as_ref().map_or(self.len, |composite| composite.base_len);
+        let supported = hosted_read::chunks(manifest, self.keyspace(), self.offset, len, |chunk, limit| {
+            self.composite.as_ref().is_some_and(|c| !c.plan.needs_clean(chunk.output.clone()))
+                || rows.add(&self.view, chunk, limit)
+        });
+        rows.finish(supported)
+    }
+
+    fn assembly(&self) -> Result<Assembly, Errno> {
+        let credit = self.view.charge(BudgetCategory::DataCache, self.len as u64).ok_or(Errno::EAGAIN)?;
+        Ok(Assembly { bytes: vec![0; self.len], _charge: credit })
+    }
+
+    fn start_chunks(&mut self, rows: Option<RangeRows>) -> Result<Progress, Errno> {
+        let Some(rows) = rows else { return Ok(Progress::Unsupported); };
+        let Some(first) = rows.head[0].as_ref() else {
+            let data = match self.composite.take() {
+                Some(composite) => composite.finish(),
+                None => Data::Owned(self.assembly()?),
+            };
+            return Ok(Progress::Data(data));
+        };
+        if self.composite.is_none() && (rows.head[1].is_some() || first.chunk.output != (0..self.len)) {
+            // Charge and allocate before posting, never abandon a provider
+            // operation on a later assembly refusal.
+            self.output = Some(self.assembly()?);
+        }
+        self.rows = rows;
+        self.post_next()
+    }
+
+    fn post_next(&mut self) -> Result<Progress, Errno> {
+        let row = &self.rows.get_mut(self.next).expect("next hosted read chunk").chunk;
+        let key = ReadKey::chunk(row);
+        self.post_record(key)
+    }
+
+    fn advance(&mut self, mut result: Progress) -> Result<Progress, Errno> {
+        while let Progress::Record(record) = result {
+            result = self.accept(record)?;
+        }
+        Ok(result)
+    }
+
+    fn accept(&mut self, record: Arc<VerifiedRecord>) -> Result<Progress, Errno> {
+        if self.host.lost() { return Err(Errno::EIO); }
+        match self.view.current() {
+            Ok(true) => (),
+            Ok(false) => return Err(Errno::ESTALE),
+            Err(Errno::EAGAIN) => {
+                self.phase = Some(Phase::RetryAccept(record));
+                return Ok(Progress::Waiting);
+            }
+            Err(error) => return Err(error),
+        }
+        let file = self.view.view.file;
+        if let Some(row) = self.rows.get_mut(self.next) {
+            let chunk = &row.chunk;
+            let range = record.slice(file.inode, chunk)?;
+            row.stamp = Some(record.stamp().clone());
+            if let Some(composite) = self.composite.as_mut() {
+                composite.clean(chunk.output.clone(), &record.bytes()[range]);
+            } else if let Some(output) = self.output.as_mut() {
+                output.bytes[chunk.output.clone()].copy_from_slice(&record.bytes()[range]);
+            } else {
+                return Ok(Progress::Data(Data::Image(record, range)));
+            }
+            drop(record);
+            self.next += 1;
+            if self.rows.get_mut(self.next).is_some() { return self.post_next(); }
+            if let Some(composite) = self.composite.take() {
+                return Ok(Progress::Data(composite.finish()));
+            }
+            return Ok(Progress::Data(Data::Owned(self.output.take().expect("assembled hosted reply"))));
+        }
+        let stamp = record.stamp().clone();
+        self.manifest_stamp = Some(stamp.clone());
+        let raw = record.bytes();
+        let errno = |e| super::vfs_engine_impl::map_errno(&e);
+        if let Some(payload) = &record.inline {
+            let len = self.composite.as_ref().map_or(self.len, |composite| composite.base_len);
+            let range = hosted_read::inline_projection(payload, self.offset, len).ok_or(Errno::EIO)?;
+            if let Some(mut composite) = self.composite.take() {
+                composite.clean(0..len, &raw[range]);
+                drop(record);
+                return Ok(Progress::Data(composite.finish()));
+            }
+            return Ok(Progress::Data(Data::Image(record, range)));
+        }
+        if !hosted_read::is_manifest(raw) { return Err(Errno::EIO); }
+        let wide = matches!(&record.body, RecordBody::Raw(body) if body.is_wide_return());
+        if wide || self.composite.is_some() {
+            // A wide layout is too large for the small decoded-layout
+            // cache. Validate every row in the verified image, retaining
+            // only request rows; joiners need no full decoded copy.
+            let mut rows = RangeRows::default();
+            let len = self.composite.as_ref().map_or(self.len, |composite| composite.base_len);
+            let supported = hosted_read::composite_chunks(file, raw, self.keyspace(), self.offset,
+                len, |chunk, limit| self.composite.as_ref().is_some_and(|composite|
+                    !composite.plan.needs_clean(chunk.output.clone())) || rows.add(&self.view, chunk, limit))
+                .map_err(errno)?;
+            drop(record);
+            return self.start_chunks(rows.finish(supported)?);
+        }
+        match hosted_read::decode(file, raw).map_err(errno)? {
+            ContentLayout::Inline(_) => unreachable!("checked hosted manifest tag"),
+            ContentLayout::Chunked(manifest) => {
+                let chunks = self.plan_chunks(&manifest)?;
+                if self.view.slot.is_some() { self.retain(manifest, stamp); }
+                self.start_chunks(chunks)
+            }
+        }
+    }
+
+    fn reply(&self, backing: Data) -> Result<HostedReadData, Errno> {
+        self.validate_reply(&backing)?;
+        Ok(self.make_reply(backing))
+    }
+
+    fn make_reply(&self, backing: Data) -> HostedReadData {
+        HostedReadData { backing, size: self.size, cacheable: self.view.slot.is_some() }
+    }
+
+    fn validate_reply(&self, backing: &Data) -> Result<(), Errno> {
+        if let Some(owner) = &self.dirty_owner {
+            let guard = owner.try_borrow_checked().map_err(|error| if error == Errno::EBUSY { Errno::EAGAIN } else { error })?;
+            guard.ensure_mounted_fence("deliver transient read")
+                .map_err(|error| super::vfs_engine_impl::map_errno(&error))?;
+            if guard.filesystem.state.corrupted_inodes.contains(&self.view.view.file.inode) {
+                return Err(Errno::EIO);
+            }
+            if !matches!(backing, Data::Composite { .. }) {
+                let file = self.view.view.file;
+                if guard.has_buffered_file_state(file.inode) || guard.has_read_only_projection(file.inode)
+                    || SharedPoolDatasetOwner::resident_identity(&guard, file.inode) != Some(file)
+                { return Err(Errno::ESTALE); }
+            }
+        }
+        if let Some(stamp) = &self.manifest_stamp {
+            if !self.view.matches(stamp)? { return Err(Errno::ESTALE); }
+        }
+        for row in self.rows.iter() {
+            let stamp = row.stamp.as_ref().ok_or(Errno::EIO)?;
+            if !self.view.matches(stamp)? { return Err(Errno::ESTALE); }
+        }
+        if !self.view.current()? { return Err(Errno::ESTALE); }
+        if self.host.lost() { return Err(Errno::EIO); }
+        Ok(())
+    }
+
+    fn retain(&self, manifest: ContentManifestObject, stamp: HostedReadStamp) {
+        let bytes = (manifest.chunks.capacity() * std::mem::size_of::<crate::ContentChunkRef>()) as u64;
+        if bytes > OpenFileRead::MAX_CACHED_MANIFEST_BYTES as u64 { return; }
+        let Ok(mut cache) = self.view.view.hosted_cache.try_lock() else { return; };
+        if cache.manifest.as_ref().is_some_and(|entry| self.view.matches(&entry.stamp).unwrap_or(true)) { return; }
+        let Some(charge) = self.view.charge(BudgetCategory::InodeState, bytes) else { return; };
+        let mut stats = self.stats.lock().unwrap();
+        stats.record(&self.view.dataset, |stats| {
+            stats.fills = stats.fills.saturating_add(1);
+            stats.retained_entries += 1;
+            stats.retained_bytes += charge.credit.size;
+        });
+        drop(stats);
+        cache.manifest = Some(HostedManifest { stamp, manifest, charge, stats: Arc::clone(&self.stats) });
+    }
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+    use crate::vfs_engine_impl::VfsLocalFileSystem;
+    use crate::RootAuthenticationKey;
+    use tidefs_local_object_store::StoreOptions;
+    use tidefs_types_vfs_core::RequestCtx;
+    use tidefs_vfs_engine::VfsEngine;
+
+    #[test]
+    fn open_read_recaptures_selected_identity_after_arc_eviction() {
+        let root = tempfile::tempdir().unwrap();
+        let members = [root.path().join("member.img")];
+        std::fs::File::create(&members[0]).unwrap().set_len(64 << 20).unwrap();
+        let open = || {
+            let mut fs = PoolDatasetOwner::open_with_block_devices(
+                root.path(), &members, StoreOptions::default(), RootAuthenticationKey::demo_key(),
+            ).unwrap();
+            fs.stop_background_scheduler();
+            fs
+        };
+        let mut fs = open();
+        let inode = fs.create_file("/file", 0o644).unwrap().inode_id;
+        fs.write_file_by_inode(inode, 0, &[0x35; 4096]).unwrap();
+        fs.close_mounted().unwrap();
+        drop(fs);
+
+        let shared = SharedPoolDatasetOwner::new(open());
+        let engine = VfsLocalFileSystem::from_shared_filesystem(shared.clone());
+        let ctx = RequestCtx { uid: 0, gid: 0, pid: 1, umask: 0o022, groups: vec![0] };
+        let fh = engine.open(inode, 0, &ctx).unwrap(); // O_RDONLY, no direct-read view.
+        let incarnation = engine.handle_incarnation(&fh).unwrap();
+        assert!(shared.hosted_view(inode).unwrap().is_none());
+        {
+            let owner = shared.borrow();
+            let expected = {
+                let mut arc = owner.filesystem.inode_cache.borrow_mut();
+                let expected = FileContentIdentity::from(&arc.get(inode).expect("OPEN refilled ARC").inode);
+                arc.remove(inode);
+                assert!(arc.get(inode).is_none());
+                expected
+            };
+            // No installed view and no ARC entry. Exercise the same hosted
+            // miss installer the receiver calls, without a provider process.
+            let (_, view) = shared.install_hosted_view(&owner, inode, true).unwrap()
+                .expect("the live namespace supplies clean identity after ARC eviction");
+            assert_eq!(view.file, expected);
+            assert!(owner.filesystem.inode_cache.borrow_mut().get(inode).is_none(),
+                "the receiver did not refill the inode cache");
+        }
+        assert_eq!(engine.handle_incarnation(&fh).unwrap(), incarnation);
+        engine.release(&fh).unwrap();
+    }
+}

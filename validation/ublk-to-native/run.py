@@ -14,8 +14,12 @@ import statistics
 import struct
 import shutil
 import subprocess as sp
+import sys
 import tempfile
 import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from raw_inventory_probe import span_tip
 
 RAW_CHOICE_BYTES = 216
 RANGE_TIMINGS = r'^M3B:ordinary-range-cost pages=(1|32) reads=2048 elapsed_ns=([1-9]\d*) p95_ns=([1-9]\d*)$'
@@ -594,13 +598,13 @@ def ordinary_readonly_handoff(opts, dst, disk, profile, *, repeat=False):
 
     predecessor = read_at(disk, span, 88)
     choice = read_at(disk, receipts, RAW_CHOICE_BYTES)
-    generation, descriptor = struct.unpack_from('<QQ', predecessor[0], 8)
-    if predecessor[0] != predecessor[1] or descriptor == 0:
+    if predecessor[0] != predecessor[1]:
         raise SystemExit('handoff fixture needs a settled descriptor')
-    header = read_at(disk, (descriptor,), 80)[0]
-    inventory_len = struct.unpack_from('<Q', header, 72)[0]
-    if bool(inventory_len) != repeat:
-        raise SystemExit('handoff fixture has the wrong predecessor kind')
+    with disk.open('rb') as raw:
+        tip = span_tip(raw.fileno(), predecessor[0])
+    generation, descriptor, inventory_len = tip.generation, tip.offset, tip.size
+    if tip.kind != ('full' if repeat else 'sealed'):
+        raise SystemExit(f'handoff fixture has the wrong predecessor kind: {tip}')
     if repeat:
         check, native, ublk = '-check-inventory', '-native-updated', '-ublk-updated'
     else:
@@ -634,9 +638,12 @@ def ordinary_readonly_handoff(opts, dst, disk, profile, *, repeat=False):
         arm.unlink()
     boot(opts, dst, disk, profile + '-prepare')
     settled = read_at(disk, span, 88)
-    selected, descriptor = struct.unpack_from('<QQ', settled[0], 8)
-    if settled[0] != settled[1] or selected != successor or descriptor == 0:
-        raise SystemExit('handoff did not leave both selected inventory copies')
+    if settled[0] != settled[1]:
+        raise SystemExit('handoff did not leave matching span selectors')
+    with disk.open('rb') as raw:
+        selected = span_tip(raw.fileno(), settled[0])
+    if selected.generation != successor or selected.kind != 'full':
+        raise SystemExit(f'handoff did not select the expected unheld inventory: {selected}')
     if read_at(disk, receipts, RAW_CHOICE_BYTES) != choice:
         raise SystemExit('settled handoff did not preserve the exact selected receipt')
     boot(opts, dst, disk, profile + native)
@@ -747,19 +754,17 @@ def exercise(opts, dst, profile):
                 first, second = [os.pread(raw.fileno(), 88, at) for at in (274432, 278528)]
                 if first != second or first[:8] != b'TFRAWSEL':
                     raise SystemExit('ext4 reuse needs settled raw span selectors')
-                generation, descriptor = struct.unpack_from('<QQ', first, 8)
-                inventory = struct.unpack('<Q', os.pread(raw.fileno(), 8, descriptor + 72))[0] if descriptor else 0
-                return generation, inventory
+                return span_tip(raw.fileno(), first)
 
         members = (disk,) if peer is None else (disk, peer)
         boot(opts, dst, disk, 'ordinary-ublk-ext4-reuse-seed', peer=peer)
-        before = [span_selection(member)[0] for member in members]
+        before = [span_selection(member).generation for member in members]
         boot(opts, dst, disk, profile, peer=peer)
         for member, generation in zip(members, before):
-            advanced, inventory = span_selection(member)
-            if advanced < generation + 2 or not inventory:
-                raise SystemExit(f'ext4 reuse did not advance {member.name} across repeated selections')
-            print(f'{member.name}: ordinary ext4 raw span selection: {generation} -> {advanced} ({inventory} inventory bytes)')
+            selected = span_selection(member)
+            if selected.generation < generation + 2 or selected.kind != 'full':
+                raise SystemExit(f'ext4 reuse did not select an unheld inventory on {member.name}: {selected}')
+            print(f'{member.name}: ordinary ext4 raw span selection: {generation} -> {selected}')
         boot(opts, dst, disk, 'ordinary-ublk-ext4-reuse-recover', peer=peer)
         boot(opts, dst, disk, 'ordinary-ublk-ext4-reuse-retained', peer=peer)
         return

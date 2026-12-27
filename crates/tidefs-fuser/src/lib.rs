@@ -294,6 +294,13 @@ impl KernelConfig {
         Ok(previous)
     }
 
+    #[cfg(target_os = "linux")]
+    fn set_native_io_ceiling(&mut self, value: u32) -> Result<(), u32> {
+        self.set_max_write(value)?;
+        self.max_readahead = self.max_readahead.min(value);
+        Ok(())
+    }
+
     /// Set the maximum readahead size
     ///
     /// On success returns the previous value. On error returns the nearest value which will succeed
@@ -417,14 +424,21 @@ impl KernelConfig {
     }
 }
 
+/// Maximum number of completion sources in each native Linux lane.
+#[cfg(target_os = "linux")]
+pub const MAX_COMPLETION_FDS_PER_LANE: usize = u32::BITS as usize;
+
 /// Ready or disconnected completion sources on the native Linux session.
 #[cfg(target_os = "linux")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CompletionReady {
-    /// A read completion source is ready.
-    pub read: bool,
-    /// A write completion source is ready.
-    pub write: bool,
+    /// A liveness descriptor has disconnected. Handle before new ingress;
+    /// this is not a terminal result for any particular operation.
+    pub disconnected: bool,
+    /// Bit `i` means read source `i` is ready or disconnected.
+    pub read: u32,
+    /// Bit `i` means write source `i` is ready or disconnected.
+    pub write: u32,
     /// The earliest parked-work deadline has elapsed. The filesystem checks
     /// which requests expired before consuming results or making a reply.
     pub expired: bool,
@@ -435,12 +449,33 @@ pub struct CompletionReady {
 #[cfg(target_os = "linux")]
 #[derive(Debug, Default)]
 pub struct CompletionSources<'a> {
-    /// Read work completion source, when read work is pending.
-    pub read: Option<std::os::fd::BorrowedFd<'a>>,
-    /// Write work completion source, when write work is pending.
-    pub write: Option<std::os::fd::BorrowedFd<'a>>,
+    /// Only hangup/failure matters here. Do not consume packets on this
+    /// subscription: another session may own their completion slots.
+    pub liveness: Option<std::os::fd::BorrowedFd<'a>>,
+    /// Read work completion sources, indexed by the filesystem's wake slots.
+    pub read: [Option<std::os::fd::BorrowedFd<'a>>; MAX_COMPLETION_FDS_PER_LANE],
+    /// Write and barrier completion sources, indexed by the filesystem's wake slots.
+    pub write: [Option<std::os::fd::BorrowedFd<'a>>; MAX_COMPLETION_FDS_PER_LANE],
     /// Earliest absolute deadline of parked work, even if it has no descriptor.
     pub deadline: Option<std::time::Instant>,
+    /// Pause device input for this poll if a completion descriptor or deadline
+    /// is armed. The session still observes stop and transport failure. Kernel
+    /// requests, including INTERRUPT and DESTROY, remain queued while paused.
+    /// Use a wake that can make progress without another kernel request.
+    pub pause_input: bool,
+}
+
+/// Bounded native reply tables. An undispatched WRITE also needs input
+/// space on the shared owner. Control requests never consume these slots.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum NativeQueue {
+    /// A data reply.
+    Read,
+    /// A payload transfer plus an edit reply.
+    Write,
+    /// A file or directory barrier, flush or release.
+    Edit,
 }
 
 /// Filesystem trait.
@@ -451,6 +486,49 @@ pub struct CompletionSources<'a> {
 /// nothing.
 #[allow(clippy::too_many_arguments)]
 pub trait Filesystem {
+    /// Temporarily hold native Linux namespace, metadata and other mutations
+    /// before dispatch. The serial session can still deliver independent
+    /// reads, writes, metadata observations and handle/barrier operations.
+    /// Opt in only if the implementation sequences those operations against
+    /// the protected publication itself. This is a nonblocking observation,
+    /// not a lock or mutation grant. Rechecked before each replay; a sibling
+    /// session can release the gate without owning one of our descriptors.
+    /// Once the oldest guarded frame is queued, younger local WRITE/FLUSH/
+    /// RELEASE dispatches can bypass it only a bounded number of times.
+    /// Disjoint reads do not spend this budget. Full wire ingress can still
+    /// pause every unread opcode; another carrier must not rely on this
+    /// session's budget to arbitrate a shared gate.
+    /// Guest transports are not scheduled by this hook.
+    fn defer_mutations(&self) -> bool {
+        false
+    }
+
+    /// Keep LOOKUP and GETATTR behind an outstanding namespace edit.
+    /// Independent file data can still use the existing handle table.
+    #[cfg(target_os = "linux")]
+    fn defer_namespace_views(&self) -> bool { false }
+
+    /// Optional, fixed native WRITE ceiling. Both Linux INIT and the
+    /// bounded receive queue use it. Not used by guest dispatch.
+    #[cfg(target_os = "linux")]
+    /// On a mounted Linux session this also caps `max_read` and INIT readahead.
+    fn native_max_write(&self) -> Option<u32> { None }
+
+    /// Whether a native queue can accept another request on this serial
+    /// session. The session may still receive other classes while full.
+    #[cfg(target_os = "linux")]
+    fn native_ready(&self, _queue: NativeQueue) -> bool { true }
+
+    /// Try to reserve shared input space for the next WRITE. A refusal
+    /// precedes dispatch, so the complete native frame remains retryable.
+    #[cfg(target_os = "linux")]
+    fn reserve_native_write(&mut self) -> bool { true }
+
+    /// Release any unconsumed reservation after dispatch, including on an
+    /// ACL, protocol or admission error before the write callback.
+    #[cfg(target_os = "linux")]
+    fn finish_native_write(&mut self) {}
+
     /// Optional demand signal for an owner sharing resources with maintenance.
     /// The serial session sets it around request dispatch, not while waiting
     /// for the kernel or after the callback returns.
@@ -466,11 +544,24 @@ pub trait Filesystem {
     }
 
     /// Collect ready results and settle expired work without waiting. Update the
-    /// completion sources and their deadline, and revalidate before replying. Destroy
-    /// remains responsible for unresolved custody if the receive loop stops.
+    /// completion sources and their deadline. No filesystem request runs between
+    /// the source snapshot and this call. Readiness routes the wake, not the result:
+    /// check the exact completion identity and deadline before replying, and drain
+    /// or withdraw a notified source. Destroy owns any remaining teardown.
     #[cfg(target_os = "linux")]
     fn complete_ready(&mut self, _ready: CompletionReady) -> io::Result<()> {
         Err(io::Error::other("filesystem did not handle completion readiness"))
+    }
+
+    /// Handle an interrupt for this native FUSE request, without waiting.
+    /// Return true if the filesystem found the original reply and owns its
+    /// disposition. Reply `EINTR` if cancellation permits it. If work might
+    /// already have taken effect, retain the reply for the definitive result
+    /// rather than reporting a no-effect interrupt. Started work keeps its
+    /// buffers and credit until terminal completion or fence.
+    #[cfg(target_os = "linux")]
+    fn interrupt_pending(&mut self, _unique: u64) -> bool {
+        false
     }
 
     /// Initialize filesystem.

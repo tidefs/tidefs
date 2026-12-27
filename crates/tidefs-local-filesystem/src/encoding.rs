@@ -1488,9 +1488,36 @@ pub(crate) fn encode_content_chunk(
     bytes: &[u8],
     policy: &ContentCompressionPolicy,
 ) -> Result<Vec<u8>> {
-    prepare_chunk_payload(bytes, policy).map(|payload| {
-        payload.bind(inode.inode_id, inode.data_version, chunk_index)
-    })
+    encode_content_chunk_with_budget(
+        &tidefs_local_object_store::worker_budget::WorkerBudget::unlimited(),
+        inode, chunk_index, bytes, policy,
+    )
+}
+
+pub(crate) fn encode_content_chunk_with_budget(
+    budget: &tidefs_local_object_store::worker_budget::WorkerBudget,
+    inode: &InodeRecord,
+    chunk_index: u64,
+    bytes: &[u8],
+    policy: &ContentCompressionPolicy,
+) -> Result<Vec<u8>> {
+    // Never dispatch identity framing or an unsupported codec. A rejected
+    // compression attempt still borrows the original bytes for binding.
+    let prepare = || prepare_chunk_payload(bytes, policy);
+    #[cfg(feature = "data-policy")]
+    let payload = if policy.algorithm != ContentCompressionAlgorithm::None
+        && bytes.len() >= policy.min_savings_bytes && policy.validate().is_ok()
+    {
+        tidefs_local_object_store::primitives::encode(budget, bytes.len(), prepare)?
+    } else {
+        prepare()?
+    };
+    #[cfg(not(feature = "data-policy"))]
+    let payload = {
+        let _ = budget;
+        prepare()?
+    };
+    Ok(payload.bind(inode.inode_id, inode.data_version, chunk_index))
 }
 
 /// Codec output has no inode, allocation, or publication identity.
@@ -1619,12 +1646,35 @@ pub(crate) fn decode_content_chunk_exact(
     decode_content_chunk_with_length(bytes, Some(expected_len))
 }
 
+pub(crate) fn decode_content_chunk_admitted(
+    budget: &tidefs_local_object_store::worker_budget::WorkerBudget,
+    bytes: &[u8],
+    expected_len: u32,
+) -> Result<ContentChunkObject> {
+    let frame = decode_content_chunk_frame(bytes)?;
+    #[cfg(feature = "data-policy")]
+    if frame.algorithm != ContentCompressionAlgorithm::None {
+        return tidefs_local_object_store::primitives::decode(budget, expected_len as usize, || {
+            decode_chunk_payload(frame, Some(expected_len))
+        });
+    }
+    #[cfg(not(feature = "data-policy"))]
+    let _ = budget;
+    decode_chunk_payload(frame, Some(expected_len))
+}
+
 fn decode_content_chunk_with_length(
     bytes: &[u8],
     expected: Option<u32>,
 ) -> Result<ContentChunkObject> {
-    let ContentChunkFrame { inode_id, data_version, chunk_index, algorithm, payload } =
-        decode_content_chunk_frame(bytes)?;
+    decode_chunk_payload(decode_content_chunk_frame(bytes)?, expected)
+}
+
+fn decode_chunk_payload(
+    frame: ContentChunkFrame<'_>,
+    expected: Option<u32>,
+) -> Result<ContentChunkObject> {
+    let ContentChunkFrame { inode_id, data_version, chunk_index, algorithm, payload } = frame;
     let mismatch = || FileSystemError::CorruptState {
         reason: "decoded content chunk length does not match manifest",
     };

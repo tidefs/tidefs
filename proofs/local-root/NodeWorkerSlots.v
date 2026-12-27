@@ -45,3 +45,20 @@ Proof.
     apply InRoster, in_seq in Member. lia.
   - pose proof (locks_bound_admission _ _ Bounds). lia.
 Qed.
+
+(* Automatic Linux rosters use a suffix of the same host-local slot names.
+   Distinct CPU allowances do not create disjoint additional capacity.
+   An optional group excludes the last name even for unequal suffixes. *)
+Module AutomaticRoster.
+Definition names (maximum count : nat) := seq (maximum - count) count.
+Lemma smaller_is_subset max n m : n <= m -> m <= max -> incl (names max n) (names max m).
+Proof. unfold incl, names. intros H G x I. apply in_seq in I. apply in_seq. lia. Qed.
+Lemma foreground_slot max n : 0 < n -> n <= max -> In (max - 1) (names max n).
+Proof. unfold names. intros. apply in_seq. lia. Qed.
+Lemma no_optional_claim max n : 0 < n -> n <= max ->
+  ~ In (max - 1) (seq (max - n) (n - 1)).
+Proof. intros H G I. apply in_seq in I. lia. Qed.
+Print Assumptions smaller_is_subset.
+Print Assumptions foreground_slot.
+Print Assumptions no_optional_claim.
+End AutomaticRoster.

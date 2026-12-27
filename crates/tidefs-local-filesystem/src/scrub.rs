@@ -21,7 +21,7 @@ use tidefs_types_vfs_core::InodeId;
 
 use crate::content::{
     read_mounted_content_scrub_block_in_keyspace, validate_content_manifest, verify_scrub_chunk,
-    ContentVerificationWorkers, MountedContentScrubReadTarget,
+    MountedContentScrubReadTarget,
 };
 use crate::encoding::{decode_content_manifest, split_inline_checksum};
 use crate::object_keys::FilesystemObjectKeyspace;
@@ -349,7 +349,18 @@ pub(crate) fn compare_mounted_replicated_repair(
     inodes: &BTreeMap<InodeId, InodeRecord>,
     keyspace: FilesystemObjectKeyspace,
     block_id: &ScrubBlockId,
-    workers: Option<&ContentVerificationWorkers>,
+) -> std::result::Result<MountedReplicatedRepairComparison, MountedRepairPlanningError> {
+    compare_mounted_replicated_repair_with(pool, inodes, keyspace, block_id, |key| {
+        pool.replicated_receipt_evidence(DeviceIoClass::Data, key)
+    })
+}
+
+pub(crate) fn compare_mounted_replicated_repair_with(
+    pool: &Pool,
+    inodes: &BTreeMap<InodeId, InodeRecord>,
+    keyspace: FilesystemObjectKeyspace,
+    block_id: &ScrubBlockId,
+    read_targets: impl FnOnce(ObjectKey) -> tidefs_local_object_store::Result<Option<ReplicatedReceiptEvidence>>,
 ) -> std::result::Result<MountedReplicatedRepairComparison, MountedRepairPlanningError> {
     let inode_id = InodeId::new(block_id.inode_id);
     let record = inodes.get(&inode_id).ok_or_else(|| {
@@ -425,19 +436,9 @@ pub(crate) fn compare_mounted_replicated_repair(
             }
         };
 
-    // The factory is reached only for an eligible mirror comparison. Hold
-    // its reservation until the scoped parallel comparison returns.
-    let mut admission = None;
-    let receipt_evidence = match workers {
-        Some(workers) => pool.replicated_receipt_evidence_with_workers(
-            DeviceIoClass::Data, object_key, || {
-                let (pool, permit) = workers.admit()?;
-                admission = Some(permit);
-                Some(pool)
-            },
-        ),
-        None => pool.replicated_receipt_evidence(DeviceIoClass::Data, object_key),
-    }
+    // Both carriers use the same mounted checksum and exact-target rules.
+    // The hosted carrier hands back evidence only after owner rejoin.
+    let receipt_evidence = read_targets(object_key)
         .map_err(|error| {
             MountedRepairPlanningError::new(
                 "receipt-evidence-refused",
@@ -958,16 +959,14 @@ pub(crate) fn scrub_inodes_content_with_pool_in_keyspace(
     pool: Option<&Pool>,
     keyspace: FilesystemObjectKeyspace,
 ) -> Result<ScrubReport> {
-    scrub_inodes_inner(store, inodes, pool, keyspace, None)
+    scrub_inodes_inner(store, inodes, pool, keyspace)
 }
 
-/// The ordinary mounted CLI supplies a Pool-owned lane. Other scan callers
-/// keep their prior settings and ordering.
-pub(crate) fn scrub_inodes_on_worker_lane(
+/// Strict mounted authority for unhosted layouts and repair diagnostics.
+pub(crate) fn scrub_current_inodes(
     pool: &Pool,
     inodes: &BTreeMap<InodeId, InodeRecord>,
     keyspace: FilesystemObjectKeyspace,
-    workers: Option<&ContentVerificationWorkers>,
 ) -> Result<ScrubReport> {
     if pool.is_degraded_ec_export() {
         return Err(crate::error::FileSystemError::Unsupported {
@@ -975,7 +974,7 @@ pub(crate) fn scrub_inodes_on_worker_lane(
             reason: "full protection requires the missing erasure Pool member",
         });
     }
-    scrub_inodes_inner(pool.raw_primary_store(), inodes, Some(pool), keyspace, workers)
+    scrub_inodes_inner(pool.raw_primary_store(), inodes, Some(pool), keyspace)
 }
 
 fn scrub_inodes_inner(
@@ -983,123 +982,276 @@ fn scrub_inodes_inner(
     inodes: &BTreeMap<InodeId, InodeRecord>,
     pool: Option<&Pool>,
     keyspace: FilesystemObjectKeyspace,
-    workers: Option<&ContentVerificationWorkers>,
 ) -> Result<ScrubReport> {
     let mut report = ScrubReport::empty();
 
     for (inode_id, record) in inodes {
-        if record.size == 0 || !record.is_file_like() {
-            continue;
-        }
-
-        let inline_scrubbed =
-            scrub_inline_content_with_pool(store, *inode_id, record, pool, keyspace);
-        if matches!(inline_scrubbed.outcome, ScrubBlockOutcome::Clean) {
-            report.blocks_scanned += 1;
-            record_scrubbed_block(&mut report, inline_scrubbed);
-            continue;
-        }
-
-        match read_content_manifest_for_scrub(store, *inode_id, record, pool, keyspace) {
-            Ok(Some(manifest)) => {
-                report.blocks_scanned += 1; // manifest
-                report.blocks_clean += 1; // manifest is clean if parsed successfully
-
-                for wave in manifest.chunks.chunks(8) {
-                    let mut batch = pool.zip(workers).and_then(|(pool, workers)| {
-                        scrub_plain_wave(pool, *inode_id, record, wave, keyspace, workers)
-                    });
-                    for (index, chunk_ref) in wave.iter().enumerate() {
-                        report.blocks_scanned += 1;
-                        let scrubbed = batch.as_mut().and_then(|rows| rows[index].take());
-                        record_scrubbed_block(&mut report, scrubbed.unwrap_or_else(|| {
-                            scrub_content_chunk_with_pool(store, *inode_id, record, chunk_ref, pool, keyspace)
-                        }));
-                    }
-                }
-            }
-            Ok(None) => {
-                report.blocks_scanned += 1;
-                record_scrubbed_block(&mut report, inline_scrubbed);
-            }
-            Err(err) => {
-                report.blocks_scanned += 1;
-                record_scrubbed_block(
-                    &mut report,
-                    manifest_error_scrubbed_block(
-                        *inode_id,
-                        record,
-                        pool,
-                        err.to_string(),
-                        keyspace,
-                    ),
-                );
-            }
-        }
+        scan_record(&mut report, store, inode_id, record, pool, keyspace, None);
     }
-
     Ok(report)
 }
 
-fn scrub_plain_wave(
-    pool: &Pool,
-    inode: InodeId,
+#[allow(clippy::too_many_arguments)]
+fn scan_record(
+    report: &mut ScrubReport,
+    store: &LocalObjectStore,
+    inode_id: &InodeId,
     record: &InodeRecord,
-    wave: &[ContentChunkRef],
+    pool: Option<&Pool>,
     keyspace: FilesystemObjectKeyspace,
-    workers: &ContentVerificationWorkers,
-) -> Option<Vec<Option<ScrubbedBlock>>> {
-    let keys: Vec<_> = wave.iter().filter(|chunk| !chunk.is_hole()).map(|chunk| {
-        let key = keyspace.content_chunk(inode, chunk.data_version, chunk.chunk_index);
-        let plain_len = crate::types::CONTENT_CHUNK_MAGIC.len() as u64 + 36 + u64::from(chunk.len);
-        (key, chunk.placement_receipt_generation, plain_len)
-    }).collect();
-    if !(4..=8).contains(&keys.len()) || keys.iter().map(|key| key.2).sum::<u64>() < 512 * 1024 {
-        return None;
+    hosted: Option<MountedContentScrubRead>,
+) {
+    if record.size == 0 || !record.is_file_like() {
+        return;
     }
-    let plan = pool.prepare_member_scrub_reads(&keys).ok()??;
-    let (workers, _permit) = workers.admit()?;
-    let chunks: Vec<_> = wave.iter().filter(|chunk| !chunk.is_hole()).collect();
-    let mut rows = plan.read_map(Some(workers), |i, bytes, receipt| {
-        let chunk = chunks[i];
-        let algorithm = crate::types::CONTENT_CHUNK_MAGIC.len() + 2;
-        if !bytes.starts_with(&crate::types::CONTENT_CHUNK_MAGIC)
-            || bytes.get(algorithm..algorithm + 2) != Some(&[0_u8, 0][..])
-        {
-            return None;
+
+    let inline_scrubbed = hosted.map(|read| ScrubbedBlock {
+        outcome: ScrubBlockOutcome::Clean,
+        evidence: evidence_from_authority_read(read, record.size),
+    }).unwrap_or_else(|| scrub_inline_content_with_pool(store, *inode_id, record, pool, keyspace));
+    if matches!(inline_scrubbed.outcome, ScrubBlockOutcome::Clean) {
+        report.blocks_scanned += 1;
+        record_scrubbed_block(report, inline_scrubbed);
+        return;
+    }
+
+    match read_content_manifest_for_scrub(store, *inode_id, record, pool, keyspace) {
+        Ok(Some(manifest)) => {
+            report.blocks_scanned += 1; // manifest
+            report.blocks_clean += 1; // manifest is clean if parsed successfully
+
+            for wave in manifest.chunks.chunks(8) {
+                // Offline scans and unsupported devices keep strict Pool
+                // diagnostics in manifest order without creating a CPU pool.
+                for chunk_ref in wave {
+                    report.blocks_scanned += 1;
+                    record_scrubbed_block(report, scrub_content_chunk_with_pool(
+                        store, *inode_id, record, chunk_ref, pool, keyspace,
+                    ));
+                }
+            }
         }
-        Some(verify_scrub_chunk(inode, chunk, keys[i].0, &bytes, Some(receipt), |_| Ok(None)))
-    })?.into_iter();
-    Some(wave.iter().map(|chunk| {
-        if chunk.is_hole() {
-            return None;
+        Ok(None) => {
+            report.blocks_scanned += 1;
+            record_scrubbed_block(report, inline_scrubbed);
         }
-        match rows.next()? {
-            Ok(Some(Ok(read))) => Some(ScrubbedBlock {
-                outcome: ScrubBlockOutcome::Clean,
-                evidence: evidence_from_authority_read(read, u64::from(chunk.len)),
-            }),
-            Ok(None) => None,
-            Ok(Some(Err(error))) => Some(scrub_chunk_failure(pool, inode, record, chunk, keyspace, error)),
-            Err(error) => Some(scrub_chunk_failure(pool, inode, record, chunk, keyspace, error.into())),
+        Err(err) => {
+            report.blocks_scanned += 1;
+            record_scrubbed_block(
+                report,
+                manifest_error_scrubbed_block(
+                    *inode_id,
+                    record,
+                    pool,
+                    err.to_string(),
+                    keyspace,
+                ),
+            );
         }
-    }).collect())
+    }
 }
 
-fn scrub_chunk_failure(
-    pool: &Pool,
-    inode: InodeId,
-    record: &InodeRecord,
-    chunk: &ContentChunkRef,
-    keyspace: FilesystemObjectKeyspace,
-    error: crate::error::FileSystemError,
-) -> ScrubbedBlock {
-    let key = Some(keyspace.content_chunk(inode, chunk.data_version, chunk.chunk_index));
-    scrub_failure(
-        inode, record, MountedContentScrubReadTarget::ContentChunk(chunk), u64::from(chunk.len), key,
-        Some(pool), error, chunk_checksum_evidence(pool.raw_primary_store(), key, chunk),
-    )
+#[cfg(target_os = "linux")]
+impl crate::SharedPoolDatasetOwner {
+    /// Keep a single record lease, not an inode-sized list of read grants.
+    /// A finding or unsupported encoding needs the complete diagnostic path;
+    /// no host error can be presented as evidence of a clean record.
+    pub(crate) fn hosted_content_scan<'a>(
+        &'a self, mut owner: crate::SharedPoolOwnerGuard<'a>,
+    ) -> (crate::SharedPoolOwnerGuard<'a>, Result<ScrubReport>) {
+        let Some(host) = self.host_io() else {
+            let report = owner.scrub_mounted_content();
+            return (owner, report);
+        };
+        let refusal = || crate::error::FileSystemError::Unsupported {
+            operation: "scrub mounted content",
+            reason: "maintenance authority changed or host read was refused; retry scan",
+        };
+        if host.lost() {
+            owner.arm_mutation_reopen_fence();
+            return (owner, Err(refusal()));
+        }
+        let budget = owner.store.pool().worker_budget().clone();
+        let generation = owner.store.generation();
+        let pool_guid = owner.store.pool().pool_guid();
+        let space = owner.object_keyspace();
+        let inodes = std::sync::Arc::clone(&owner.filesystem.state.inodes);
+        let mut report = ScrubReport::empty();
+        if owner.store.pool().is_degraded_ec_export() {
+            let result = owner.scrub_mounted_content();
+            return (owner, result);
+        }
+        for (inode, record) in inodes.iter() {
+            if record.size == 0 || !record.is_file_like() { continue; }
+            let key = space.content(*inode, record.data_version);
+            let mut parsed = None;
+            let mut observed = None;
+            let plan = owner.store.pool().prepare_host_scrub_record(key);
+            let Ok(plan) = plan else { return (owner, Err(refusal())); };
+            if let Some((birth, read)) = plan.filter(|(_, read)| read.eligible_for_host_scan()) {
+                drop(owner);
+                let result = read.scrub_slot(host);
+                let inline = match result {
+                    Ok(Some((bytes, _receipt))) if bytes.starts_with(&CONTENT_MANIFEST_MAGIC)
+                        || bytes.starts_with(&CONTENT_MANIFEST_SPARSE_MAGIC) => {
+                        parsed = decode_content_manifest(&bytes).ok().filter(|manifest| {
+                            validate_content_manifest(*inode, record, manifest).is_ok()
+                        });
+                        None
+                    }
+                    Ok(Some((bytes, receipt))) => crate::content::verify_scrub_inline(
+                        *inode, record, key, bytes, Some(receipt),
+                    ).ok(),
+                    Ok(None) => None,
+                    Err(_) => {
+                        let mut current = self.borrow_mut();
+                        if host.lost() { current.arm_mutation_reopen_fence(); }
+                        return (current, Err(refusal()));
+                    }
+                };
+                owner = self.borrow_mut();
+                if host.lost() { owner.arm_mutation_reopen_fence(); return (owner, Err(refusal())); }
+                if owner.store.pool().pool_guid() != pool_guid || owner.store.generation() != generation
+                    || owner.object_keyspace() != space || owner.store.publication_requires_reopen()
+                    || !std::sync::Arc::ptr_eq(&inodes, &owner.filesystem.state.inodes)
+                    || owner.store.pool().raw_receipt_identity(DeviceIoClass::Data, key) != Some(birth)
+                {
+                    return (owner, Err(refusal()));
+                }
+                if let Some(manifest) = parsed {
+                    report.blocks_scanned += 1;
+                    report.blocks_clean += 1;
+                    for wave in manifest.chunks.chunks(8) {
+                        // One lease at a time for at most two records. Leave
+                        // the second shared pin for foreground reads and
+                        // retain at most eight bounded results in this wave.
+                        let mut rows = Vec::with_capacity(wave.len());
+                        let mut next = 0;
+                        while next < wave.len() {
+                            let position = next;
+                            next += 1;
+                            let chunk = &wave[position];
+                            if chunk.is_hole() || chunk.placement_receipt_generation == 0 { continue; }
+                            let scoped = space.content_chunk(*inode, chunk.data_version, chunk.chunk_index);
+                            if let Some(other) = wave.get(next).filter(|chunk| {
+                                !chunk.is_hole() && chunk.placement_receipt_generation != 0
+                            }) {
+                                let second = space.content_chunk(*inode, other.data_version, other.chunk_index);
+                                let keys = [scoped, second];
+                                let Ok(pair) = owner.store.pool().prepare_host_scrub_pair(keys)
+                                    else { return (owner, Err(refusal())); };
+                                if let Some((births, read)) = pair.filter(|(_, read)| read.eligible_for_host_scan()) {
+                                    drop(owner);
+                                    let observed = read.scrub_pair(host);
+                                    owner = self.borrow_mut();
+                                    if host.lost() {
+                                        owner.arm_mutation_reopen_fence();
+                                        return (owner, Err(refusal()));
+                                    }
+                                    let pool = owner.store.pool();
+                                    if pool.pool_guid() != pool_guid || owner.store.generation() != generation
+                                        || owner.object_keyspace() != space || owner.store.publication_requires_reopen()
+                                        || !std::sync::Arc::ptr_eq(&inodes, &owner.filesystem.state.inodes)
+                                        || pool.raw_receipt_identity(DeviceIoClass::Data, key) != Some(birth)
+                                        || keys.into_iter().zip(births.iter()).any(|(key, at)| {
+                                            pool.raw_receipt_identity(DeviceIoClass::Data, key).as_ref() != Some(at)
+                                        })
+                                    {
+                                        return (owner, Err(refusal()));
+                                    }
+                                    match observed {
+                                        Ok(Some(pair)) => {
+                                            for (i, ((key, at), (bytes, receipt))) in keys.into_iter()
+                                                .zip(births).zip(pair).enumerate()
+                                            {
+                                                rows.push((position + i, key, at, bytes, receipt));
+                                            }
+                                            next += 1;
+                                            continue;
+                                        }
+                                        Ok(None) => {}
+                                        Err(_) => return (owner, Err(refusal())),
+                                    }
+                                }
+                            }
+                            let selection = owner.store.pool().prepare_host_scrub_record(scoped);
+                            let Ok(selection) = selection else { return (owner, Err(refusal())); };
+                            let Some((at, plan)) = selection.filter(|(_, job)| job.eligible_for_host_scan()) else { continue; };
+                            drop(owner);
+                            let observed = plan.scrub_slot(host);
+                            owner = self.borrow_mut();
+                            if host.lost() { owner.arm_mutation_reopen_fence(); return (owner, Err(refusal())); }
+                            if owner.store.pool().pool_guid() != pool_guid || owner.store.generation() != generation
+                                || owner.object_keyspace() != space || owner.store.publication_requires_reopen()
+                                || !std::sync::Arc::ptr_eq(&inodes, &owner.filesystem.state.inodes)
+                                || owner.store.pool().raw_receipt_identity(DeviceIoClass::Data, scoped) != Some(at)
+                                || owner.store.pool().raw_receipt_identity(DeviceIoClass::Data, key) != Some(birth)
+                            {
+                                return (owner, Err(refusal()));
+                            }
+                            match observed {
+                                Ok(Some((bytes, receipt))) => rows.push((position, scoped, at, bytes, receipt)),
+                                Ok(None) => {}
+                                Err(_) => return (owner, Err(refusal())),
+                            }
+                        }
+                        let mut completed: [Option<MountedContentScrubRead>; 8] = std::array::from_fn(|_| None);
+                        if !rows.is_empty() {
+                            drop(owner);
+                            let verify = |index: usize| {
+                                let (position, scoped, _, bytes, receipt) = &rows[index];
+                                verify_scrub_chunk(*inode, &wave[*position], *scoped, bytes, Some(receipt), |_| Ok(None)).ok()
+                            };
+                            let verified: Vec<_> = if rows.len() >= 2 && rows.iter().map(|r| r.3.len()).sum::<usize>() >= 512 * 1024 {
+                                use rayon::prelude::*;
+                                tidefs_local_object_store::primitives::verify_windows(&budget, 2, || {
+                                    (0..rows.len()).into_par_iter().map(verify).collect::<Vec<_>>()
+                                }).unwrap_or_else(|| (0..rows.len()).map(verify).collect())
+                            } else {
+                                (0..rows.len()).map(verify).collect()
+                            };
+                            owner = self.borrow_mut();
+                            if host.lost() { owner.arm_mutation_reopen_fence(); return (owner, Err(refusal())); }
+                            let pool = owner.store.pool();
+                            if pool.pool_guid() != pool_guid || owner.store.generation() != generation
+                                || owner.object_keyspace() != space || owner.store.publication_requires_reopen()
+                                || !std::sync::Arc::ptr_eq(&inodes, &owner.filesystem.state.inodes)
+                                || pool.raw_receipt_identity(DeviceIoClass::Data, key) != Some(birth)
+                                || rows.len() != verified.len()
+                            {
+                                return (owner, Err(refusal()));
+                            }
+                            for ((position, scoped, at, _, _), read) in rows.into_iter().zip(verified) {
+                                if pool.raw_receipt_identity(DeviceIoClass::Data, scoped) != Some(at) {
+                                    return (owner, Err(refusal()));
+                                }
+                                completed[position] = read;
+                            }
+                        }
+                        let pool = owner.store.pool();
+                        for (position, chunk) in wave.iter().enumerate() {
+                            report.blocks_scanned += 1;
+                            let block = completed[position].take().map(|read| ScrubbedBlock {
+                                outcome: ScrubBlockOutcome::Clean,
+                                evidence: evidence_from_authority_read(read, u64::from(chunk.len)),
+                            }).unwrap_or_else(|| scrub_content_chunk_with_pool(
+                                pool.raw_primary_store(), *inode, record, chunk, Some(pool), space,
+                            ));
+                            record_scrubbed_block(&mut report, block);
+                        }
+                    }
+                    continue;
+                }
+                observed = inline;
+            }
+            let pool = owner.store.pool();
+            scan_record(&mut report, pool.raw_primary_store(), inode, record, Some(pool), space,
+                observed);
+        }
+        (owner, Ok(report))
+    }
 }
+
 
 // ── Resolver skeleton ─────────────────────────────────────────────────
 

@@ -219,6 +219,8 @@ fn capture(
         Some(&mut fs.filesystem.publication_chunk_evidence),
         true,
         CheckpointPurpose::Ordinary,
+        super::PublicationRoute::Guarded,
+        None,
         true,
     );
     std::mem::swap(

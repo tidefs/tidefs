@@ -13,7 +13,7 @@ use tidefs_types_vfs_core::InodeId;
 
 use crate::constants::*;
 use crate::content::{
-    ContentVerificationWorkers, MountedContentReadAuthority, PublicationChunkEvidence, RecoveredChunkRead,
+    MountedContentReadAuthority, PublicationChunkEvidence, RecoveredChunkRead,
 };
 use crate::decode_content_layout;
 #[cfg(test)]
@@ -53,7 +53,10 @@ impl TransactionMetadataStore for LocalObjectStore {
     }
 }
 
+mod checkpoint_edits;
 mod manifest_pages;
+use checkpoint_edits::{CheckpointEditPlan, RetainedRows};
+pub(crate) use checkpoint_edits::FilesystemCheckpointEdits;
 use manifest_pages::VerifiedPages;
 
 pub(crate) use manifest_pages::requires_pages as manifest_requires_pages;
@@ -262,7 +265,7 @@ fn load_authenticated_runtime_manifest(
     runtime: &PoolRuntime,
     dataset_id: DatasetId,
     root_authentication_key: RootAuthenticationKey,
-) -> Result<(AuthenticatedPredecessor, Vec<ObjectKey>)> {
+) -> Result<(AuthenticatedPredecessor, Vec<ObjectKey>, RootCommitRecord)> {
     let root_bytes = runtime.load_dataset_root(dataset_id, DatasetRootKind::Filesystem)?;
     let root = decode_root_commit(&root_bytes)?;
     let authentication = validate_root_authentication_record(&root, root_authentication_key)?;
@@ -317,6 +320,7 @@ fn load_authenticated_runtime_manifest(
             pages,
         },
         objects,
+        root,
     ))
 }
 
@@ -538,7 +542,7 @@ pub(crate) struct FilesystemStatePublication {
 }
 
 // Bytes and write effects belong to one candidate, not to the live queue.
-// This value carries no guard; the synchronous caller still holds both.
+// This value carries no guard. The live queue is changed only at selection.
 struct CombinedFilesystemCheckpoint {
     keyspace: FilesystemObjectKeyspace,
     publication: FilesystemStatePublication,
@@ -546,16 +550,15 @@ struct CombinedFilesystemCheckpoint {
     unwritten_bytes: u64,
     entries: Vec<(ObjectKey, Vec<u8>)>,
     candidate: BPlusTreeReclaimQueue,
-    protected_rollback: bool,
+    coupled_fallback: bool,
+    suffix: Option<(ObjectKey, u64)>,
 }
 
 impl CombinedFilesystemCheckpoint {
-    fn select(
-        self,
-        runtime: &mut PoolRuntime,
-        queue: &mut BPlusTreeReclaimQueue,
-        pending: Option<crate::reclaim_persistence::PendingQueue>,
-    ) -> Result<FilesystemStatePublication> {
+    fn updates<'a>(
+        &'a self,
+        pending: &'a Option<crate::reclaim_persistence::PendingQueue>,
+    ) -> Result<(DatasetRootUpdate<'a>, Option<tidefs_pool_runtime::FilesystemReclaimQueueUpdate<'a>>)> {
         let dataset_id = self.keyspace.dataset_id();
         let update = DatasetRootUpdate {
             dataset_id,
@@ -564,7 +567,7 @@ impl CombinedFilesystemCheckpoint {
             bytes: &self.root_bytes,
             unwritten_bytes: self.unwritten_bytes,
         };
-        let reclaim = match &pending {
+        let reclaim = match pending {
             Some(crate::reclaim_persistence::PendingQueue::Paged { index, pages }) => {
                 Some(tidefs_pool_runtime::FilesystemReclaimQueueUpdate { dataset_id, index, pages })
             }
@@ -575,9 +578,21 @@ impl CombinedFilesystemCheckpoint {
             }
             None => None,
         };
-        if self.protected_rollback {
-            // Price and seal this dataset's root, queue and metadata on
-            // the complete roster. The default singleton's split fallback
+        Ok((update, reclaim))
+    }
+
+    fn select(
+        self,
+        runtime: &mut PoolRuntime,
+        queue: &mut BPlusTreeReclaimQueue,
+        pending: Option<crate::reclaim_persistence::PendingQueue>,
+    ) -> Result<FilesystemStatePublication> {
+        let (update, reclaim) = self.updates(&pending)?;
+        if let Some(tail) = self.suffix {
+            runtime.publish_filesystem_with_tail(&update, reclaim, &self.entries, tail)?;
+        } else if self.coupled_fallback {
+            // Rollback, named files and mirrors must keep this dataset's
+            // metadata, root and queue coupled. The split root fallback
             // cannot publish a named filesystem or a mirror.
             runtime.publish_metadata_with_roots_and_reclaim(&[update], reclaim, Some(&self.entries))?;
         } else if !runtime.try_publish_combined_filesystem_checkpoint(&update, reclaim, &self.entries)? {
@@ -585,6 +600,124 @@ impl CombinedFilesystemCheckpoint {
         }
         *queue = self.candidate;
         Ok(self.publication)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn post(
+        self,
+        turn: &tidefs_local_object_store::host_io::CheckpointTurn,
+        runtime: &mut PoolRuntime,
+        queue: &mut BPlusTreeReclaimQueue,
+        pending: Option<crate::reclaim_persistence::PendingQueue>,
+    ) -> Result<StatePost> {
+        let (update, reclaim) = self.updates(&pending)?;
+        use tidefs_pool_runtime::{FilesystemFallback, FilesystemIssue};
+        let fallback = match self.suffix {
+            Some((key, bytes)) => FilesystemFallback::WithTail(key, bytes),
+            None if self.coupled_fallback => FilesystemFallback::Coupled,
+            None => FilesystemFallback::Ordinary,
+        };
+        let job = match runtime.issue_combined_filesystem_checkpoint(turn, &update, reclaim, &self.entries, fallback)? {
+            FilesystemIssue::Selected => {
+                *queue = self.candidate;
+                return Ok(StatePost::Ready(self.publication));
+            }
+            FilesystemIssue::NotApplicable => {
+                if turn.publication_host().is_none() {
+                    return Err(runtime.fence_hosted_filesystem_checkpoint("provider lost during checkpoint planning").into());
+                }
+                if !turn.permits_follower() { return Err(FileSystemError::DirtyAdmissionDeferred); }
+                return self.select(runtime, queue, pending).map(StatePost::Ready);
+            }
+            FilesystemIssue::Posted(job) => job,
+        };
+        // Only the already bounded queue needs a second observation.
+        // Keep its exact ordered rows, not another tree or a per-poll
+        // encoded image. The temporary index and entries die here.
+        let mut predecessor = Vec::with_capacity(queue.len());
+        queue.for_each_ordered(|entry| predecessor.push(entry.clone()));
+        Ok(StatePost::Posted(Box::new(PostedState {
+            job,
+            predecessor,
+            suffix: self.suffix,
+            phase: Some(Posting::Root(self.candidate, self.publication)),
+        })))
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[must_use]
+pub(crate) enum StatePost {
+    Ready(FilesystemStatePublication),
+    Posted(Box<PostedState>),
+}
+
+/// No filesystem, queue, accounting or Pool borrow survives issue. The
+/// enclosing mounted turn excludes writers and holds the host checkpoint.
+#[cfg(target_os = "linux")]
+#[must_use = "collect the original selection before releasing the mounted turn"]
+pub(crate) struct PostedState {
+    job: tidefs_pool_runtime::PostedFilesystemCheckpoint,
+    predecessor: Vec<crate::ReclaimQueueEntry>,
+    suffix: Option<(ObjectKey, u64)>,
+    phase: Option<Posting>,
+}
+
+#[cfg(target_os = "linux")]
+enum Posting {
+    Root(BPlusTreeReclaimQueue, FilesystemStatePublication),
+    Derivative(crate::VerifiedFilesystemRoot),
+}
+
+#[cfg(target_os = "linux")]
+impl PostedState {
+    pub(crate) fn readiness(&self) -> std::os::fd::BorrowedFd<'_> {
+        self.job.readiness()
+    }
+
+    pub(crate) fn try_finish_sync(&mut self, runtime: &mut PoolRuntime) -> Result<bool> {
+        if self.phase.is_some() {
+            return Err(runtime.fence_hosted_filesystem_checkpoint("unjoined filesystem sync").into());
+        }
+        Ok(runtime.try_finish_posted_filesystem_sync(&mut self.job)?)
+    }
+
+    pub(crate) fn collect(
+        &mut self, owner: &mut crate::PoolDatasetOwner, proposed: Option<InodeId>,
+    ) -> Result<Option<crate::VerifiedFilesystemRoot>> {
+        match &self.phase {
+            None => return Err(FileSystemError::CorruptState { reason: "hosted filesystem state already joined" }),
+            Some(Posting::Derivative(_)) => {
+                if !owner.store.collect_filesystem_derivative(&mut self.job)? { return Ok(None); }
+                let Some(Posting::Derivative(verified)) = self.phase.take() else { unreachable!() };
+                return Ok(Some(verified));
+            }
+            Some(Posting::Root(..)) => (),
+        }
+        let mut queue = owner.filesystem.reclaim_queue.lock().unwrap();
+        let mut rows = self.predecessor.iter();
+        let mut current = queue.len() == rows.len();
+        if current {
+            queue.for_each_ordered(|entry| current &= rows.next() == Some(entry));
+        }
+        if !current || rows.next().is_some() {
+            return Err(owner.store.fence_hosted_filesystem_checkpoint("hosted checkpoint lost its reclaim predecessor").into());
+        }
+        if !owner.store.finish_combined_filesystem_checkpoint(&mut self.job)? { return Ok(None); }
+        let Some(Posting::Root(candidate, publication)) = self.phase.take() else { unreachable!() };
+        *queue = candidate;
+        drop(queue);
+        let verified = owner.verify_selected_filesystem_root(publication)?;
+        if let Some((key, len)) = self.suffix {
+            let bytes = owner.selected_orphan_bytes(key, len, proposed)?;
+            owner.store.post_filesystem_derivative(&mut self.job, key, &bytes)?;
+            self.phase = Some(Posting::Derivative(verified));
+            return Ok(None);
+        }
+        if proposed.is_some() {
+            return Err(owner.store.fence_hosted_filesystem_checkpoint("unfunded orphan on selected checkpoint").into());
+        }
+        Ok(Some(verified))
     }
 }
 
@@ -633,10 +766,12 @@ pub(crate) fn persist_state_with_pool_at_transaction(
     Ok(())
 }
 
-pub(crate) enum TransactionIdentity {
+pub(crate) enum TransactionIdentity<'a> {
     /// A snapshot or foreground commit may skip keys left by interrupted staging.
     VacantSnapshotSource(u64),
     VacantRingSuccessor(u64),
+    /// An owner-guarded edit of existing inode and extent-map runs.
+    InPlaceRingSuccessor(u64, FilesystemCheckpointEdits<'a>),
     FoldedRingSuccessor(u64, crate::intent_log::FoldedRawIntentPrefix),
 }
 
@@ -665,6 +800,7 @@ pub(crate) fn persist_state_with_runtime_at_vacant_successor(
             None,
             false,
             CheckpointPurpose::Ordinary,
+            None,
     )
 }
 
@@ -679,26 +815,113 @@ pub(crate) fn persist_state_with_runtime_at_vacant_successor(
 pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
     runtime: &mut PoolRuntime,
     state: &FileSystemState,
-    identity: TransactionIdentity,
+    identity: TransactionIdentity<'_>,
     root_authentication_key: RootAuthenticationKey,
     expected_snapshot_predecessors: &BTreeMap<DatasetId, tidefs_pool_runtime::SnapshotRoot>,
     mounted_reclaim_queue: Option<&Mutex<BPlusTreeReclaimQueue>>,
     chunk_evidence: Option<&mut PublicationChunkEvidence>,
     retain_reclaim_evidence: bool,
     purpose: CheckpointPurpose,
+    suffix: Option<(ObjectKey, u64)>,
 ) -> Result<FilesystemStatePublication> {
+    match prepare_runtime_checkpoint(
+        runtime, state, identity, root_authentication_key, expected_snapshot_predecessors,
+        mounted_reclaim_queue, chunk_evidence, retain_reclaim_evidence, purpose, PublicationRoute::Guarded, suffix,
+    )? {
+        RuntimeCheckpoint::Published(publication) => Ok(publication),
+        RuntimeCheckpoint::Staged { checkpoint, mut queue, pending } => {
+            checkpoint.select(runtime, &mut queue, pending)
+        }
+    }
+}
+
+/// Same preparation as the guarded writer. Only a bounded ordinary combined
+/// checkpoint can leave the owner. The caller retains the exclusive host
+/// turn and the mounted transaction across every subsequent collection.
+#[cfg(target_os = "linux")]
+pub(crate) fn post_state_with_runtime_at_transaction(
+    turn: &tidefs_local_object_store::host_io::CheckpointTurn,
+    after_selection: Option<(ObjectKey, u64)>,
+    runtime: &mut PoolRuntime,
+    state: &FileSystemState,
+    identity: TransactionIdentity<'_>,
+    root_authentication_key: RootAuthenticationKey,
+    expected_snapshot_predecessors: &BTreeMap<DatasetId, tidefs_pool_runtime::SnapshotRoot>,
+    mounted_reclaim_queue: Option<&Mutex<BPlusTreeReclaimQueue>>,
+    chunk_evidence: Option<&mut PublicationChunkEvidence>,
+    retain_reclaim_evidence: bool,
+    purpose: CheckpointPurpose,
+) -> Result<StatePost> {
+    let Some(host) = turn.publication_host() else {
+        return Err(runtime.fence_hosted_filesystem_checkpoint("lost original checkpoint ticket").into());
+    };
+    // Busy is not a shape decline. Do not stage a guarded fallback or
+    // touch its queue while a different member selection owns the cut.
+    let prior = !turn.permits_follower();
+    if !host.checkpoint_active() || host.installing() && !prior || runtime.pool().host_selector_busy() {
+        return Err(FileSystemError::DirtyAdmissionDeferred);
+    }
+    let ordinary = purpose == CheckpointPurpose::Ordinary
+        && !matches!(identity, TransactionIdentity::FoldedRingSuccessor(..));
+    let route = match (prior, ordinary) {
+        (true, false) => return Err(FileSystemError::DirtyAdmissionDeferred),
+        (true, true) => PublicationRoute::PostOnly,
+        (false, true) => PublicationRoute::Native,
+        (false, false) => PublicationRoute::Guarded,
+    };
+    match prepare_runtime_checkpoint(
+        runtime, state, identity, root_authentication_key, expected_snapshot_predecessors,
+        mounted_reclaim_queue, chunk_evidence, retain_reclaim_evidence, purpose, route, after_selection,
+    )? {
+        RuntimeCheckpoint::Published(publication) => Ok(StatePost::Ready(publication)),
+        RuntimeCheckpoint::Staged { checkpoint, mut queue, pending } if ordinary => {
+            checkpoint.post(turn, runtime, &mut queue, pending)
+        }
+        RuntimeCheckpoint::Staged { checkpoint, mut queue, pending } => {
+            checkpoint.select(runtime, &mut queue, pending).map(StatePost::Ready)
+        }
+    }
+}
+
+// PostOnly must decline before any write, even on a large queue. It
+// cannot use the ordinary synchronous fallback while a sibling is placing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PublicationRoute { Guarded, Native, PostOnly }
+
+enum RuntimeCheckpoint<'q> {
+    Published(FilesystemStatePublication),
+    Staged {
+        checkpoint: CombinedFilesystemCheckpoint,
+        queue: MutexGuard<'q, BPlusTreeReclaimQueue>,
+        pending: Option<crate::reclaim_persistence::PendingQueue>,
+    },
+}
+
+fn prepare_runtime_checkpoint<'q>(
+    runtime: &mut PoolRuntime,
+    state: &FileSystemState,
+    identity: TransactionIdentity<'_>,
+    root_authentication_key: RootAuthenticationKey,
+    expected_snapshot_predecessors: &BTreeMap<DatasetId, tidefs_pool_runtime::SnapshotRoot>,
+    mounted_reclaim_queue: Option<&'q Mutex<BPlusTreeReclaimQueue>>,
+    chunk_evidence: Option<&mut PublicationChunkEvidence>,
+    retain_reclaim_evidence: bool,
+    purpose: CheckpointPurpose,
+    route: PublicationRoute,
+    suffix: Option<(ObjectKey, u64)>,
+) -> Result<RuntimeCheckpoint<'q>> {
     match stage_filesystem_checkpoint(
         runtime, state, identity, root_authentication_key, expected_snapshot_predecessors,
-        mounted_reclaim_queue, chunk_evidence, retain_reclaim_evidence, purpose,
+        mounted_reclaim_queue, chunk_evidence, retain_reclaim_evidence, purpose, route, suffix,
         #[cfg(all(test, target_os = "linux"))]
         false,
     )? {
-        FilesystemCheckpointOutcome::Published(publication) => Ok(publication),
-        FilesystemCheckpointOutcome::Staged { checkpoint, mut queue } => {
+        FilesystemCheckpointOutcome::Published(publication) => Ok(RuntimeCheckpoint::Published(publication)),
+        FilesystemCheckpointOutcome::Staged { checkpoint, queue } => {
             let pending = crate::reclaim_persistence::pending_checkpoint(
                 runtime, checkpoint.keyspace, &checkpoint.candidate,
             )?;
-            checkpoint.select(runtime, &mut queue, pending)
+            Ok(RuntimeCheckpoint::Staged { checkpoint, queue, pending })
         }
     }
 }
@@ -716,16 +939,25 @@ enum FilesystemCheckpointOutcome<'q> {
 fn stage_filesystem_checkpoint<'q>(
     runtime: &mut PoolRuntime,
     state: &FileSystemState,
-    identity: TransactionIdentity,
+    identity: TransactionIdentity<'_>,
     root_authentication_key: RootAuthenticationKey,
     expected_snapshot_predecessors: &BTreeMap<DatasetId, tidefs_pool_runtime::SnapshotRoot>,
     mounted_reclaim_queue: Option<&'q Mutex<BPlusTreeReclaimQueue>>,
     chunk_evidence: Option<&mut PublicationChunkEvidence>,
     retain_reclaim_evidence: bool,
     purpose: CheckpointPurpose,
+    route: PublicationRoute,
+    suffix: Option<(ObjectKey, u64)>,
     #[cfg(all(test, target_os = "linux"))] capture_combined: bool,
 ) -> Result<FilesystemCheckpointOutcome<'q>> {
     let protect_snapshot_append = purpose == CheckpointPurpose::SnapshotCreate;
+    if matches!(identity, TransactionIdentity::InPlaceRingSuccessor(..))
+        && (purpose != CheckpointPurpose::Ordinary || !expected_snapshot_predecessors.is_empty())
+    {
+        return Err(FileSystemError::CorruptState {
+            reason: "in-place checkpoint cannot replace snapshot authority",
+        });
+    }
     let source_dataset_id = state.dataset_id();
     if !matches!(identity, TransactionIdentity::FoldedRingSuccessor(..))
         && runtime.pool().raw_primary_store()
@@ -735,7 +967,7 @@ fn stage_filesystem_checkpoint<'q>(
             reason: "a generic filesystem checkpoint cannot move a held raw intent base",
         });
     }
-    let (prior, mut obsolete) =
+    let (prior, mut obsolete, selected) =
         load_authenticated_runtime_manifest(runtime, source_dataset_id, root_authentication_key)?;
     let (
         PreparedFilesystemTransaction {
@@ -755,6 +987,7 @@ fn stage_filesystem_checkpoint<'q>(
         Some(&prior),
         chunk_evidence,
         retain_reclaim_evidence,
+        Some(&selected),
     )?;
     let successor_keys = successor_keys.ok_or(FileSystemError::CorruptState {
         reason: "mounted successor was sealed without a validated manifest",
@@ -811,6 +1044,15 @@ fn stage_filesystem_checkpoint<'q>(
         && source_dataset_id == tidefs_pool_runtime::ROOT_DATASET_ID
         && crate::checkpoint_retirement_enabled(runtime.pool())
         && runtime.can_protect_ordinary_root();
+    // A hosted named/replicated transaction is still a complete roster
+    // publication. Never turn its refusal into split dependency staging.
+    if route == PublicationRoute::PostOnly && (!try_combined || suffix.is_some()
+        || mounted_reclaim_queue.is_none() || purpose != CheckpointPurpose::Ordinary)
+    { return Err(FileSystemError::DirtyAdmissionDeferred); }
+    let try_native_pair = route == PublicationRoute::Native && !try_combined && purpose == CheckpointPurpose::Ordinary
+        && unchanged_snapshot_roots && crate::canonical_reclaim_evidence_enabled(runtime.pool())
+        && runtime.can_protect_coupled_raw_root();
+    let combined = try_combined || try_native_pair;
     let try_protected_rollback = purpose == CheckpointPurpose::SnapshotRollback
         && unchanged_snapshot_roots
         && !try_combined
@@ -823,7 +1065,10 @@ fn stage_filesystem_checkpoint<'q>(
             reason: "not a combined filesystem checkpoint",
         });
     }
-    if protect_snapshot_append || try_combined || try_protected_rollback {
+    // A post-selection orphan charge has no meaning in a split
+    // publisher. Refuse before staging even the first dependency.
+    if suffix.is_some() && !try_combined { return Err(StoreError::NoSpace.into()); }
+    if protect_snapshot_append || combined || try_protected_rollback {
         maybe_inject_sync_failure_after_boundary(
             runtime.pool().raw_primary_store(),
             FilesystemCommitBoundary::TransactionObjectsWritten,
@@ -873,7 +1118,7 @@ fn stage_filesystem_checkpoint<'q>(
             }
         };
         let mut queue = queue.lock().unwrap();
-        if try_combined || try_protected_rollback {
+        if combined || try_protected_rollback {
             // Bound the tentative queue copy and encoding separately from
             // Pool append credit. The predecessor queue remains untouched
             // unless the new checkpoint was selected.
@@ -896,7 +1141,7 @@ fn stage_filesystem_checkpoint<'q>(
                 } else {
                     None
                 };
-                if try_combined || with_payload.is_some() {
+                if combined || with_payload.is_some() {
                     let checkpoint = CombinedFilesystemCheckpoint {
                         keyspace,
                         publication: FilesystemStatePublication {
@@ -910,7 +1155,8 @@ fn stage_filesystem_checkpoint<'q>(
                         root_bytes: bytes,
                         entries,
                         candidate: with_payload.unwrap_or(candidate),
-                        protected_rollback: try_protected_rollback,
+                        coupled_fallback: try_protected_rollback || try_native_pair,
+                        suffix,
                     };
                     return Ok(FilesystemCheckpointOutcome::Staged { checkpoint, queue });
                 }
@@ -922,9 +1168,13 @@ fn stage_filesystem_checkpoint<'q>(
                     reason: "combined filesystem queue exceeds the staging bound",
                 });
             }
-            // No bounded candidate to couple. Keep the existing metadata
-            // path without adding partial rollback payload debt.
-            runtime.pool_mut().put_prepublication_metadata_batch(&entries)?;
+            if route == PublicationRoute::PostOnly { return Err(FileSystemError::DirtyAdmissionDeferred); }
+            // The serial queue may be larger than the hosted copy bound.
+            // Keep the dependencies together when it owes a suffix; never
+            // report space exhaustion merely because a cache is full.
+            if suffix.is_none() {
+                runtime.pool_mut().put_prepublication_metadata_batch(&entries)?;
+            }
         }
         enqueue(&mut queue);
         // The predecessor can still be selected if publication fails. Its
@@ -949,9 +1199,13 @@ fn stage_filesystem_checkpoint<'q>(
         }
         None => None,
     };
-    runtime.publish_metadata_with_roots_and_reclaim(
-        &updates, reclaim, protect_snapshot_append.then_some(entries.as_slice()),
-    )?;
+    if let Some(tail) = suffix {
+        runtime.publish_filesystem_with_tail(&updates[0], reclaim, &entries, tail)?;
+    } else {
+        runtime.publish_metadata_with_roots_and_reclaim(
+            &updates, reclaim, protect_snapshot_append.then_some(entries.as_slice()),
+        )?;
+    }
     Ok(FilesystemCheckpointOutcome::Published(FilesystemStatePublication {
         root: signed,
         inode_writes: writes.inodes,
@@ -1028,6 +1282,7 @@ pub(crate) fn stage_initial_filesystem_transaction(
         None,
         None,
         false,
+        None,
     )?;
     maybe_inject_sync_failure_after_boundary(
         pool.raw_primary_store(),
@@ -1077,7 +1332,7 @@ struct PreparedFilesystemTransaction {
 fn prepare_state_with_pool_at_transaction_inner(
     pool: &mut Pool,
     state: &FileSystemState,
-    identity: TransactionIdentity,
+    identity: TransactionIdentity<'_>,
     root_authentication_key: RootAuthenticationKey,
     prior: Option<&AuthenticatedPredecessor>,
     chunk_evidence: Option<&mut PublicationChunkEvidence>,
@@ -1091,6 +1346,7 @@ fn prepare_state_with_pool_at_transaction_inner(
         prior,
         chunk_evidence,
         retain_reclaim_evidence,
+        None,
     )?;
     persist_staged_transaction_metadata(pool, &entries)?;
     Ok(prepared)
@@ -1111,17 +1367,23 @@ fn persist_staged_transaction_metadata(
 fn stage_state_with_pool_at_transaction(
     pool: &Pool,
     state: &FileSystemState,
-    identity: TransactionIdentity,
+    identity: TransactionIdentity<'_>,
     root_authentication_key: RootAuthenticationKey,
     prior: Option<&AuthenticatedPredecessor>,
     chunk_evidence: Option<&mut PublicationChunkEvidence>,
     retain_reclaim_evidence: bool,
+    selected: Option<&RootCommitRecord>,
 ) -> Result<(PreparedFilesystemTransaction, Vec<(ObjectKey, Vec<u8>)>)> {
     let minimum = state.generation.max(ROOT_COMMIT_MIN_TRANSACTION_ID);
-    let (mut transaction_id, stride, fold) = match identity {
-        TransactionIdentity::VacantSnapshotSource(floor) => (floor.max(minimum), 1, None),
-        TransactionIdentity::VacantRingSuccessor(id) => (id, FILESYSTEM_ROOT_SLOT_COUNT, None),
-        TransactionIdentity::FoldedRingSuccessor(id, fold) => (id, FILESYSTEM_ROOT_SLOT_COUNT, Some(fold)),
+    let (mut transaction_id, stride, fold, edits) = match identity {
+        TransactionIdentity::VacantSnapshotSource(floor) => (floor.max(minimum), 1, None, None),
+        TransactionIdentity::VacantRingSuccessor(id) => (id, FILESYSTEM_ROOT_SLOT_COUNT, None, None),
+        TransactionIdentity::InPlaceRingSuccessor(id, edits) => {
+            (id, FILESYSTEM_ROOT_SLOT_COUNT, None, Some(edits))
+        }
+        TransactionIdentity::FoldedRingSuccessor(id, fold) => {
+            (id, FILESYSTEM_ROOT_SLOT_COUNT, Some(fold), None)
+        }
     };
     let coverage = fold.map(|fold| {
         let prior = prior.ok_or(FileSystemError::CorruptState {
@@ -1135,6 +1397,17 @@ fn stage_state_with_pool_at_transaction(
         });
     }
     let keyspace = FilesystemObjectKeyspace::new(state.dataset_id());
+    let edit_plan = if let Some(edits) = edits {
+        let prior = prior.ok_or(FileSystemError::CorruptState {
+            reason: "in-place checkpoint requires an authenticated predecessor",
+        })?;
+        let selected = selected.ok_or(FileSystemError::CorruptState {
+            reason: "in-place checkpoint requires a selected filesystem root",
+        })?;
+        edits.plan(pool, state, prior, selected, keyspace)?
+    } else {
+        None
+    };
     let prior_index = prior.map(|prior| &prior.manifest);
     let mut chunk_evidence = chunk_evidence;
     loop {
@@ -1156,6 +1429,7 @@ fn stage_state_with_pool_at_transaction(
             false,
             prior_index.is_some().then_some(&mut writes),
             prior_pages,
+            edit_plan.as_ref(),
         )?;
         // An occupied transaction-keyed manifest page also forces a new
         // number. An extent page, in contrast, is independent of that number.
@@ -1272,6 +1546,7 @@ pub(crate) fn persist_state_with_pool_at_transaction_until_boundary(
         keyspace,
         None,
         false,
+        None,
         None,
         None,
     )?;
@@ -1519,10 +1794,9 @@ pub(crate) fn transaction_manifest_entries_for_pool_content_in_keyspace(
     pool: &Pool,
     inode: &InodeRecord,
     keyspace: FilesystemObjectKeyspace,
-    workers: &ContentVerificationWorkers,
     read: RecoveredChunkRead,
 ) -> Result<Vec<TransactionManifestEntry>> {
-    checked_pool_content_manifest_entries(pool, inode, keyspace, None, None, Some((workers, read)))
+    checked_pool_content_manifest_entries(pool, inode, keyspace, None, None, Some(read))
 }
 
 fn checked_pool_content_manifest_entries(
@@ -1531,7 +1805,7 @@ fn checked_pool_content_manifest_entries(
     keyspace: FilesystemObjectKeyspace,
     prior_manifest: Option<&IndexedTransactionManifest>,
     mut chunk_evidence: Option<&mut PublicationChunkEvidence>,
-    recovery: Option<(&ContentVerificationWorkers, RecoveredChunkRead)>,
+    recovery: Option<RecoveredChunkRead>,
 ) -> Result<Vec<TransactionManifestEntry>> {
     if inode.size == 0 {
         return Ok(Vec::new());
@@ -1555,9 +1829,9 @@ fn checked_pool_content_manifest_entries(
         checksum: checksum64(&content_bytes),
     }];
     if let ContentLayout::Chunked(manifest) = layout {
-        if let Some((workers, read)) = recovery {
+        if let Some(read) = recovery {
             let read = if inode.kind() == tidefs_types_vfs_core::NodeKind::File { read } else { RecoveredChunkRead::Strict };
-            authority.verify_recovered_chunks(&manifest, workers, read)?;
+            authority.verify_recovered_chunks(&manifest, read)?;
         }
         for chunk_ref in &manifest.chunks {
             if chunk_ref.is_hole() {
@@ -1616,6 +1890,7 @@ pub(crate) fn persist_received_transaction_objects(
         true,
         None,
         None,
+        None,
     )?;
     let entries = batch.into_entries();
     persist_staged_transaction_metadata(pool, &entries)?;
@@ -1638,6 +1913,7 @@ fn persist_raw_transaction_objects(
         FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID),
         None,
         receive_extent_maps,
+        None,
         None,
         None,
     )
@@ -1683,6 +1959,14 @@ struct EncodedTransaction {
     rows: TransactionManifestRecord,
 }
 
+fn extent_manifest_entry(keyspace: FilesystemObjectKeyspace, bytes: &[u8]) -> TransactionManifestEntry {
+    TransactionManifestEntry {
+        role: TransactionManifestObjectRole::TransactionExtentMap,
+        object_key: crate::transaction_extent_map::object_key(keyspace, bytes),
+        checksum: checksum64(bytes),
+    }
+}
+
 fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
     store: &mut S,
     state: &FileSystemState,
@@ -1693,6 +1977,7 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
     receive_extent_maps: bool,
     mut writes: Option<&mut TransactionMetadataWrites>,
     prior_pages: Option<&VerifiedPages>,
+    edit_plan: Option<&CheckpointEditPlan>,
 ) -> Result<EncodedTransaction> {
     use TransactionManifestObjectRole::TransactionInode;
 
@@ -1703,9 +1988,23 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
     #[cfg(test)]
     let reuse_namespace = reuse_namespace || matches!(content, ManifestContent::Prevalidated(_));
     let mut manifest_entries = Vec::new();
+    let mut retained = edit_plan.map(|_| {
+        RetainedRows::new(prior_manifest.expect("checked edit plan has a predecessor"))
+    });
     let mut current_bytes = Vec::new();
-    let mut inodes = state.inodes.values().peekable();
-    while let Some(inode) = inodes.next() {
+    let live_inodes = state.inodes.as_ref();
+    let mut inodes = edit_plan.into_iter()
+        .flat_map(|plan| plan.namespace.keys().map(move |id| (*id, live_inodes.get(id))))
+        .chain(edit_plan.is_none().then(|| live_inodes.iter().map(|(&id, inode)| (id, Some(inode))))
+            .into_iter().flatten())
+        .peekable();
+    while let Some((id, inode)) = inodes.next() {
+        if let (Some(plan), Some(retained)) = (edit_plan, &mut retained) {
+            retained.replace(plan.namespace[&id].clone(), &mut manifest_entries);
+        }
+        // A deleted target consumes its complete old run without adding a
+        // replacement. Its former pack neighbors are separate live members.
+        let Some(inode) = inode else { continue; };
         encode_inode_into(inode, &mut current_bytes)?;
         // Only the canonical mounted publication installs a new key for every
         // inode in a pack. Raw fixture writers still own standalone records.
@@ -1716,14 +2015,14 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
                 crate::transaction_inodes::can_pack(next)
                     && state.committed_inode_keys.get(&next.inode_id).copied() == old
             };
-            if inodes.peek().is_some_and(|next| {
+            if inodes.peek().and_then(|(_, next)| *next).is_some_and(|next| {
                 inode.inode_id.get().checked_add(1) == Some(next.inode_id.get()) && pack_next(next)
             }) {
                 let mut pack = crate::transaction_inodes::InodeObject::new(
                     inode.inode_id, current_bytes.as_slice(),
                 );
                 let mut dirty = state.dirty_inodes.contains(&inode.inode_id);
-                while let Some(&next) = inodes.peek() {
+                while let Some(&(_, Some(next))) = inodes.peek() {
                     if !pack.can_append(next.inode_id) || !pack_next(next) {
                         break;
                     }
@@ -1780,7 +2079,7 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
             }
             (_, None) => None,
         };
-        if inode.is_file_like() {
+        if inode.is_file_like() && !edit_plan.is_some_and(|plan| plan.retained_content.contains(&id)) {
             match &mut content {
                 ManifestContent::Receipts {
                     pool,
@@ -1888,23 +2187,38 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
         }
     }
     let inode_count = state.inodes.len() as u64;
-    let bitmap_words = state.next_inode_id_raw().div_ceil(64) as usize;
-    let mut inode_allocation_bitmap = vec![0u64; bitmap_words];
-    for inode_id in state.inodes.keys() {
-        let idx = (inode_id.get() - 1) as usize;
-        inode_allocation_bitmap[idx / 64] |= 1u64 << (idx % 64);
-    }
+    let inode_allocation_bitmap = if let Some(plan) = edit_plan {
+        plan.inode_allocation_bitmap.clone()
+    } else {
+        let bitmap_words = state.next_inode_id_raw().div_ceil(64) as usize;
+        let mut bitmap = vec![0u64; bitmap_words];
+        for inode_id in live_inodes.keys() {
+            let idx = (inode_id.get() - 1) as usize;
+            bitmap[idx / 64] |= 1u64 << (idx % 64);
+        }
+        bitmap
+    };
     // Cold publication binds each map to this transaction; a mounted
     // successor may retain the exact map from its authenticated predecessor.
-    let extent_maps = state.extent_maps.lock().unwrap();
-    for (&inode_id, extent_map) in extent_maps.iter() {
+    let extent_guard = state.extent_maps.lock().unwrap();
+    let extent_maps = &*extent_guard;
+    let extent_maps_to_stage = edit_plan.into_iter()
+        .flat_map(|plan| plan.extents.keys().map(move |id| (*id, extent_maps.get(id))))
+        .chain(edit_plan.is_none().then(|| extent_maps.iter().map(|(&id, map)| (id, Some(map))))
+            .into_iter().flatten());
+    for (inode_id, extent_map) in extent_maps_to_stage {
+        if let (Some(plan), Some(retained)) = (edit_plan, &mut retained) {
+            retained.replace(plan.extents[&inode_id].clone(), &mut manifest_entries);
+        }
+        let Some(extent_map) = extent_map else {
+            continue;
+        };
         let Some(inode) = state.inodes.get(&inode_id) else {
             continue;
         };
         if !inode.is_file_like() {
             continue;
         }
-        let role = TransactionManifestObjectRole::TransactionExtentMap;
         let prior_birth = state.last_extent_map_write_tx.get(&inode_id).copied();
         let birth = if receive_extent_maps {
             prior_birth.ok_or(FileSystemError::CorruptState {
@@ -1925,16 +2239,16 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
             if !receive_extent_maps { crate::transaction_extent_map::set_birth(&mut encoded.root, transaction_id); }
             if let Some(writes) = writes.as_deref_mut() { writes.extent_maps.push(inode_id); }
         }
-        for (is_page, bytes) in encoded.pages.iter().map(|p| (true, p)).chain([(false, &encoded.root)]) {
-            let key = crate::transaction_extent_map::object_key(keyspace, bytes);
-            let row = TransactionManifestEntry { role, object_key: key, checksum: checksum64(bytes) };
+        for (is_page, bytes) in encoded.objects() {
+            let row = extent_manifest_entry(keyspace, bytes);
+            let key = row.object_key;
             if let Some(entry) = prior_manifest.and_then(|prior| prior.entry(key)) {
                 if *entry != row {
                     return Err(FileSystemError::CorruptState {reason: "immutable extent object does not match authenticated predecessor"});
                 }
             } else if receive_extent_maps {
                 match store.get_transaction_metadata(key)? {
-                    Some(current) if current == *bytes => {},
+                    Some(current) if current.as_slice() == bytes => {},
                     Some(_) => return Err(FileSystemError::CorruptState {reason: "received immutable extent object conflicts with target bytes"}),
                     None => store.put_transaction_metadata(key, bytes)?,
                 }
@@ -1946,7 +2260,13 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
             manifest_entries.push(row);
         }
     }
-    drop(extent_maps);
+    drop(extent_guard);
+
+    if let (Some(plan), Some(retained)) = (edit_plan, &mut retained) {
+        // The superblock and snapshot suffix are still issued by the common
+        // writer at the new transaction number.
+        retained.replace(plan.superblock..plan.superblock + 1, &mut manifest_entries);
+    }
 
     let superblock = SuperblockRecord {
         next_inode_id: state.next_inode_id_raw(),
@@ -2169,14 +2489,14 @@ mod prior_manifest_tests {
         }).unwrap();
 
         let stage = |runtime: &PoolRuntime| {
-            let (prior, _) = load_authenticated_runtime_manifest(runtime, ROOT_DATASET_ID, auth).unwrap();
+            let (prior, _, _) = load_authenticated_runtime_manifest(runtime, ROOT_DATASET_ID, auth).unwrap();
             let (state, root) = crate::recovery::load_canonical_committed_state_for_dataset(
                 runtime, ROOT_DATASET_ID, auth,
             ).unwrap();
             let tx = next_mounted_commit_transaction_id(state.generation, &root.summary()).unwrap();
             let (sealed, entries) = stage_state_with_pool_at_transaction(
                 runtime.pool(), &state, TransactionIdentity::VacantRingSuccessor(tx),
-                auth, Some(&prior), None, true,
+                auth, Some(&prior), None, true, None,
             ).unwrap();
             let mut candidate = queue.lock().unwrap().clone();
             candidate.insert(entry(2));
@@ -2193,7 +2513,8 @@ mod prior_manifest_tests {
                 unwritten_bytes: state.space_accounting.counters().reserved_bytes,
                 entries,
                 candidate,
-                protected_rollback: false,
+                coupled_fallback: false,
+                suffix: None,
             }
         };
         let dirty = Arc::new(());
@@ -2508,6 +2829,7 @@ mod prior_manifest_tests {
             false,
             None,
             None,
+            None,
         )
         .unwrap();
         let signed = sign_root_commit(&draft.root, auth).unwrap();
@@ -2769,7 +3091,7 @@ mod prior_manifest_tests {
 
         let runtime = fs.pool_runtime();
         let id = tidefs_pool_runtime::ROOT_DATASET_ID;
-        let (prior, _) = load_authenticated_runtime_manifest(runtime, id, auth).unwrap();
+        let (prior, _, _) = load_authenticated_runtime_manifest(runtime, id, auth).unwrap();
         let (mut candidate, recovered_root) =
             crate::recovery::load_canonical_committed_state_for_dataset(runtime, id, auth).unwrap();
         assert_eq!(
@@ -2809,6 +3131,7 @@ mod prior_manifest_tests {
                 Some(&prior),
                 None,
                 false,
+                None,
             )
         };
         let (prepared, _) = stage(&candidate).unwrap();
@@ -4920,6 +5243,7 @@ mod prior_manifest_tests {
             Some(&prior),
             None,
             false,
+            None,
         )
         .unwrap();
         let new = first + FILESYSTEM_ROOT_SLOT_COUNT;

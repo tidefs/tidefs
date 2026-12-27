@@ -1115,6 +1115,8 @@ mod tests {
         geometry: BlockVolumeGeometryRecord,
         errno: i32,
         permit_write: bool,
+        writes: usize,
+        barriers: usize,
     }
 
     impl RawErrBackend {
@@ -1123,6 +1125,8 @@ mod tests {
                 geometry: test_geometry(),
                 errno,
                 permit_write: false,
+                writes: 0,
+                barriers: 0,
             }
         }
 
@@ -1149,6 +1153,7 @@ mod tests {
             _block_size_bytes: usize,
         ) -> Result<crate::storage_backend::BackendWriteResult, crate::storage_backend::BackendError>
         {
+            self.writes += 1;
             if self.permit_write {
                 return Ok(crate::storage_backend::BackendWriteResult {
                     completion_class: BlockVolumeCompletionClass::Completed,
@@ -1158,6 +1163,7 @@ mod tests {
         }
 
         fn flush(&mut self) -> Result<Option<u64>, crate::storage_backend::BackendError> {
+            self.barriers += 1;
             Err(crate::storage_backend::BackendError::Io(self.raw_error()))
         }
 
@@ -1501,6 +1507,21 @@ mod tests {
         assert_eq!(worker.bytes_written, 4096);
         assert_eq!(worker.write_ops, 1);
         assert_eq!(worker.completed_ops, 1);
+    }
+
+    #[test]
+    fn fua_refusal_never_reissues_the_stage_or_the_barrier() {
+        for (admitted, errno) in [(false, libc::EAGAIN), (true, libc::EAGAIN), (true, libc::EIO)] {
+            let mut worker = DataQueueWorker::new(0, test_geometry());
+            let mut backend = RawErrBackend::new(errno);
+            backend.permit_write = admitted;
+            let result = worker.process_one_with_buffers(
+                &mut backend, 4, &io_desc(UBLK_IO_OP_WRITE, UBLK_IO_F_FUA, 0, 8, DEMO_BUFFER_ADDR), None, Some(&[0x4d; 4096]),
+            );
+            assert!(matches!(result, Err(DataQueueWorkerError::BackingStoreError(code)) if code == -errno));
+            assert_eq!((backend.writes, backend.barriers), (1, usize::from(admitted)));
+            assert_eq!(worker.completed_ops, 0);
+        }
     }
 
     #[test]

@@ -51,3 +51,37 @@ Section Readback.
 End Readback.
 
 Print Assumptions verified_install_is_the_frame_written_after_the_barrier.
+
+(* A settled retirement can supply a runway from its already checked free
+   window. It does not allocate another Store birth tranche. *)
+Theorem rollover_suffix_preserves_append_floor first split last floor byte :
+  first + floor <= split -> split <= last ->
+  contains split last byte -> contains first last byte /\
+  ~ contains first split byte.
+Proof. unfold contains. lia. Qed.
+
+Theorem rollover_suffix_preserves_exclusion first split last byte :
+  first <= split -> contains split last byte ->
+  ~ contains first last byte -> False.
+Proof. unfold contains. lia. Qed.
+
+Theorem rollover_does_not_reissue_a_burned_birth used cursor ceiling published issue :
+  used < cursor -> cursor <= issue -> issue < ceiling -> ceiling <= published ->
+  used <> issue /\ issue < published.
+Proof. lia. Qed.
+
+Theorem refill_respects_paid_dirty_work free floor carve :
+  floor <= free -> carve <= free - floor -> floor <= free - carve.
+Proof. lia. Qed.
+
+Theorem low_water_covers_four_maximum_grants slots bytes births gap grant rows :
+  4 <= slots -> 4 * grant <= bytes -> 4 * rows <= births -> 4 * grant <= gap ->
+  3 <= slots - 1 /\ 3 * grant <= bytes - grant /\
+  3 * rows <= births - rows /\ 3 * grant <= gap - grant.
+Proof. lia. Qed.
+
+Print Assumptions rollover_suffix_preserves_append_floor.
+Print Assumptions rollover_suffix_preserves_exclusion.
+Print Assumptions rollover_does_not_reissue_a_burned_birth.
+Print Assumptions refill_respects_paid_dirty_work.
+Print Assumptions low_water_covers_four_maximum_grants.

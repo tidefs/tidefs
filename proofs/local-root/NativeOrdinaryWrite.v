@@ -81,6 +81,37 @@ Theorem fenced_owner_cannot_publish_again a prepared selected :
   finish (fence a) prepared selected = Unchanged.
 Proof. reflexivity. Qed.
 
+(* The detached canonical turn never hands the next phase to the host
+   until the owner rejoins the prior completion under the same ticket.
+   A dropped or failed attempt cannot be redescribed as serial refusal. *)
+Inductive checkpoint_turn := BeforeEffect | Preparing | Selecting | Joined | Fenced.
+
+Definition checkpoint_step state ticket matched :=
+  match state with
+  | Preparing => if ticket && matched then Selecting else Fenced
+  | Selecting => if ticket && matched then Joined else Fenced
+  | other => other
+  end.
+
+Definition serial_allowed state :=
+  match state with BeforeEffect => true | _ => false end.
+
+Theorem detached_canonical_join_requires_both_observations a b c d :
+  checkpoint_step (checkpoint_step Preparing a b) c d = Joined ->
+  a = true /\ b = true /\ c = true /\ d = true.
+Proof. destruct a,b,c,d; simpl; intuition discriminate. Qed.
+
+Theorem detached_canonical_attempt_never_falls_back a b c d :
+  serial_allowed (checkpoint_step (checkpoint_step Preparing a b) c d) = false.
+Proof. now destruct a,b,c,d. Qed.
+
+Definition live_checkpoint_ticket (held custody same_serial : bool) :=
+  held && custody && same_serial.
+
+Theorem new_turn_cannot_join_old_canonical_checkpoint held custody matched :
+  checkpoint_step Selecting (live_checkpoint_ticket held custody false) matched = Fenced.
+Proof. now destruct held,custody. Qed.
+
 (* In memory the selected head and sparse read view move together only after
    all three confirmations. [edit] returns one page; the old view remains the
    source for all other addresses. The carrier binds [next] to the exact

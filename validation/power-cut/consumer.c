@@ -308,16 +308,25 @@ static void verify_idle_checkpoint_retry(int raw, int omission)
     CHECK(!memcmp(first, second, sizeof first) && le64toh(selected) == birth);
     printf("M2:ublk-idle-checkpoint-unchanged-receipt birth=%llu\n", birth);
     if (omission) {
-        unsigned char span[88], descriptor[144];
-        uint64_t tip, length;
+        /* Tip-only absence is sound for this unheld full inventory
+         * fixture, not for a delta that inherits rows from its parent. */
+        unsigned char span[88], mate[88], descriptor[144];
+        uint64_t tip, length, generation;
         CHECK(pread(raw, span, sizeof span, 274432) == sizeof span);
+        CHECK(pread(raw, mate, sizeof mate, 278528) == sizeof mate);
+        CHECK(!memcmp(span, "TFRAWSEL", 8) && !memcmp(span, mate, sizeof span));
+        memcpy(&generation, span + 8, sizeof generation);
+        CHECK(le64toh(generation) > before);
         memcpy(&tip, span + 16, sizeof tip);
         tip = le64toh(tip);
+        CHECK(tip >= 294912 && tip % FRAME == 0 && tip <= INT64_MAX - FRAME - (16 << 20));
         CHECK(pread(raw, descriptor, sizeof descriptor, tip) == sizeof descriptor);
-        CHECK(!memcmp(descriptor, "TFRAWDES", 8));
+        CHECK(!memcmp(descriptor, "TFRAWDES", 8) && !memcmp(descriptor + 8, span + 8, 8) &&
+              !memcmp(descriptor + 112, span + 24, 32));
         memcpy(&length, descriptor + 72, sizeof length);
         length = le64toh(length);
         enum { INVENTORY_HEADER = 17, KEY_BYTES = 32, BIRTH_BYTES = 8, CHECKSUM_BYTES = 8 };
+        CHECK(!(length & (UINT64_C(1) << 63))); // selected delta is not a full base
         CHECK(length >= INVENTORY_HEADER && length < (16 << 20));
         unsigned char *inventory = malloc(length);
         CHECK(inventory && pread(raw, inventory, length, tip + FRAME) == (ssize_t)length);
@@ -325,7 +334,7 @@ static void verify_idle_checkpoint_retry(int raw, int omission)
         memcpy(&witnesses, inventory + 8, sizeof witnesses);
         CHECK(le64toh(witnesses) == 0); // singleton has no mirror omissions
         unsigned int address_bytes = inventory[16];
-        CHECK(address_bytes >= 1 && address_bytes <= 8);
+        CHECK(!(address_bytes & 0x80) && address_bytes >= 1 && address_bytes <= 8); // no held-workspace tail
         unsigned int birth_offset = KEY_BYTES + 2 * address_bytes;
         unsigned int row_bytes = birth_offset + BIRTH_BYTES + CHECKSUM_BYTES + 1;
         CHECK((length - INVENTORY_HEADER) % row_bytes == 0);

@@ -2574,3 +2574,13 @@ its placement-selected device and its data barrier returns, not after a full
 root is written to a particular mirror member. Build the tested CLI with `block-volume,tidefs-local-object-store/distributed-repair`
 for the erasure arm. These are QEMU interruption tests, not physical power-cut
 or missing-member acceptance.
+
+### Inventory evidence at a cut
+
+The host probe distinguishes a plain span seal, a full inventory, a full
+inventory with held workspace, and a selected delta tip. A delta tip does
+not satisfy a full-inventory checkpoint witness. The guest omission probe
+scans rows only for a settled, unheld full singleton inventory: a missing
+row in a delta says nothing about the live rows inherited from its base.
+These probes do not authenticate or replay the chain. The existing cold
+import and exact-byte checks still establish the recovery outcome.

@@ -1871,15 +1871,11 @@ fn prepare_mount(
             RecoveryPolicy::default()
         };
         let selected_dataset_path = config.dataset_path.as_deref().unwrap_or("root");
-        let worker_budget = tidefs_local_object_store::worker_budget::WorkerBudget::new(
+        // Attach once, before making Store or sibling clones. Cluster
+        // owners use the same local CPU roster but no new member authority.
+        let worker_budget = tidefs_local_object_store::worker_budget::WorkerBudget::for_mounted(
             config.runtime.active_worker_limit,
         );
-        #[cfg(target_os = "linux")]
-        let worker_budget = if config.mount_authority.is_cluster_authorized() || config.rebuild_only {
-            worker_budget
-        } else {
-            worker_budget.with_host_slots()
-        };
         let store_options_for_mode = |mode: EffectiveMountMode| StoreOptions {
             worker_budget: worker_budget.clone(),
             background_scrub_interval_secs: mode.background_scrub_interval_secs,
@@ -2007,7 +2003,7 @@ fn prepare_mount(
             }.map_err(|e| format!("open store: {e}"))?
         } else {
             if !effective_mode.read_only {
-                if let Some(owner) = import_owner {
+                if let Some(owner) = import_owner.as_deref_mut() {
                     owner.activate_admitted_labels()
                         .map_err(|error| format!("activate mounted Pool labels: {error}"))?;
                 }
@@ -2157,6 +2153,13 @@ fn prepare_mount(
         (engine, tracker, dataset_id)
     };
     let shared_pool_owner = base_engine.shared_pool_owner();
+    #[cfg(target_os = "linux")]
+    if managed_root {
+        let owner = import_owner.as_deref().ok_or("host I/O requires an imported Pool")?;
+        let fence = owner.retain_member_io().map_err(|error| format!("retain member claim: {error}"))?;
+        shared_pool_owner.join_host_io(fence, config.runtime.active_worker_limit, !effective_mode.read_only)
+            .map_err(|error| format!("register host I/O: {error}"))?;
+    }
     #[cfg(feature = "cluster")]
     if let Some(deadline_ms) = config.mount_authority.external_mutation_deadline() {
         shared_pool_owner
@@ -2816,10 +2819,19 @@ fn run_existing_mount(
             Arc::clone(&shutdown),
         )
     });
-    let wait_for_tick = |millis| {
-        let timeout = std::time::Duration::from_millis(millis);
+    #[cfg(target_os = "linux")]
+    let refill_watch = live_owner.as_ref().and_then(|owner| owner.refill_wake())
+        .and_then(|wake| shared_pool_owner.watch_host_body_pressure(wake));
+    #[cfg(target_os = "linux")]
+    let mut next_reprice = std::time::Instant::now();
+    #[cfg(target_os = "linux")]
+    let pressure = || shared_pool_owner.host_io().is_some_and(|host| host.refill_notified());
+    #[cfg(not(target_os = "linux"))]
+    let pressure = || false;
+    let wait_for_tick = |millis, limit: std::time::Duration| {
+        let timeout = std::time::Duration::from_millis(millis).min(limit);
         if let Some(owner) = &live_owner {
-            owner.wait_for_shutdown_or_tick(timeout);
+            owner.wait_for_shutdown_or_tick(timeout, pressure);
         } else {
             std::thread::park_timeout(timeout);
         }
@@ -2836,34 +2848,65 @@ fn run_existing_mount(
                 shutdown.store(true, Ordering::Release);
             }
         }
-        let report = background_scheduler.as_ref().and_then(|scheduler| {
-            let started = std::time::Instant::now();
-            let report = scheduler
-                .lock()
-                .unwrap()
-                .as_mut()
-                .and_then(|scheduler| scheduler.tick_if_idle());
-            if report.is_some() {
-                crate::observability::HIST_BG_SCHEDULER.record(started.elapsed());
+        #[cfg(target_os = "linux")]
+        let tick_limit = if let Some(watch) = &refill_watch {
+            if pressure() || std::time::Instant::now() >= next_reprice {
+                watch.retry_deferred();
+                let delay = match shared_pool_owner.service_host_body_pressure() {
+                    Ok(true) => 500,
+                    Ok(false) => {
+                        let host = shared_pool_owner.host_io().expect("registered refill watch");
+                        if host.refill_requested() { 1 } else {
+                            host.defer_refill();
+                            25
+                        }
+                    }
+                    Err(error) => {
+                        eprintln!("hosted placement refill failed; stopping Pool owner: {error}");
+                        shutdown.store(true, Ordering::Release);
+                        break;
+                    }
+                };
+                next_reprice = std::time::Instant::now() + std::time::Duration::from_millis(delay);
             }
-            report
-        });
-        match report {
-            None => {
-                wait_for_tick(500);
-                mmap_coherency.process_tick(16);
+            next_reprice.saturating_duration_since(std::time::Instant::now())
+        } else { std::time::Duration::MAX };
+        #[cfg(not(target_os = "linux"))]
+        let tick_limit = std::time::Duration::MAX;
+        // An older posted operation must finish to give us this turn.
+        // Do not schedule more maintenance or skip carrier health polls.
+        if pressure() {
+            std::thread::park_timeout(std::time::Duration::from_millis(1));
+        } else {
+            let report = background_scheduler.as_ref().and_then(|scheduler| {
+                let started = std::time::Instant::now();
+                let report = scheduler
+                    .lock()
+                    .unwrap()
+                    .as_mut()
+                    .and_then(|scheduler| scheduler.tick_if_idle());
+                if report.is_some() {
+                    crate::observability::HIST_BG_SCHEDULER.record(started.elapsed());
+                }
+                report
+            });
+            match report {
+                None => {
+                    wait_for_tick(500, tick_limit);
+                    mmap_coherency.process_tick(16);
+                }
+                Some(report)
+                    if report.per_service.iter().any(|(service, tick)| {
+                        *service == "mounted-reclaim" && tick.items_consumed > tick.processed
+                    }) =>
+                {
+                    // The slice has released the owner. Give ready FUSE work a
+                    // scheduling window before the next protection slice.
+                    wait_for_tick(5, tick_limit);
+                    mmap_coherency.process_tick(16);
+                }
+                Some(_) => std::thread::yield_now(),
             }
-            Some(report)
-                if report.per_service.iter().any(|(service, tick)| {
-                    *service == "mounted-reclaim" && tick.items_consumed > tick.processed
-                }) =>
-            {
-                // The slice has released the owner. Give ready FUSE work a
-                // scheduling window before the next protection slice.
-                wait_for_tick(5);
-                mmap_coherency.process_tick(16);
-            }
-            Some(_) => std::thread::yield_now(),
         }
         #[cfg(target_os = "linux")]
         if let Some(owner) = &live_owner {
@@ -2876,6 +2919,8 @@ fn run_existing_mount(
         }
     }
 
+    #[cfg(target_os = "linux")]
+    drop(refill_watch); // Never hold new work behind a stopped management loop.
     #[cfg(feature = "cluster")]
     let authority_lost = cluster_lease_renewal
         .as_ref()
@@ -2933,6 +2978,13 @@ fn run_existing_mount(
     } else {
         close_mounted_filesystem(&shared_pool_owner)
     };
+    #[cfg(target_os = "linux")]
+    let mounted_close_result = mounted_close_result.and_then(|()| {
+        if let Some(host) = shared_pool_owner.host_io() {
+            host.retire().map_err(|error| format!("retire host I/O: {error}"))?;
+        }
+        Ok(())
+    });
     let artifact_result = match config.runtime.queue_depth_artifact.as_deref() {
         Some(path) => write_queue_depth_runtime_artifact(&queue_depth_engine, path),
         None => Ok(()),

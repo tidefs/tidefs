@@ -11,7 +11,15 @@
 
 pub mod filesystem_reclaim_index;
 mod pending_payload;
-pub use pending_payload::{PayloadClaim, StagedFileCheckpoint};
+#[cfg(target_os = "linux")]
+mod hosted_refill;
+#[cfg(target_os = "linux")]
+pub use hosted_refill::{HostedRefill, HostedRepack};
+#[cfg(target_os = "linux")]
+mod hosted_repair;
+#[cfg(target_os = "linux")]
+pub use hosted_repair::HostedRepair;
+pub use pending_payload::{FileSeal, PayloadClaim, StagedFileCheckpoint};
 use pending_payload::PendingPayload;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -47,6 +55,14 @@ mod ingest_reclaim;
 pub use ingest_reclaim::{inspect_exported_ingest_reclaim, IngestReclaimReceipt, IngestReclaimSpan, IngestRetirement, VerifiedIngestReclaim};
 mod replicated_volume;
 mod volume_ranges;
+#[cfg(target_os = "linux")]
+mod volume_host;
+#[cfg(target_os = "linux")]
+pub use volume_host::{HostedVolumePayload, HostedVolumeReply, HostedVolumeSelection};
+#[cfg(target_os = "linux")]
+mod volume_install;
+#[cfg(target_os = "linux")]
+pub use volume_install::{HostVolumeTurn, PendingVolumeInstall};
 mod volume_read_turn;
 pub use volume_read_turn::{MountedFileTurn, MountedReadWake, MountedVolumeRead};
 #[cfg(target_os = "linux")]
@@ -591,12 +607,66 @@ struct ImmutableObjectRef {
     digest: [u8; 32],
 }
 
+/// Share only immutable catalog inputs. No root table, selection or
+/// mutable catalog inherits a previous validation decision.
+#[derive(Clone, Debug)]
+struct RootCatalog {
+    value: Arc<DatasetCatalog>,
+    join: Arc<std::sync::OnceLock<CatalogRootJoin>>,
+    wire: Arc<std::sync::OnceLock<Vec<u8>>>,
+}
+
+impl RootCatalog {
+    fn new(value: DatasetCatalog) -> Self {
+        Self { value: Arc::new(value), join: Arc::default(), wire: Arc::default() }
+    }
+
+    fn edit(&mut self) -> &mut DatasetCatalog {
+        // Detach before handing out a mutable borrow, even if an edit
+        // subsequently fails or changes properties but not identities.
+        if let Some(join) = Arc::get_mut(&mut self.join) { join.take(); } else { self.join = Arc::default(); }
+        if let Some(wire) = Arc::get_mut(&mut self.wire) { wire.take(); } else { self.wire = Arc::default(); }
+        Arc::make_mut(&mut self.value)
+    }
+
+    fn checked(&self) -> Result<&CatalogRootJoin> {
+        if self.join.get().is_none() {
+            let join = CatalogRootJoin::new(&self.value)?;
+            // Concurrent readers can only derive the same immutable rows.
+            let _ = self.join.set(join);
+        }
+        Ok(self.join.get().expect("checked catalog image"))
+    }
+
+    fn encoded(&self) -> &[u8] {
+        self.wire.get_or_init(|| self.value.encode())
+    }
+}
+
+impl std::ops::Deref for RootCatalog {
+    type Target = DatasetCatalog;
+    fn deref(&self) -> &DatasetCatalog { &self.value }
+}
+
+#[derive(Debug)]
+struct RootProperties {
+    value: PropertySet,
+    wire: Vec<u8>,
+}
+
+impl RootProperties {
+    fn new(value: PropertySet) -> Arc<Self> {
+        let wire = value.to_key_value_blob();
+        Arc::new(Self { value, wire })
+    }
+}
+
 /// One checksum-protected pool composition.
 #[derive(Clone, Debug)]
 struct CanonicalPoolRoot {
     generation: u64,
-    catalog: Arc<DatasetCatalog>,
-    pool_properties: PropertySet,
+    catalog: RootCatalog,
+    pool_properties: Arc<RootProperties>,
     dataset_roots: BTreeMap<DatasetId, DatasetRootRef>,
     filesystem_reclaim_indexes: BTreeMap<DatasetId, [u8; 32]>,
     file_reservations: FileReservations,
@@ -604,6 +674,27 @@ struct CanonicalPoolRoot {
     pack_directory: Option<PathBuf>,
     replicated_volume: Option<replicated_volume::Binding>,
     member_next_records: BTreeMap<[u8; 16], u64>,
+}
+
+impl CanonicalPoolRoot {
+    /// Only the number of member rows affects the quote. The final
+    /// encoder must still take the actual frontier from the Pool.
+    fn encoded_len(&self) -> usize {
+        self.encoded_len_with_frontiers(self.member_next_records.len())
+    }
+
+    fn encoded_len_with_frontiers(&self, members: usize) -> usize {
+        let header = POOL_ROOT_MAGIC.len() + 2 + 8 + 5 * 4 + 1
+            + 4 * usize::from(!self.filesystem_reclaim_indexes.is_empty());
+        header + self.catalog.encoded().len() + self.pool_properties.wire.len()
+            + self.dataset_roots.len() * pool_root_wire::Dataset::LEN
+            + self.volume_reclaim_cursors.len() * (32 + 32 + 8 + 8)
+            + usize::from(self.replicated_volume.is_some()) * pool_root_wire::BINDING_BYTES
+            + members * (16 + 8)
+            + self.filesystem_reclaim_indexes.len() * (16 + 32)
+            + self.pack_directory.as_ref().map_or(0, |path| path.as_os_str().as_encoded_bytes().len())
+            + CHECKSUM_LEN
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -731,6 +822,10 @@ pub struct PoolRuntime {
     active_volume_exports: Arc<ActiveVolumeExports>,
     volume_read_pins: Arc<Mutex<VolumeReadPins>>,
     pending_payload: Arc<PendingPayload>,
+    #[cfg(target_os = "linux")]
+    checkpoint_credit: Option<pending_payload::CheckpointCredit>,
+    #[cfg(target_os = "linux")]
+    volume_selecting: Option<volume_install::VolumeCut>,
     canonical_root_len: u64,
     raw_canonical_selection: Option<RawCanonicalSelection>,
     ingest_startup_root: Option<IngestStartupRootIdentity>,
@@ -743,6 +838,82 @@ pub struct PoolRuntime {
 pub struct LocalFileSyncStart {
     generation: u64,
     selection: Option<RawCanonicalSelection>,
+}
+
+/// A semantic candidate borrows the caller's signed immutable objects.
+/// Neither a member frontier nor an append quote survives a route change.
+struct CombinedFilesystemPlan<'a> {
+    next: CanonicalPoolRoot,
+    entries: Vec<(ObjectKey, &'a [u8])>,
+}
+
+struct CombinedQuote {
+    len: usize,
+    protected: u64,
+    preview: u64,
+}
+
+/// The mounted writer names the required guarded contract *before* issue.
+/// A prior-file turn is never allowed to use any of these fallback routes.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy)]
+pub enum FilesystemFallback {
+    Ordinary,
+    Coupled,
+    WithTail(ObjectKey, u64),
+}
+
+#[cfg(target_os = "linux")]
+#[must_use]
+pub enum FilesystemIssue {
+    /// No eligible combined plan. The caller still owns every dependency.
+    NotApplicable,
+    Selected,
+    Posted(PostedFilesystemCheckpoint),
+}
+
+// A hosted filesystem checkpoint is not a staged rebake. There is no
+// retry capability or transferable attempt; the lower publisher retains
+// the exact old receipts while ordinary raw evidence is withheld.
+#[cfg(target_os = "linux")]
+struct HostedFilesystemPredecessor {
+    owner: Arc<PendingPayload>,
+    source: DatasetRootRef,
+    generation: u64,
+    epoch: u64,
+    single: Option<RawCanonicalSelection>,
+}
+
+#[cfg(target_os = "linux")]
+impl HostedFilesystemPredecessor {
+    fn current(&self, runtime: &PoolRuntime) -> bool {
+        Arc::ptr_eq(&self.owner, &runtime.pending_payload)
+            && runtime.root.generation == self.generation
+            && runtime.pool.placement_epoch() == self.epoch
+            && runtime.dataset_root(self.source.dataset_id) == Some(&self.source)
+            && runtime.raw_canonical_selection == self.single
+            && (self.single.is_some() || (runtime.root.replicated_volume.is_none()
+                && runtime.pool.has_complete_raw_protection_mirror()))
+    }
+}
+
+/// The caller retains the host checkpoint turn and the mounted writer's
+/// exclusion until this job joins. No Pool reference escapes the post.
+#[cfg(target_os = "linux")]
+#[must_use = "collect the original hosted checkpoint or reopen the Pool"]
+pub struct PostedFilesystemCheckpoint {
+    pending: tidefs_local_object_store::pool::PendingHostCheckpoint,
+    predecessor: HostedFilesystemPredecessor,
+    next: Option<CanonicalPoolRoot>,
+    len: usize,
+    host: tidefs_local_object_store::host_io::HostIo,
+}
+
+#[cfg(target_os = "linux")]
+impl PostedFilesystemCheckpoint {
+    pub fn readiness(&self) -> std::os::fd::BorrowedFd<'_> {
+        self.pending.readiness()
+    }
 }
 
 impl PoolRuntime {
@@ -764,8 +935,8 @@ impl PoolRuntime {
                 },
                 None => CanonicalPoolRoot {
                     generation: 0,
-                    catalog: Arc::new(DatasetCatalog::new()),
-                    pool_properties: PropertySet::new(),
+                    catalog: RootCatalog::new(DatasetCatalog::new()),
+                    pool_properties: RootProperties::new(PropertySet::new()),
                     dataset_roots: BTreeMap::new(),
                     file_reservations: FileReservations::default(),
                     filesystem_reclaim_indexes: BTreeMap::new(),
@@ -792,7 +963,7 @@ impl PoolRuntime {
         {
             return Err(PoolRuntimeError::InvalidFilesystem("degraded erasure export requires a filesystem composition without volumes or packs"));
         }
-        validate_catalog_root_types(&root.catalog, &root.dataset_roots)?;
+        root.catalog.checked()?.validate_roots(&root.dataset_roots)?;
         pool.verify_raw_member_next_records(&root.member_next_records)?;
         replicated_volume::verify_head(&pool, &root)?;
         #[cfg(target_os = "linux")]
@@ -813,7 +984,7 @@ impl PoolRuntime {
                 decode_volume_root(&bytes)?;
             }
         }
-        let canonical_root_len = encode_pool_root(&root).len() as u64;
+        let canonical_root_len = root.encoded_len() as u64;
         let root_price = pool.data_object_append_cost(canonical_root_len)?;
         // A crash can lose the owner's discard hint after a successful
         // sync. Try the same authenticated retirement on the recovered
@@ -825,7 +996,7 @@ impl PoolRuntime {
         let has_file_grants = root.file_reservations.total != 0;
         let resume_after_open = may_resume_named_retirement && !has_file_grants && pool.has_fragmented_raw_idle_window();
         let mut runtime = Self {
-            committed_catalog: CommittedDatasetCatalog(Arc::new(RwLock::new(root.catalog.clone()))),
+            committed_catalog: CommittedDatasetCatalog(Arc::new(RwLock::new(root.catalog.value.clone()))),
             canonical_root_len,
             raw_canonical_selection: if ingest_startup_root.is_none() { pool.raw_canonical_selection() } else { None },
             ingest_startup_root,
@@ -840,6 +1011,10 @@ impl PoolRuntime {
             active_volume_exports: Arc::new(ActiveVolumeExports::default()),
             volume_read_pins: Arc::default(),
             pending_payload: Arc::new(PendingPayload::new(root_price)),
+            #[cfg(target_os = "linux")]
+            checkpoint_credit: None,
+            #[cfg(target_os = "linux")]
+            volume_selecting: None,
             named_volume_retirement_pending: resume_after_open,
             standalone_turn: Arc::default(),
         };
@@ -879,7 +1054,7 @@ impl PoolRuntime {
     ) -> std::result::Result<Option<T>, E> {
         let (bytes, identity) = pool.read_ingest_startup_root().map_err(PoolRuntimeError::from)?;
         let (root, read) = ingest_startup::decode(&pool, identity, &bytes, true)?;
-        validate_catalog_root_types(&root.catalog, &root.dataset_roots)?;
+        root.catalog.checked()?.validate_roots(&root.dataset_roots)?;
         pool.verify_raw_member_next_records(&root.member_next_records).map_err(PoolRuntimeError::from)?;
         read.map(inspect).transpose()
     }
@@ -1029,6 +1204,29 @@ impl PoolRuntime {
         self.publication_requires_reopen || self.pool.mutation_requires_reopen()
     }
 
+    /// Only a plain, independent buffered overwrite may use this window.
+    /// This is a gate, not a byte grant: replace_filesystem must still
+    /// price the actual claim against the live ledger under this owner.
+    pub fn can_admit_checkpoint_successor(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.checkpoint_credit.as_ref().is_some_and(|credit| credit.live())
+                && self.pool.host_selector_busy() && !self.publication_requires_reopen()
+                && self.pending_metadata.is_none() && self.can_protect_ordinary_root()
+        }
+        #[cfg(not(target_os = "linux"))]
+        false
+    }
+
+    /// Advisory pre-effect bound for an independent buffered file. As at
+    /// actual resize, `next` includes exactly one current-price root.
+    #[cfg(target_os = "linux")]
+    pub fn can_fund_checkpoint_file(&self, claim: Option<&PayloadClaim>, next: u64) -> bool {
+        self.can_admit_checkpoint_successor() && self.checkpoint_credit.as_ref().is_some_and(|credit| {
+            self.pending_payload.can_fund_successor(credit, claim, next)
+        })
+    }
+
     /// Finish a local carrier's final barrier after admission. A failed
     /// barrier leaves persistence uncertain for every carrier of this owner.
     /// Keep the member error; subsequent edits and flushes require reopen.
@@ -1129,7 +1327,7 @@ impl PoolRuntime {
         self.pending_metadata
             .as_ref()
             .map(|candidate| &candidate.catalog)
-            .unwrap_or(self.root.catalog.as_ref())
+            .unwrap_or(&self.root.catalog)
     }
 
     /// Stage catalog changes without changing live reopen authority. The
@@ -1148,7 +1346,7 @@ impl PoolRuntime {
 
     #[must_use]
     pub fn pool_properties(&self) -> &PropertySet {
-        &self.root.pool_properties
+        &self.root.pool_properties.value
     }
 
     /// Select a complete Pool property set without staging it in another
@@ -1161,7 +1359,7 @@ impl PoolRuntime {
             ));
         }
         let mut next = self.root.clone();
-        next.pool_properties = properties;
+        next.pool_properties = RootProperties::new(properties);
         next.generation = next_generation(next.generation)?;
         self.publish_administrative_root(next)?;
         self.apply_parity_worker_policy();
@@ -1198,7 +1396,7 @@ impl PoolRuntime {
     fn plan_dataset_property_replacement(&self, path: &str, props: &PropertySet) -> Result<CanonicalPoolRoot> {
         let catalog = self.property_edit_catalog()?.with_properties(path, props)?;
         let mut next = self.root.clone();
-        next.catalog = Arc::new(catalog);
+        next.catalog = RootCatalog::new(catalog);
         next.generation = next_generation(next.generation)?;
         Ok(next)
     }
@@ -1772,12 +1970,16 @@ impl PoolRuntime {
         })
     }
 
-    fn is_current_filesystem_replacement(&self, captured: &FilesystemRootReplacement) -> bool {
+    fn same_filesystem_predecessor(&self, captured: &FilesystemRootReplacement) -> bool {
         Arc::ptr_eq(&captured.owner, &self.pending_payload)
             && captured.generation == self.root.generation
             && captured.placement_epoch == self.pool.placement_epoch()
             && self.dataset_root(captured.source.dataset_id) == Some(&captured.source)
             && self.raw_canonical_selection == Some(captured.selection)
+    }
+
+    fn is_current_filesystem_replacement(&self, captured: &FilesystemRootReplacement) -> bool {
+        self.same_filesystem_predecessor(captured)
             && self.pool.raw_canonical_selection() == Some(captured.selection)
     }
 
@@ -2118,7 +2320,7 @@ impl PoolRuntime {
         {
             self.canonical_root_len as usize
         } else {
-            encode_pool_root(next).len()
+            next.encoded_len()
         }
     }
 
@@ -2249,7 +2451,7 @@ impl PoolRuntime {
     /// complete candidate composition validates. Failed publication leaves
     /// the live in-memory composition unchanged.
     pub fn publish_metadata(&mut self) -> Result<()> {
-        let (next, _) = self.next_metadata_with_roots_and_reclaim(&[], None)?;
+        let CombinedFilesystemPlan { next, .. } = self.next_metadata_with_roots_and_reclaim(&[], None, &[])?;
         self.publish_administrative_root(next)?;
         self.pending_metadata = None;
         Ok(())
@@ -2269,18 +2471,24 @@ impl PoolRuntime {
         protected_transaction: Option<&[(ObjectKey, Vec<u8>)]>,
     ) -> Result<()> {
         let has_reclaim = reclaim.is_some();
-        let (next, mut encoded_updates) = self.next_metadata_with_roots_and_reclaim(updates, reclaim)?;
-        let growing_grant = next.file_reservations.total > self.root.file_reservations.total;
+        let plan = self.next_metadata_with_roots_and_reclaim(updates, reclaim, protected_transaction.unwrap_or_default())?;
         if protected_transaction.is_some() && !self.can_protect_coupled_raw_root() {
             return Err(PoolRuntimeError::CorruptRoot("protected filesystem transaction lost its Pool authority"));
         }
-        if let Some(transaction) = protected_transaction {
-            encoded_updates.extend(transaction.iter().map(|(key, bytes)| (*key, bytes.as_slice())));
-        }
+        let filesystem = has_reclaim || updates.iter().any(|update| update.kind == DatasetRootKind::Filesystem);
+        self.select_metadata_dependencies(plan, reclaim, protected_transaction.is_some(), filesystem)
+    }
+
+    fn select_metadata_dependencies(&mut self, plan: CombinedFilesystemPlan<'_>,
+        reclaim: Option<FilesystemReclaimQueueUpdate<'_>>, protected: bool, filesystem: bool,
+    ) -> Result<()> {
+        let CombinedFilesystemPlan { next, entries: encoded_updates } = plan;
+        let growing_grant = next.file_reservations.total > self.root.file_reservations.total;
+        self.validate_root_publication(&next)?;
         if let Some(queue) = reclaim {
             self.finish_reclaim_queue_omissions(queue, &next, &encoded_updates)?;
         }
-        if protected_transaction.is_some() || (growing_grant && self.can_protect_coupled_raw_root()) {
+        if protected || (growing_grant && self.can_protect_coupled_raw_root()) {
             // Selecting a larger grant costs append space itself. Protect the
             // successor floor alongside the dependencies and selector on each copy.
             let floor = next.file_reservations.total.max(self.root.file_reservations.total);
@@ -2291,13 +2499,12 @@ impl PoolRuntime {
             };
             // Both classes share this complete replica roster. Price the
             // whole transaction before staging any immutable dependencies.
-            self.validate_root_publication(&next)?;
             self.publish_root_with_required_dependencies(next, &encoded_updates, Some(protected))?;
         } else {
             self.publish_with_dependencies(
                 next,
                 &encoded_updates,
-                has_reclaim || updates.iter().any(|update| update.kind == DatasetRootKind::Filesystem),
+                filesystem,
             )?;
         }
         self.pending_metadata = None;
@@ -2312,28 +2519,16 @@ impl PoolRuntime {
         reclaim: Option<FilesystemReclaimQueueUpdate<'_>>,
         transaction: &[(ObjectKey, Vec<u8>)],
     ) -> Result<bool> {
-        if !self.can_protect_ordinary_root() || self.pending_metadata.is_some()
-            || update.dataset_id != ROOT_DATASET_ID || update.kind != DatasetRootKind::Filesystem
-            || reclaim.as_ref().is_some_and(|queue| queue.dataset_id != update.dataset_id)
-            || update.unwritten_bytes != self.filesystem_reserved_bytes(update.dataset_id)
-        {
-            return Ok(false);
-        }
-        let (mut next, mut entries) = self.next_metadata_with_roots_and_reclaim(
-            std::slice::from_ref(update), reclaim,
-        )?;
-        entries.extend(transaction.iter().map(|(key, bytes)| (*key, bytes.as_slice())));
-        self.validate_root_publication(&next)?;
-        next.member_next_records = self.pool.raw_member_next_records();
-        let len = encode_pool_root(&next).len();
-        let protected = self.held_independent_file_payload(self.root.file_reservations.total)?;
-        let preview = self.protect_root_growth(protected, len)?;
-        if !self
-            .pool
-            .can_append_combined_raw_checkpoint(&entries, len, preview)?
-        {
-            return Ok(false);
-        }
+        let Some(mut plan) = self.plan_combined_filesystem_checkpoint(update, reclaim, transaction, false)?
+            else { return Ok(false); };
+        let Some(quote) = self.quote_combined_filesystem(&mut plan)? else { return Ok(false); };
+        self.select_combined_filesystem(plan, quote)?;
+        Ok(true)
+    }
+
+    fn select_combined_filesystem(&mut self, plan: CombinedFilesystemPlan<'_>, quote: CombinedQuote) -> Result<()> {
+        let CombinedFilesystemPlan { mut next, entries } = plan;
+        let CombinedQuote { len, protected, preview } = quote;
         // The filesystem quote funds these exact dependencies and the
         // checkpoint without spending any held Data credit. Keep this owner
         // through shared preparation; a clean refusal still uses the
@@ -2346,11 +2541,285 @@ impl PoolRuntime {
             false,
             &mut || {},
         )? {
-            self.finish_root_publication(next, len, true)?;
-            return Ok(true);
+            return self.finish_root_publication(next, len, true);
         }
-        self.publish_root_with_required_dependencies(next, &entries, Some(protected))?;
+        self.publish_root_with_required_dependencies(next, &entries, Some(protected))
+    }
+
+    fn plan_combined_filesystem_checkpoint<'a>(
+        &self,
+        update: &DatasetRootUpdate<'a>,
+        reclaim: Option<FilesystemReclaimQueueUpdate<'a>>,
+        transaction: &'a [(ObjectKey, Vec<u8>)],
+        native: bool,
+    ) -> Result<Option<CombinedFilesystemPlan<'a>>> {
+        if !self.can_protect_coupled_raw_root() || self.pending_metadata.is_some()
+            || (!native && (update.dataset_id != ROOT_DATASET_ID || !self.can_protect_ordinary_root()))
+            || update.kind != DatasetRootKind::Filesystem
+            || reclaim.as_ref().is_some_and(|queue| queue.dataset_id != update.dataset_id)
+            || update.unwritten_bytes != self.filesystem_reserved_bytes(update.dataset_id)
+        {
+            return Ok(None);
+        }
+        if !self.can_protect_ordinary_root() {
+            // Leave all omission/retry work to the guarded coupled
+            // publisher. No partially installed page can be inherited
+            // here merely because its immutable name already exists.
+            if self.root.replicated_volume.is_some() { return Ok(None); }
+            if let Some(queue) = reclaim {
+                let index = filesystem_reclaim_index_key(queue.dataset_id, blake3::hash(queue.index).as_bytes());
+                let partial = |key| self.pool.raw_mirror_has_unselected_dependency(key, &self.root.member_next_records);
+                if partial(index) || queue.pages.iter().any(|(key, _)| {
+                    self.pool.raw_mirror_reuse_needs_retirement(*key) || partial(*key)
+                }) { return Ok(None); }
+            }
+        }
+        let plan = self.next_metadata_with_roots_and_reclaim(std::slice::from_ref(update), reclaim, transaction)?;
+        self.validate_root_publication(&plan.next)?;
+        Ok(Some(plan))
+    }
+
+    fn quote_combined_filesystem(&self, plan: &mut CombinedFilesystemPlan<'_>) -> Result<Option<CombinedQuote>> {
+        #[cfg(all(target_os = "linux", test))]
+        COMBINED_QUOTES.with(|calls| calls.set(calls.get() + 1));
+        let CombinedFilesystemPlan { next, entries } = plan;
+        next.member_next_records = self.pool.raw_member_next_records();
+        let len = next.encoded_len();
+        let protected = self.held_independent_file_payload(self.root.file_reservations.total)?;
+        let preview = self.protect_root_growth(protected, len)?;
+        if !self
+            .pool
+            .can_append_combined_raw_checkpoint(entries, len, preview)?
+        {
+            return Ok(None);
+        }
+        Ok(Some(CombinedQuote { len, protected, preview }))
+    }
+
+    /// The signed dependencies and typed successor stay under this one
+    /// mutable turn. Only a clean decline can switch physical publishers.
+    /// Errors, even on first submission, never run another publisher.
+    #[cfg(target_os = "linux")]
+    pub fn issue_combined_filesystem_checkpoint(
+        &mut self,
+        turn: &tidefs_local_object_store::host_io::CheckpointTurn,
+        update: &DatasetRootUpdate<'_>,
+        reclaim: Option<FilesystemReclaimQueueUpdate<'_>>,
+        transaction: &[(ObjectKey, Vec<u8>)],
+        fallback: FilesystemFallback,
+    ) -> Result<FilesystemIssue> {
+        use FilesystemIssue::*;
+        let after_selection = match fallback {
+            FilesystemFallback::WithTail(key, bytes) => Some((key, bytes)),
+            _ => None,
+        };
+        self.ensure_publishable()?;
+        let Some(host) = turn.publication_host() else {
+            self.publication_requires_reopen = true;
+            return Err(PoolRuntimeError::PublicationRequiresReopen);
+        };
+        let prior = !turn.permits_follower();
+        if !host.checkpoint_active() || host.installing() && !prior || self.pool.host_selector_busy() {
+            return Err(PoolRuntimeError::Io {
+                operation: "wait for hosted filesystem checkpoint turn",
+                path: PathBuf::from("Pool filesystem"),
+                source: std::io::ErrorKind::WouldBlock.into(),
+            });
+        }
+        if prior && (update.dataset_id != ROOT_DATASET_ID || after_selection.is_some()
+            || self.pending_metadata.is_some() || !self.can_protect_ordinary_root())
+        { return Ok(NotApplicable); }
+        let Some(mut plan) = self.plan_combined_filesystem_checkpoint(update, reclaim, transaction, true)?
+            else { return Ok(NotApplicable); };
+        let eligible = self.quote_combined_filesystem(&mut plan)?;
+        if let Some(quote) = &eligible {
+            if let Some((pending, predecessor)) = self.post_filesystem_plan(host, prior, update,
+                &mut plan, quote, after_selection)?
+            {
+                return Ok(Posted(PostedFilesystemCheckpoint {
+                    pending, predecessor, next: Some(plan.next), len: quote.len, host: host.clone(),
+                }));
+            }
+        }
+        if turn.publication_host().is_none() {
+            return Err(self.fence_hosted_filesystem_checkpoint("provider lost during checkpoint planning"));
+        }
+        if prior { return Ok(NotApplicable); }
+        self.ensure_publishable()?;
+        // No other owner can change dataset state in this interval. A
+        // lower decline may nevertheless have observed a different append
+        // frontier. Discard its preview, not the signed dependency list.
+        match fallback {
+            FilesystemFallback::WithTail(key, bytes) => {
+                self.ensure_filesystem_tail(key, bytes, transaction)?;
+                self.select_filesystem_floor(update, plan, Some(bytes))?;
+            }
+            FilesystemFallback::Coupled => {
+                if !self.can_protect_coupled_raw_root() {
+                    return Err(PoolRuntimeError::CorruptRoot("protected filesystem transaction lost its Pool authority"));
+                }
+                self.select_metadata_dependencies(plan, reclaim, true, true)?;
+            }
+            FilesystemFallback::Ordinary => {
+                self.ensure_filesystem_fallback(update)?;
+                let fresh = if eligible.is_some() { self.quote_combined_filesystem(&mut plan)? } else { None };
+                if let Some(fresh) = fresh {
+                    self.select_combined_filesystem(plan, fresh)?;
+                } else {
+                    self.select_filesystem_floor(update, plan, None)?;
+                }
+            }
+        }
+        Ok(Selected)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn post_filesystem_plan(&mut self, host: &tidefs_local_object_store::host_io::HostIo,
+        prior: bool, update: &DatasetRootUpdate<'_>, plan: &mut CombinedFilesystemPlan<'_>,
+        quote: &CombinedQuote, after_selection: Option<(ObjectKey, u64)>,
+    ) -> Result<Option<(tidefs_local_object_store::pool::PendingHostCheckpoint, HostedFilesystemPredecessor)>> {
+        let CombinedFilesystemPlan { next, entries } = plan;
+        let len = quote.len;
+        let single = self.can_protect_ordinary_root();
+        if self.raw_canonical_selection.is_some() != single
+            || self.raw_canonical_selection != self.pool.raw_canonical_selection()
+        { return Ok(None); }
+        let Some(source) = self.dataset_root(update.dataset_id).copied() else { return Ok(None); };
+        if source.kind != DatasetRootKind::Filesystem { return Ok(None); }
+        let predecessor = HostedFilesystemPredecessor {
+            owner: Arc::clone(&self.pending_payload), source, generation: self.root.generation,
+            epoch: self.pool.placement_epoch(), single: self.raw_canonical_selection,
+        };
+        let tail = match after_selection {
+            None => 0,
+            Some((key, bytes)) => {
+                if !single || entries.iter().any(|(dependency, _)| *dependency == key) { return Ok(None); }
+                let Some(price) = self.pool.quote_hosted_post_selection_pair(key, bytes, entries.len())?
+                else { return Ok(None); };
+                price
+            }
+        };
+        let Some(preview) = quote.preview.checked_add(tail) else { return Ok(None); };
+        let credit = if !prior && single && update.dataset_id == ROOT_DATASET_ID {
+            pending_payload::CheckpointCredit::quote(self, host, entries, len)?
+        } else { pending_payload::CheckpointCredit::exclusive(host) };
+        let encode = |frontiers| {
+            next.member_next_records = frontiers;
+            encode_pool_root(next)
+        };
+        let result = if let Some(pair) = after_selection {
+            self.pool.post_host_checkpoint_with_derivative(host, entries, len, preview, pair, encode)
+        } else if single {
+            self.pool.post_host_checkpoint(host, entries, len, preview, encode)
+        } else {
+            // No inventory-retirement shortcut for mounted filesystem
+            // sync. Both old births must take the strict handoff path.
+            let old = encode_pool_root(&self.root);
+            if old.len() as u64 != self.canonical_root_len { return Ok(None); }
+            self.pool.post_host_checkpoint_with_mirror_handoff(host, entries, len, preview,
+                *blake3::hash(&old).as_bytes(), encode)
+        };
+        match result {
+            Ok(Some(pending)) => {
+                self.checkpoint_credit = Some(credit.after_issue(self).protect_tail(tail));
+                Ok(Some((pending, predecessor)))
+            }
+            Ok(None) if !host.lost() && !self.publication_requires_reopen() => Ok(None),
+            Ok(None) => {
+                self.publication_requires_reopen = true;
+                Err(PoolRuntimeError::PublicationRequiresReopen)
+            }
+            Err(error) if host.lost() || self.publication_requires_reopen() => {
+                self.publication_requires_reopen = true;
+                Err(PoolRuntimeError::PublicationOutcomeUncertain(error))
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Once the host has custody, a lost join is uncertain even if the
+    /// runtime has not observed the selecting write. Never repair by retry.
+    #[cfg(target_os = "linux")]
+    pub fn fence_hosted_filesystem_checkpoint(&mut self, reason: &'static str) -> PoolRuntimeError {
+        self.publication_requires_reopen = true;
+        PoolRuntimeError::PublicationOutcomeUncertain(StoreError::InvalidOptions { reason })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn finish_combined_filesystem_checkpoint(&mut self, job: &mut PostedFilesystemCheckpoint) -> Result<bool> {
+        if job.next.is_none() {
+            return Err(PoolRuntimeError::InvalidFilesystem("hosted filesystem checkpoint already joined"));
+        }
+        // The Store deliberately withholds ordinary raw evidence during a
+        // deferred tail. Check the original runtime cut here; the lower job
+        // verifies its own exact predecessor and frontier on both barriers.
+        if self.checkpoint_credit.is_none() || job.host.lost() || self.publication_requires_reopen() || self.pending_metadata.is_some()
+            || self.external_mutation_deadline.is_some() || !job.predecessor.current(self)
+        {
+            return Err(self.fence_hosted_filesystem_checkpoint("hosted checkpoint lost its selected predecessor"));
+        }
+        match self.pool.collect_host_checkpoint(&mut job.pending) {
+            Ok(false) => return Ok(false),
+            Ok(true) => (),
+            Err(error) => {
+                self.publication_requires_reopen = true;
+                return Err(PoolRuntimeError::PublicationOutcomeUncertain(error));
+            }
+        }
+        if job.host.lost() || self.publication_requires_reopen() {
+            return Err(self.fence_hosted_filesystem_checkpoint("hosted checkpoint lost its final barrier"));
+        }
+        let next = job.next.take().expect("live hosted filesystem checkpoint");
+        self.finish_root_publication(next, job.len, true)?;
+        self.checkpoint_credit = None;
         Ok(true)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn require_posted_root(&mut self, job: &PostedFilesystemCheckpoint) -> Result<()> {
+        if job.next.is_some() || !Arc::ptr_eq(&job.predecessor.owner, &self.pending_payload)
+            || self.publication_requires_reopen() || job.host.lost()
+            || job.predecessor.epoch != self.pool.placement_epoch()
+            || job.predecessor.generation.checked_add(1) != Some(self.generation())
+        {
+            return Err(self.fence_hosted_filesystem_checkpoint("final filesystem sync lost its selected root"));
+        }
+        Ok(())
+    }
+
+    /// Only after re-reading the typed root. No new generation quote or
+    /// independent claim can be introduced between selection and this pair.
+    #[cfg(target_os = "linux")]
+    pub fn post_filesystem_derivative(&mut self, job: &mut PostedFilesystemCheckpoint,
+        key: ObjectKey, bytes: &[u8],
+    ) -> Result<()> {
+        self.require_posted_root(job)?;
+        self.pool.post_hosted_derivative(&mut job.pending, key, bytes).map_err(|error| {
+            self.publication_requires_reopen = true;
+            PoolRuntimeError::PublicationOutcomeUncertain(error)
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn collect_filesystem_derivative(&mut self, job: &mut PostedFilesystemCheckpoint) -> Result<bool> {
+        self.require_posted_root(job)?;
+        self.pool.collect_hosted_derivative(&mut job.pending).map_err(|error| {
+            self.publication_requires_reopen = true;
+            PoolRuntimeError::PublicationOutcomeUncertain(error)
+        })
+    }
+
+    /// The typed root, derivative tables and reclaim queue have all been
+    /// joined. Consume the original full-sync witness, never a new lookup
+    /// at an old selector. The caller still holds the exact checkpoint turn.
+    #[cfg(target_os = "linux")]
+    pub fn try_finish_posted_filesystem_sync(&mut self, job: &mut PostedFilesystemCheckpoint) -> Result<bool> {
+        self.require_posted_root(job)?;
+        if self.external_mutation_deadline.is_some() || self.pending_metadata.is_some() { return Ok(false); }
+        self.pool.try_reuse_hosted_full_sync(&mut job.pending).map_err(|error| {
+            self.publication_requires_reopen = true;
+            PoolRuntimeError::PublicationOutcomeUncertain(error)
+        })
     }
 
     /// If combined publication declined before staging, price the fallback
@@ -2362,21 +2831,65 @@ impl PoolRuntime {
         reclaim: Option<FilesystemReclaimQueueUpdate<'_>>,
         transaction: &[(ObjectKey, Vec<u8>)],
     ) -> Result<()> {
+        self.publish_filesystem_with_floor(update, reclaim, transaction, None)
+    }
+
+    /// A clean pre-post decline may change the carrier, never the protected
+    /// suffix. The guarded publisher prices its own receipt ceiling, turns
+    /// and dependencies. Include the derivative pair above ordinary Data
+    /// reserves all the way to its last actual capacity test.
+    pub fn publish_filesystem_with_tail(
+        &mut self, update: &DatasetRootUpdate<'_>, reclaim: Option<FilesystemReclaimQueueUpdate<'_>>,
+        transaction: &[(ObjectKey, Vec<u8>)], tail: (ObjectKey, u64),
+    ) -> Result<()> {
+        let (key, len) = tail;
+        self.ensure_filesystem_tail(key, len, transaction)?;
+        self.publish_filesystem_with_floor(update, reclaim, transaction, Some(len))
+    }
+
+    fn ensure_filesystem_tail(&self, key: ObjectKey, len: u64, transaction: &[(ObjectKey, Vec<u8>)]) -> Result<()> {
+        if len == 0 || self.pool.raw_primary_store().contains_key(key)
+            || transaction.iter().any(|(dependency, _)| *dependency == key)
+        { return Err(StoreError::NoSpace.into()); }
+        Ok(())
+    }
+
+    fn ensure_filesystem_fallback(&self, update: &DatasetRootUpdate<'_>) -> Result<()> {
         if !self.can_protect_ordinary_root()
             || update.dataset_id != ROOT_DATASET_ID || update.kind != DatasetRootKind::Filesystem
         {
             return Err(PoolRuntimeError::CorruptRoot("filesystem fallback lost its singleton authority"));
         }
-        let (mut next, mut entries) = self.next_metadata_with_roots_and_reclaim(
-            std::slice::from_ref(update), reclaim,
-        )?;
+        Ok(())
+    }
+
+    fn publish_filesystem_with_floor(
+        &mut self,
+        update: &DatasetRootUpdate<'_>,
+        reclaim: Option<FilesystemReclaimQueueUpdate<'_>>,
+        transaction: &[(ObjectKey, Vec<u8>)],
+        suffix: Option<u64>,
+    ) -> Result<()> {
+        self.ensure_filesystem_fallback(update)?;
+        let plan = self.next_metadata_with_roots_and_reclaim(std::slice::from_ref(update), reclaim, transaction)?;
+        self.select_filesystem_floor(update, plan, suffix)
+    }
+
+    fn select_filesystem_floor(&mut self, update: &DatasetRootUpdate<'_>, plan: CombinedFilesystemPlan<'_>,
+        suffix: Option<u64>) -> Result<()> {
+        self.ensure_filesystem_fallback(update)?;
+        let CombinedFilesystemPlan { mut next, entries } = plan;
         let floor = next.file_reservations.total.max(self.root.file_reservations.total);
         let protected = if floor == next.file_reservations.total {
             self.held_independent_file_payload(floor)?
         } else {
             self.held_payload_with_grants(floor)?
         };
-        entries.extend(transaction.iter().map(|(key, bytes)| (*key, bytes.as_slice())));
+        let protected = match suffix {
+            None => protected,
+            Some(len) => protected.checked_add(self.pool.raw_checkpoint_suffix_cost(len, entries.len())?)
+                .ok_or(StoreError::NoSpace)?,
+        };
         self.validate_root_publication(&next)?;
         if protected == 0 && self.pending_metadata.is_none()
             && self.root.replicated_volume.is_none()
@@ -2389,7 +2902,7 @@ impl PoolRuntime {
             // search demand; the coupled publisher below still prices the
             // exact closure and the actual frontier before staging.
             next.member_next_records = self.pool.raw_member_next_records();
-            let mut demand = self.pool.data_object_append_cost(encode_pool_root(&next).len() as u64)?;
+            let mut demand = self.pool.data_object_append_cost(next.encoded_len() as u64)?;
             for (_, bytes) in &entries {
                 demand = demand.checked_add(self.pool.data_object_append_cost(bytes.len() as u64)?)
                     .ok_or(StoreError::NoSpace)?;
@@ -2408,7 +2921,7 @@ impl PoolRuntime {
             && self.may_drain_mounted_volume()
         {
             next.member_next_records = self.pool.raw_member_next_records();
-            let len = encode_pool_root(&next).len();
+            let len = next.encoded_len();
             if let Some(work) = self.pool.raw_singleton_checkpoint_carry_cost(&entries, len)? {
                 let frozen = self.protect_root_growth(protected, len)?;
                 let selecting = frozen.checked_add(work).ok_or(StoreError::NoSpace)?;
@@ -2448,17 +2961,23 @@ impl PoolRuntime {
         &self,
         updates: &[DatasetRootUpdate<'a>],
         reclaim: Option<FilesystemReclaimQueueUpdate<'a>>,
-    ) -> Result<(CanonicalPoolRoot, Vec<(ObjectKey, &'a [u8])>)> {
+        transaction: &'a [(ObjectKey, Vec<u8>)],
+    ) -> Result<CombinedFilesystemPlan<'a>> {
+        #[cfg(all(target_os = "linux", test))]
+        ROOT_CANDIDATES.with(|calls| calls.set(calls.get() + 1));
         self.ensure_publishable()?;
         let mut next = self.root.clone();
         next.generation = next_generation(next.generation)?;
         if let Some(candidate) = &self.pending_metadata {
             candidate.catalog.check_property_changes_from(&self.root.catalog)?;
-            next.catalog = Arc::new(candidate.catalog.clone());
+            next.catalog = RootCatalog::new(candidate.catalog.clone());
         }
-        let catalog = CatalogRootJoin::new(&next.catalog)?;
-        next.dataset_roots.retain(|id, _| catalog.kind(*id).is_some());
-        let mut encoded_updates = Vec::with_capacity(updates.len());
+        let catalog = next.catalog.checked()?;
+        if self.pending_metadata.is_some() {
+            next.dataset_roots.retain(|id, _| catalog.kind(*id).is_some());
+        }
+        let queue_rows = reclaim.as_ref().map_or(0, |queue| queue.pages.len() + 1);
+        let mut encoded_updates = Vec::with_capacity(updates.len() + queue_rows + transaction.len());
         for update in updates {
             catalog.validate_kind(update.dataset_id, update.kind)?;
             if update.kind != DatasetRootKind::Filesystem && update.unwritten_bytes != 0 {
@@ -2476,16 +2995,18 @@ impl PoolRuntime {
             encoded_updates.push((reference.object_key, update.bytes));
             next.dataset_roots.insert(update.dataset_id, reference);
         }
-        catalog.validate_roots(&next.dataset_roots)?;
         if self.pending_metadata.is_some() {
+            // Catalog changes can add or remove identities. Check those
+            // before pruning reservations. On an ordinary edit the final
+            // live publication check is the only full table join.
+            catalog.validate_roots(&next.dataset_roots)?;
             for id in self.root.file_reservations.bytes.keys() {
                 if !next.dataset_roots.contains_key(id) {
                     next.file_reservations.set(*id, 0)?;
                 }
             }
+            next.filesystem_reclaim_indexes.retain(|id, _| catalog.kind(*id).is_some());
         }
-        next.filesystem_reclaim_indexes
-            .retain(|id, _| catalog.kind(*id).is_some());
         let floor = next.file_reservations.total;
         if floor > self.root.file_reservations.total {
             // Do not install a new promise over a previously admitted writer.
@@ -2494,7 +3015,8 @@ impl PoolRuntime {
         if let Some(update) = reclaim {
             append_reclaim_update(&mut next, update, &mut encoded_updates)?;
         }
-        Ok((next, encoded_updates))
+        encoded_updates.extend(transaction.iter().map(|(key, bytes)| (*key, bytes.as_slice())));
+        Ok(CombinedFilesystemPlan { next, entries: encoded_updates })
     }
 
     /// Publish only filesystem maintenance state, without selecting staged
@@ -2576,9 +3098,7 @@ impl PoolRuntime {
         let result = (|| {
             self.pool.finish_raw_mirror_omissions(digest, &old, held)?;
             if !abandon.is_empty() {
-                let mut preview = next.clone();
-                preview.member_next_records = self.pool.raw_member_next_records();
-                let len = encode_pool_root(&preview).len();
+                let len = next.encoded_len_with_frontiers(self.pool.raw_member_next_records().len());
                 let held = self.protect_root_growth(held, len)?;
                 self.pool.abandon_raw_mirror_dependency_prepares(digest, &self.root.member_next_records,
                     &abandon, retry, len, held)?;
@@ -2613,7 +3133,7 @@ impl PoolRuntime {
         append_reclaim_update(&mut next, update, &mut entries)?;
         self.validate_root_publication(&next)?;
         next.member_next_records = self.pool.raw_member_next_records();
-        let len = encode_pool_root(&next).len();
+        let len = next.encoded_len();
         let preview = self.protect_root_growth(protected, len)?;
         if !self.pool.try_retire_before_checkpoint(keys, permits_payload, &entries, len, preview)? {
             return Ok(false);
@@ -2664,7 +3184,7 @@ impl PoolRuntime {
             PropertyKey, PropertyValue, DEFAULT_PARITY_WORKERS, PARITY_WORKERS_PROPERTY,
         };
         let key = PropertyKey::new(PARITY_WORKERS_PROPERTY);
-        let cap = match self.root.pool_properties.get(&key).map(|entry| &entry.value) {
+        let cap = match self.root.pool_properties.value.get(&key).map(|entry| &entry.value) {
             Some(PropertyValue::U64(value)) => *value,
             None => u64::from(DEFAULT_PARITY_WORKERS),
             _ => 0,
@@ -2786,7 +3306,7 @@ impl PoolRuntime {
         let kind = DatasetRootKind::from_dataset_type(dataset_type);
         let reference = make_dataset_root_ref(id, kind, semantic_generation, semantic_root);
         let mut next = self.root.clone();
-        Arc::make_mut(&mut next.catalog).create(
+        next.catalog.edit().create(
             path,
             id,
             dataset_type,
@@ -2930,7 +3450,7 @@ impl PoolRuntime {
         let source = self.root.catalog.lookup(old_path)?;
         self.ensure_volume_export_lineage_inactive(old_path, "renaming its dataset or an ancestor")?;
         let mut next = self.root.clone();
-        let parent = Arc::make_mut(&mut next.catalog).rename(old_path, new_path)?;
+        let parent = next.catalog.edit().rename(old_path, new_path)?;
         next.generation = next_generation(next.generation)?;
         Ok((next, DatasetRenameAdmission { source, parent }))
     }
@@ -3160,7 +3680,7 @@ impl PoolRuntime {
 
         let mut next = self.root.clone();
         let pool_generation = next_generation(next.generation)?;
-        Arc::make_mut(&mut next.catalog).create(
+        next.catalog.edit().create(
             path,
             snapshot_id,
             DatasetType::Snapshot,
@@ -3169,8 +3689,8 @@ impl PoolRuntime {
             DatasetFlags::READONLY.union(DatasetFlags::CHECKSUMS),
             self.root.catalog.sync_guarantee(source_path)?,
         )?;
-        Arc::make_mut(&mut next.catalog).set_lineage_parent(path, volume.dataset_id)?;
-        Arc::make_mut(&mut next.catalog).publish_root(path)?;
+        next.catalog.edit().set_lineage_parent(path, volume.dataset_id)?;
+        next.catalog.edit().publish_root(path)?;
         next.dataset_roots.insert(snapshot_id, snapshot_reference);
         next.dataset_roots
             .insert(volume.dataset_id, volume_reference);
@@ -3470,7 +3990,7 @@ impl PoolRuntime {
         );
 
         let mut next = self.root.clone();
-        Arc::make_mut(&mut next.catalog).destroy(path)?;
+        next.catalog.edit().destroy(path)?;
         next.dataset_roots.remove(&snapshot_id);
         next.generation = next_generation(next.generation)?;
         Ok((snapshot_reference, next, summary))
@@ -3591,7 +4111,7 @@ impl PoolRuntime {
             DatasetFlags::from_bits(source_flags.bits() & !DatasetFlags::READONLY.bits())
                 .union(DatasetFlags::CLONE)
                 .union(DatasetFlags::CHECKSUMS);
-        Arc::make_mut(&mut next.catalog).create(
+        next.catalog.edit().create(
             clone_path,
             clone_id,
             DatasetType::Volume,
@@ -3600,8 +4120,8 @@ impl PoolRuntime {
             clone_flags,
             self.root.catalog.sync_guarantee(&source_path)?,
         )?;
-        Arc::make_mut(&mut next.catalog).set_lineage_parent(clone_path, snapshot_id)?;
-        Arc::make_mut(&mut next.catalog).publish_root(clone_path)?;
+        next.catalog.edit().set_lineage_parent(clone_path, snapshot_id)?;
+        next.catalog.edit().publish_root(clone_path)?;
         next.dataset_roots.insert(clone_id, clone_reference);
         next.generation = pool_generation;
 
@@ -3683,7 +4203,7 @@ impl PoolRuntime {
         match change {
             VolumeCloneChange::Promote => {
                 self.ensure_volume_not_exported(summary.clone_id, "promoting the volume clone")?;
-                Arc::make_mut(&mut next.catalog).promote_clone(path)?;
+                next.catalog.edit().promote_clone(path)?;
                 // Promotion keeps this exact volume map after it drops the
                 // snapshot lineage. Authenticate the retained entry point.
                 verify_volume_map_root(&self.pool, &clone_root)?;
@@ -3691,7 +4211,7 @@ impl PoolRuntime {
             VolumeCloneChange::Delete => {
                 self.ensure_volume_not_exported(summary.clone_id, "destroying the volume clone")?;
                 self.require_local_volume_root_change(summary.clone_id)?;
-                Arc::make_mut(&mut next.catalog).destroy(path)?;
+                next.catalog.edit().destroy(path)?;
                 next.dataset_roots.remove(&summary.clone_id);
             }
         }
@@ -3819,7 +4339,7 @@ impl PoolRuntime {
             ));
         }
         let mut next = self.root.clone();
-        Arc::make_mut(&mut next.catalog).destroy(path)?;
+        next.catalog.edit().destroy(path)?;
         next.dataset_roots.remove(&dataset_id);
         next.generation = next_generation(next.generation)?;
         Ok((released_reference, next))
@@ -3929,7 +4449,7 @@ impl PoolRuntime {
         }
 
         let mut next = self.root.clone();
-        Arc::make_mut(&mut next.catalog).destroy(path)?;
+        next.catalog.edit().destroy(path)?;
         next.dataset_roots.remove(&dataset_id);
         next.filesystem_reclaim_indexes.remove(&dataset_id);
         next.file_reservations.set(dataset_id, 0)?;
@@ -4271,6 +4791,16 @@ impl PoolRuntime {
         self.ensure_publishable()?;
         let expected = *blake3::hash(&encode_pool_root(&self.root)).as_bytes();
         Ok(self.pool.consolidate_idle_raw_window(expected, repack)?)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn prepare_consolidate_raw_idle_window(&self)
+        -> Result<Option<tidefs_local_object_store::pool::PreparedIdleRepack>>
+    {
+        if !self.has_raw_idle_consolidation_work(RawRepack::Idle) { return Ok(None); }
+        self.ensure_publishable()?;
+        let expected = *blake3::hash(&encode_pool_root(&self.root)).as_bytes();
+        Ok(self.pool.prepare_hosted_idle_repack(expected)?)
     }
 
     /// A named mutation may offer an early mounted singleton turn before
@@ -4972,6 +5502,35 @@ impl PoolRuntime {
         Ok(self.pool.make_raw_grant_append_room(required)?)
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn host_body_pressure(&self) -> bool {
+        self.may_drain_mounted_volume() && self.pool.host_file_prefix_layout_supported()
+            && self.held_reclaim_payload_bytes(self.root.file_reservations.total)
+                .is_ok_and(|floor| self.pool.host_body_pressure(floor))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn host_body_refill_due(&self) -> bool {
+        self.may_drain_mounted_volume() && self.pool.host_file_prefix_layout_supported()
+            && self.held_reclaim_payload_bytes(self.root.file_reservations.total)
+                .is_ok_and(|floor| self.pool.host_body_refill_due(floor))
+    }
+
+    /// Fund a hosted runway without draining already accepted dirty work.
+    /// The maintenance floor includes every outstanding file/volume claim.
+    #[cfg(target_os = "linux")]
+    pub fn warm_host_body(&mut self) -> Result<bool> {
+        if !self.may_drain_mounted_volume() || !self.pool.host_file_prefix_layout_supported() {
+            return Ok(false);
+        }
+        let floor = self.held_reclaim_payload_bytes(self.root.file_reservations.total)?;
+        match self.pool.warm_host_body(floor) {
+            Ok(ready) => Ok(ready),
+            Err(StoreError::NoSpace) if !self.pool.mutation_requires_reopen() => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     fn held_reclaim_payload_bytes(&self, unwritten: u64) -> Result<u64> {
         Ok(self.reclaim_payload_budget(unwritten)?.1)
     }
@@ -5027,7 +5586,7 @@ impl PoolRuntime {
         // With fixed-width member rows, preparing dependencies changes
         // the frontiers, not the size of the canonical encoding.
         next.member_next_records = self.pool.raw_member_next_records();
-        let len = encode_pool_root(&next).len();
+        let len = next.encoded_len();
         let protected_data = protected_data.map(|bytes| self.protect_root_growth(bytes, len)).transpose()?;
         let mut started = false;
         let encode = |frontiers| {
@@ -5068,7 +5627,7 @@ impl PoolRuntime {
                 "local pack custody cannot be combined with a voter binding",
             ));
         }
-        validate_catalog_root_types(&next.catalog, &next.dataset_roots)?;
+        next.catalog.checked()?.validate_roots(&next.dataset_roots)?;
         if let Some(old) = self.root.replicated_volume {
             let new = next.replicated_volume.ok_or(PoolRuntimeError::CorruptRoot(
                 "missing replicated volume binding",
@@ -5125,10 +5684,10 @@ impl PoolRuntime {
             self.canonical_root_len = encoded_len as u64;
         }
         self.raw_canonical_selection = self.pool.raw_canonical_selection();
-        if !Arc::ptr_eq(&self.root.catalog, &next.catalog) {
+        if !Arc::ptr_eq(&self.root.catalog.value, &next.catalog.value) {
             let old = std::mem::replace(
                 &mut *self.committed_catalog.0.write().unwrap_or_else(|e| e.into_inner()),
-                Arc::clone(&next.catalog),
+                Arc::clone(&next.catalog.value),
             );
             drop(old);
         }
@@ -5163,7 +5722,7 @@ impl PoolRuntime {
     fn ensure_metadata_candidate(&mut self) {
         self.pending_metadata
             .get_or_insert_with(|| PoolMetadataCandidate {
-                catalog: self.root.catalog.as_ref().clone(),
+                catalog: self.root.catalog.value.as_ref().clone(),
             });
     }
 
@@ -5174,6 +5733,20 @@ impl PoolRuntime {
     fn ensure_writable_owner(&self, operation: &'static str) -> Result<()> {
         if self.publication_requires_reopen() {
             return Err(PoolRuntimeError::PublicationRequiresReopen);
+        }
+        #[cfg(target_os = "linux")]
+        if self.volume_selecting.is_some() {
+            return Err(PoolRuntimeError::volume_selector_busy());
+        }
+        #[cfg(target_os = "linux")]
+        if self.checkpoint_credit.is_some() {
+            // The one permitted edit is a non-physical claim resize. A
+            // competing publisher cannot start from this saved predecessor.
+            return Err(PoolRuntimeError::Io {
+                operation: "hosted filesystem checkpoint selecting",
+                path: PathBuf::from("Pool filesystem"),
+                source: std::io::ErrorKind::WouldBlock.into(),
+            });
         }
         self.ensure_external_mutation_authority(operation)
     }
@@ -6670,7 +7243,13 @@ impl VolumeReadPlan {
         let Some(rows) = rows else {
             return Ok(None);
         };
-        let (first, second, padding) = match self.output {
+        self.output.assemble(rows)
+    }
+}
+
+impl VolumeReadOutput {
+    fn assemble(self, rows: Vec<std::result::Result<Vec<u8>, StoreError>>) -> Result<Option<Vec<u8>>> {
+        let (first, second, padding) = match self {
             VolumeReadOutput::Range { first, second, padding } => (first, second, padding),
             VolumeReadOutput::Scatter { len, slices } => {
                 // Resolve all observations before copying any part of the range.
@@ -7214,6 +7793,17 @@ impl PoolVolume {
         block_count: u64,
         standalone: bool,
     ) -> Result<Option<PreparedVolumeMapRead<'_>>> {
+        self.prepare_volume_map_read_for(runtime, start_block, block_count, standalone, false)
+    }
+
+    fn prepare_volume_map_read_for(
+        &self,
+        runtime: &PoolRuntime,
+        start_block: u64,
+        block_count: u64,
+        standalone: bool,
+        hosted: bool,
+    ) -> Result<Option<PreparedVolumeMapRead<'_>>> {
         use volume_ranges::{BLOCK, PAYLOAD_BLOCKS};
         self.claim.check_owner(runtime, self.dataset_id)?;
         let (offset, len) = self.read_bounds(start_block, block_count)?;
@@ -7238,7 +7828,15 @@ impl PoolVolume {
             && !runtime.publication_requires_reopen() && pool.has_complete_raw_protection_mirror()
             && runtime.dataset_root(self.dataset_id) == Some(&self.committed_reference)
         {
-            pool.prepare_mirror_map_pair([Some((map.object_key, map.digest)), None])?.map(PinnedVolumeLeafPaths::Mirror)
+            #[cfg(target_os = "linux")]
+            let pinned = if hosted { pool.prepare_hosted_mirror_volume_map(map.object_key, map.digest) }
+                else { pool.prepare_mirror_map_pair([Some((map.object_key, map.digest)), None]) };
+            #[cfg(not(target_os = "linux"))]
+            let pinned = {
+                debug_assert!(!hosted);
+                pool.prepare_mirror_map_pair([Some((map.object_key, map.digest)), None])
+            };
+            pinned?.map(PinnedVolumeLeafPaths::Mirror)
         } else {
             pool.prepare_published_member_node_walk(map.object_key, map.digest)?.map(PinnedVolumeLeafPaths::Singleton)
         };
@@ -7778,16 +8376,31 @@ impl PoolVolume {
         range: std::ops::Range<usize>,
         spans: impl Iterator<Item = (&'s volume_ranges::Span, usize)> + Clone,
     ) -> Result<Option<PreparedLocalVolumeRead<'_>>> {
+        let Some((bindings, output)) = Self::scatter_volume_spans(range, spans) else { return Ok(None); };
+        let Some(plan) = pool.prepare_published_member_reads_by_digest(&bindings)?
+        else { return Ok(None); };
+        Ok(Some(PreparedLocalVolumeRead {
+            _volume: self,
+            deferred_range_receipt: true,
+            edit: None,
+            read: VolumeReadPlan { plan: plan.into(), output },
+        }))
+    }
+
+    fn scatter_volume_spans<'s>(
+        range: std::ops::Range<usize>,
+        spans: impl Iterator<Item = (&'s volume_ranges::Span, usize)> + Clone,
+    ) -> Option<(Vec<(ObjectKey, [u8; 32], u64)>, VolumeReadOutput)> {
         use volume_ranges::{BLOCK, PAYLOAD_BLOCKS};
         let count = spans.clone().take(PAYLOAD_BLOCKS + 1).count();
-        if count == 0 || count > PAYLOAD_BLOCKS { return Ok(None); }
+        if count == 0 || count > PAYLOAD_BLOCKS { return None; }
         let mut bindings: Vec<(ObjectKey, [u8; 32], u64)> = Vec::with_capacity(count);
         let mut slices = Vec::with_capacity(count);
         for (span, leaf) in spans {
-            let Some(binding) = volume_span_read_binding(span) else { return Ok(None); };
+            let binding = volume_span_read_binding(span)?;
             let index = match bindings.iter().position(|row| row.0 == binding.0) {
                 Some(index) if bindings[index] == binding => index,
-                Some(_) => return Ok(None),
+                Some(_) => return None,
                 None => {
                     let index = bindings.len();
                     bindings.push(binding);
@@ -7804,14 +8417,7 @@ impl PoolVolume {
                 allocation: index,
             });
         }
-        let Some(plan) = pool.prepare_published_member_reads_by_digest(&bindings)?
-        else { return Ok(None); };
-        Ok(Some(PreparedLocalVolumeRead {
-            _volume: self,
-            deferred_range_receipt: true,
-            edit: None,
-            read: VolumeReadPlan { plan: plan.into(), output: VolumeReadOutput::Scatter { len: range.len(), slices } },
-        }))
+        Some((bindings, VolumeReadOutput::Scatter { len: range.len(), slices }))
     }
 
     fn prepare_single_padded_payload(
@@ -9174,7 +9780,7 @@ fn append_reclaim_update<'a>(
     update: FilesystemReclaimQueueUpdate<'a>,
     entries: &mut Vec<(ObjectKey, &'a [u8])>,
 ) -> Result<()> {
-    validate_catalog_dataset_type(&next.catalog, update.dataset_id, DatasetRootKind::Filesystem)?;
+    next.catalog.checked()?.validate_kind(update.dataset_id, DatasetRootKind::Filesystem)?;
     let digest = *blake3::hash(update.index).as_bytes();
     next.filesystem_reclaim_indexes.insert(update.dataset_id, digest);
     entries.extend(update.pages.iter().map(|(key, bytes)| (*key, bytes.as_slice())));
@@ -9760,8 +10366,9 @@ fn validate_root_kind(id: DatasetId, kind: DatasetRootKind, actual: DatasetRootK
     Ok(())
 }
 
-// A temporary projection of the candidate catalog, never an authority on
+// An immutable projection of the candidate catalog, never an authority on
 // its own. Duplicate IDs make the catalog ambiguous even if kinds match.
+#[derive(Debug)]
 struct CatalogRootJoin(Vec<(DatasetId, DatasetRootKind)>);
 
 impl CatalogRootJoin {
@@ -9785,13 +10392,18 @@ impl CatalogRootJoin {
     }
 
     fn validate_roots(&self, roots: &BTreeMap<DatasetId, DatasetRootRef>) -> Result<()> {
+        // Both inputs are ordered by the same full ID. Skip catalog-only
+        // rows for now so a malformed typed row keeps its original error.
+        let mut rows = self.0.iter();
         for (id, reference) in roots {
             if *id != reference.dataset_id {
                 return Err(PoolRuntimeError::CorruptRoot(
                     "dataset-root table key differs from record identity",
                 ));
             }
-            self.validate_kind(*id, reference.kind)?;
+            let (_, actual) = rows.find(|(row, _)| row >= id).filter(|(row, _)| row == id)
+                .ok_or(PoolRuntimeError::CorruptRoot("typed root has no catalog entry"))?;
+            validate_root_kind(*id, reference.kind, *actual)?;
         }
         // Both keys are unique and every typed root is bound above, so equal
         // counts exclude a catalog row that lacks a semantic root.
@@ -9804,6 +10416,7 @@ impl CatalogRootJoin {
     }
 }
 
+#[cfg(test)]
 fn validate_catalog_root_types(
     catalog: &DatasetCatalog,
     roots: &BTreeMap<DatasetId, DatasetRootRef>,
@@ -9869,15 +10482,19 @@ fn load_volume_reclaim_plan(pool: &Pool, reference: ImmutableObjectRef) -> Resul
 
 #[cfg(test)]
 std::thread_local! {
+    #[cfg(target_os = "linux")]
+    static COMBINED_QUOTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    #[cfg(target_os = "linux")]
+    static ROOT_CANDIDATES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static POOL_ROOT_ENCODINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn encode_pool_root(root: &CanonicalPoolRoot) -> Vec<u8> {
     #[cfg(test)]
     POOL_ROOT_ENCODINGS.with(|calls| calls.set(calls.get() + 1));
-    let catalog = root.catalog.encode();
-    let properties = root.pool_properties.to_key_value_blob();
-    let mut bytes = Vec::new();
+    let catalog = root.catalog.encoded();
+    let properties = &root.pool_properties.wire;
+    let mut bytes = Vec::with_capacity(root.encoded_len());
     bytes.extend_from_slice(POOL_ROOT_MAGIC);
     let version = if root.filesystem_reclaim_indexes.is_empty() {
         POOL_ROOT_VERSION
@@ -9895,8 +10512,8 @@ fn encode_pool_root(root: &CanonicalPoolRoot) -> Vec<u8> {
     if version == POOL_ROOT_VERSION_RECLAIM {
         bytes.extend_from_slice(&(root.filesystem_reclaim_indexes.len() as u32).to_le_bytes());
     }
-    bytes.extend_from_slice(&catalog);
-    bytes.extend_from_slice(&properties);
+    bytes.extend_from_slice(catalog);
+    bytes.extend_from_slice(properties);
     for reference in root.dataset_roots.values() {
         bytes.extend_from_slice(&pool_root_wire::Dataset {
             id: *reference.dataset_id.as_bytes(),
@@ -10049,8 +10666,8 @@ fn decode_typed_pool_root(wire: pool_root_wire::Root<'_>) -> Result<CanonicalPoo
     }
     let root = CanonicalPoolRoot {
         generation: wire.generation,
-        catalog: Arc::new(catalog),
-        pool_properties,
+        catalog: RootCatalog::new(catalog),
+        pool_properties: RootProperties::new(pool_properties),
         dataset_roots,
         filesystem_reclaim_indexes,
         file_reservations,
@@ -10059,7 +10676,7 @@ fn decode_typed_pool_root(wire: pool_root_wire::Root<'_>) -> Result<CanonicalPoo
         replicated_volume,
         member_next_records,
     };
-    validate_catalog_root_types(&root.catalog, &root.dataset_roots)?;
+    root.catalog.checked()?.validate_roots(&root.dataset_roots)?;
     Ok(root)
 }
 
@@ -11909,7 +12526,7 @@ mod tests {
         let volume = owner.open_volume(path).unwrap();
         let released_reference = *owner.root.dataset_roots.get(&volume.dataset_id).unwrap();
         let mut next = owner.root.clone();
-        Arc::make_mut(&mut next.catalog).destroy(path).unwrap();
+        next.catalog.edit().destroy(path).unwrap();
         next.dataset_roots.remove(&volume.dataset_id);
         next.generation = next_generation(next.generation).unwrap();
         let candidates = volume_reclaim_candidates(&owner.pool, released_reference, &next).unwrap();
@@ -11966,8 +12583,8 @@ mod tests {
     fn pool_root_refuses_checksum_corruption() {
         let root = CanonicalPoolRoot {
             generation: 1,
-            catalog: Arc::new(DatasetCatalog::new()),
-            pool_properties: PropertySet::new(),
+            catalog: RootCatalog::new(DatasetCatalog::new()),
+            pool_properties: RootProperties::new(PropertySet::new()),
             dataset_roots: BTreeMap::new(),
             file_reservations: FileReservations::default(),
             filesystem_reclaim_indexes: BTreeMap::new(),
@@ -12657,7 +13274,7 @@ mod tests {
         let before = owner.pool().pool_stats();
         let released_reference = *owner.root.dataset_roots.get(&volume.dataset_id).unwrap();
         let mut next = owner.root.clone();
-        Arc::make_mut(&mut next.catalog).destroy("vol").unwrap();
+        next.catalog.edit().destroy("vol").unwrap();
         next.dataset_roots.remove(&volume.dataset_id);
         next.generation = next_generation(next.generation).unwrap();
         let candidates = volume_reclaim_candidates(&owner.pool, released_reference, &next).unwrap();
@@ -14772,7 +15389,7 @@ mod tests {
         // Simulate an older writer selecting a property edit. Only the
         // catalog bytes change, not the snapshot or parent root reference.
         let mut next = owner.root.clone();
-        let catalog = Arc::make_mut(&mut next.catalog);
+        let catalog = next.catalog.edit();
         catalog.destroy("parent").unwrap();
         catalog.create(
             "parent", id, DatasetType::Filesystem, next.generation,
@@ -15091,8 +15708,8 @@ mod tests {
         let snapshot_root =
             decode_snapshot_root(&load_immutable_object(&owner.pool, snapshot_reference).unwrap())
                 .unwrap();
-        Arc::make_mut(&mut owner.root.catalog).rename("first", "renamed").unwrap();
-        Arc::make_mut(&mut owner.root.catalog)
+        owner.root.catalog.edit().rename("first", "renamed").unwrap();
+        owner.root.catalog.edit()
             .rename("renamed@before", "second@before")
             .unwrap();
         assert_eq!(owner.root.catalog.lookup("renamed").unwrap(), first_id);
@@ -17328,7 +17945,7 @@ mod tests {
         let before = owner.pool().raw_member_next_records();
         let long = "a-longer-name-for-the-detached-volume";
         let mut candidate = owner.root.clone();
-        Arc::make_mut(&mut candidate.catalog).rename("spare", long).unwrap();
+        candidate.catalog.edit().rename("spare", long).unwrap();
         candidate.member_next_records = before.clone();
         let len = encode_pool_root(&candidate).len() as u64;
         let growth = len - owner.canonical_root_len;
@@ -17792,6 +18409,8 @@ mod tests {
         };
         let key = ObjectKey::from_name(b"combined filesystem test dependency");
         let oversized = [(key, vec![0x67; 256 * 1024])];
+        let encodings = POOL_ROOT_ENCODINGS.get();
+        let catalog = owner.root.catalog.clone();
         assert!(!owner
             .try_publish_combined_filesystem_checkpoint(&update, None, &oversized)
             .unwrap());
@@ -17809,7 +18428,16 @@ mod tests {
         assert_eq!(owner.load_dataset_root(ROOT_DATASET_ID, DatasetRootKind::Filesystem).unwrap(), b"previous");
 
         let transaction = [(key, b"immutable dependency".to_vec())];
+        assert_eq!(POOL_ROOT_ENCODINGS.get(), encodings, "a refused quote must not encode a root");
         assert!(owner.try_publish_combined_filesystem_checkpoint(&update, None, &transaction).unwrap());
+        assert_eq!(POOL_ROOT_ENCODINGS.get() - encodings, 1);
+        assert!(Arc::ptr_eq(&catalog.join, &owner.root.catalog.join));
+        assert!(Arc::ptr_eq(&catalog.wire, &owner.root.catalog.wire));
+        let (selected, _) = owner.pool().get_with_current_receipt(
+            DeviceIoClass::Data, canonical_pool_root_key(),
+        ).unwrap().unwrap();
+        assert_eq!(selected.len() as u64, owner.canonical_root_len);
+        assert_eq!(selected, encode_pool_root(&owner.root));
         assert_eq!(owner.generation(), generation + 1);
 
         let frontier = owner.pool().raw_member_next_records();
@@ -17829,6 +18457,60 @@ mod tests {
         let owner = reopen(owner);
         assert_eq!(owner.load_dataset_root(ROOT_DATASET_ID, DatasetRootKind::Filesystem).unwrap(), b"next");
         assert_eq!(owner.pool().get(DeviceIoClass::Data, key).unwrap().as_deref(), Some(transaction[0].1.as_slice()));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires isolated Linux root and a running production tidefs-io provider"]
+    fn mounted_oversize_decline_transfers_one_candidate_without_any_submission() {
+        declined_combined_candidate(false);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires isolated Linux root and a running production tidefs-io provider"]
+    fn mounted_unissued_eligible_checkpoint_gets_a_new_quote_on_the_original_candidate() {
+        declined_combined_candidate(true);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn declined_combined_candidate(late: bool) {
+        use tidefs_local_object_store::{host_io::{HostIo, Lane}, worker_budget::WorkerBudget};
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        let fence = std::fs::File::create(dir.path().join("claim")).unwrap();
+        let host = HostIo::join(fence, Some(1), WorkerBudget::unlimited()).unwrap();
+        owner.create_dataset_with_root(
+            "root", ROOT_DATASET_ID, DatasetType::Filesystem, Vec::new(),
+            DatasetFlags::NONE, SyncGuarantee::Local, 1, b"previous",
+        ).unwrap();
+        let key = ObjectKey::from_name(b"named dependency for clean decline");
+        let entries = [(key, vec![0x67; if late { 4096 } else { 256 * 1024 }])];
+        let update = DatasetRootUpdate {
+            dataset_id: ROOT_DATASET_ID, kind: DatasetRootKind::Filesystem,
+            semantic_generation: 2, bytes: b"next", unwritten_bytes: 0,
+        };
+        let generation = owner.generation();
+        let turn = host.try_checkpoint().unwrap();
+        let before = ROOT_CANDIDATES.get();
+        let quotes = COMBINED_QUOTES.get();
+        // Reserve, never submit: the lower publisher has no active I/O,
+        // but the one Barrier port cannot accept an eligible small cut.
+        let held = late.then(|| host.reserve(Lane::Barrier).unwrap().unwrap());
+        let ports = host.activity().collect::<Vec<_>>();
+        let issued = owner.issue_combined_filesystem_checkpoint(&turn, &update, None,
+            &entries, FilesystemFallback::Ordinary).unwrap();
+        assert!(matches!(issued, FilesystemIssue::Selected));
+        assert_eq!(host.activity().collect::<Vec<_>>(), ports);
+        assert_eq!(ROOT_CANDIDATES.get() - before, 1);
+        assert_eq!(COMBINED_QUOTES.get() - quotes, if late { 2 } else { 1 });
+        assert_eq!(owner.generation(), generation + 1);
+        drop(held);
+        drop(turn);
+        host.retire().unwrap();
+        let owner = reopen(owner);
+        assert_eq!(owner.load_dataset_root(ROOT_DATASET_ID, DatasetRootKind::Filesystem).unwrap(), b"next");
+        assert_eq!(owner.pool().get(DeviceIoClass::Data, key).unwrap().as_deref(), Some(entries[0].1.as_slice()));
     }
 
     #[test]
@@ -18259,6 +18941,41 @@ mod tests {
     }
 
     #[test]
+    fn catalog_projection_detaches_before_edit_and_quotes_the_exact_wire() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        let id = DatasetId::from_bytes([7; 16]);
+        owner.create_dataset_with_root("original", id, DatasetType::Filesystem,
+            Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local, 1, b"file").unwrap();
+        let prior = &owner.root;
+        let original = encode_pool_root(prior);
+        let mut next = prior.clone();
+        assert!(std::ptr::eq(prior.catalog.checked().unwrap(), next.catalog.checked().unwrap()));
+        next.catalog.edit().rename("original", "new-name").unwrap();
+        assert!(!std::ptr::eq(prior.catalog.checked().unwrap(), next.catalog.checked().unwrap()));
+        assert_eq!(prior.catalog.lookup("original").unwrap(), id);
+        assert_eq!(encode_pool_root(prior), original);
+        assert_eq!(next.catalog.encoded(), next.catalog.value.encode().as_slice());
+        assert_ne!(next.catalog.encoded(), prior.catalog.encoded());
+
+        // A shared catalog must never exempt a changed table from validation.
+        let mut wrong = prior.clone();
+        wrong.dataset_roots.get_mut(&id).unwrap().kind = DatasetRootKind::Volume;
+        assert!(matches!(owner.validate_root_candidate(&wrong), Err(PoolRuntimeError::WrongRootType { .. })));
+        for with_reclaim in [false, true] {
+            if with_reclaim { next.filesystem_reclaim_indexes.insert(id, [3; 32]); }
+            let quoted = next.encoded_len();
+            let bytes = encode_pool_root(&next);
+            assert_eq!(quoted, bytes.len());
+            let wire = pool_root_wire::Root::decode_layout(&bytes, true).unwrap();
+            assert_eq!(wire.catalog, next.catalog.value.encode().as_slice());
+            assert_eq!(wire.properties, next.pool_properties.value.to_key_value_blob().as_slice());
+            assert_eq!(wire.reclaim_indexes.len(), if with_reclaim { 48 } else { 0 });
+            assert_eq!(encode_pool_root(&decode_pool_root(&bytes).unwrap()), bytes);
+        }
+    }
+
+    #[test]
     fn duplicate_catalog_id_cannot_be_published_or_imported() {
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());
@@ -18267,11 +18984,11 @@ mod tests {
             Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local, 1, b"original").unwrap();
         let generation = owner.generation();
         let mut bad = owner.root.clone();
-        Arc::make_mut(&mut bad.catalog).create("alias", id, DatasetType::Filesystem, 1,
+        bad.catalog.edit().create("alias", id, DatasetType::Filesystem, 1,
             Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local).unwrap();
         assert!(matches!(decode_pool_root(&encode_pool_root(&bad)),
             Err(PoolRuntimeError::CorruptRoot("duplicate dataset identity in catalog"))));
-        *owner.dataset_catalog_mut().unwrap() = bad.catalog.as_ref().clone();
+        *owner.dataset_catalog_mut().unwrap() = bad.catalog.value.as_ref().clone();
         assert!(matches!(owner.publish_metadata(),
             Err(PoolRuntimeError::CorruptRoot("duplicate dataset identity in catalog"))));
         assert_eq!(owner.generation(), generation);

@@ -9,6 +9,37 @@ use core::ops::Range;
 // Admission limits of the shared native ordinary Store reader.
 pub(crate) const NATIVE_MAX_RECORDS: usize = 65_536;
 pub(crate) const NATIVE_MAX_INVENTORY_BYTES: usize = 5 * 1024 * 1024;
+pub(crate) const MAX_DETACHED_FRAME_BYTES: u64 = 512 * 1024;
+
+// These are the Store's fixed raw authority names, not prefixes.
+// The userspace parity test also checks the Store's originating names.
+const DETACHED_INTERNAL_NAMES: [&[u8]; 9] = [
+    b"tidefs-committed-root", b"tidefs-reclaim-queue", b"tidefs-reclaim-queue-entries",
+    b"tidefs-dead-object-reclaim-queue", b"tidefs-reclaim-receipts", b"tidefs-snapshot-extent-pins",
+    b"tidefs-filesystem-reclaim-queue-v1", b"tidefs-compaction-publish-manifest",
+    b"tidefs-physical-lifetime-sequence-high-water-v1",
+];
+
+pub(crate) struct DetachedNames {
+    root: [u8; 32],
+    receipt: [u8; 32],
+    internal: [[u8; 32]; DETACHED_INTERNAL_NAMES.len()],
+}
+
+impl DetachedNames {
+    pub(crate) fn new(root: [u8; 32], receipt: [u8; 32]) -> Self {
+        Self { root, receipt, internal: DETACHED_INTERNAL_NAMES.map(super::pool_keys_wire::raw_name_key) }
+    }
+
+    pub(crate) fn allows(&self, key: [u8; 32]) -> bool {
+        use super::pool_keys_wire::{POOL_PLACEMENT_RECEIPT_KEY_PREFIX, POOL_RECEIPT_GENERATION_HIGH_WATER_KEY_PREFIX, REBAKE_ATTEMPT_KEY};
+        let prefix: [u8; 8] = key[..8].try_into().unwrap();
+        key != self.root && key != self.receipt && (prefix == POOL_PLACEMENT_RECEIPT_KEY_PREFIX
+            || (![ *b"TFSPSHRD", POOL_RECEIPT_GENERATION_HIGH_WATER_KEY_PREFIX,
+                *b"TFSPDEL1", *b"TFSCMPCT", *b"TFSRQE1\0" ].contains(&prefix)
+                && key != REBAKE_ATTEMPT_KEY && !self.internal.contains(&key)))
+    }
+}
 
 pub(crate) const HEADER: usize = 17;
 pub(crate) const OMISSION_ENTRY: usize = 64;
@@ -128,6 +159,63 @@ impl<'a> Inventory<'a> {
 
     pub(crate) fn len(&self) -> usize {
         self.entries.len() / self.layout.row_bytes()
+    }
+
+    #[inline(never)]
+    pub(crate) fn delta_rows(
+        &self, limit: u64, metadata: Range<u64>, window: Range<u64>,
+        root: [u8; 32], receipt: [u8; 32], overhead: u64,
+        receipt_key_for: impl Fn([u8; 32]) -> [u8; 32],
+    ) -> Result<(u64, [Option<Row>; super::raw_span_wire::MAX_DELTA_ROWS]), &'static str> {
+        let count = self.len();
+        if !self.omissions.is_empty() || count == 0 || count % 2 != 0
+            || count > super::raw_span_wire::MAX_DELTA_ROWS
+            || self.layout.address_bytes != Layout::for_member(limit).address_bytes
+        {
+            return Err("invalid detached inventory rows");
+        }
+        let names = DetachedNames::new(root, receipt);
+        let mut rows = [None; super::raw_span_wire::MAX_DELTA_ROWS];
+        for (i, row) in self.rows(limit, metadata.clone(), window.clone(), receipt, overhead).enumerate() {
+            let row = row?;
+            if row.kind != Kind::Current || !names.allows(row.key)
+                || row.start % super::raw_receipt_wire::ALIGN != 0
+                || row.end - row.start > MAX_DETACHED_FRAME_BYTES
+            {
+                return Err("detached inventory row is not a new immutable frame");
+            }
+            rows[i] = Some(row);
+        }
+        // The inventory is keyed by name, but one physical grant is a
+        // sequence of pairs in birth and media order. Check that shape
+        // before any consumer follows a row address.
+        for i in 1..count {
+            let mut j = i;
+            while j > 0 && rows[j - 1].unwrap().sequence > rows[j].unwrap().sequence {
+                rows.swap(j - 1, j);
+                j -= 1;
+            }
+        }
+        let align = super::raw_receipt_wire::ALIGN;
+        let first = rows[0].unwrap();
+        let mut end = first.start;
+        for (i, row) in rows[..count].iter().enumerate() {
+            let row = row.unwrap();
+            if first.sequence.checked_add(i as u64) != Some(row.sequence)
+                || end.checked_next_multiple_of(align) != Some(row.start)
+                || (i % 2 == 1 && receipt_key_for(rows[i - 1].unwrap().key) != row.key)
+            {
+                return Err("detached inventory does not contain its exact positioned pairs");
+            }
+            end = row.end;
+        }
+        if end - first.start > MAX_DETACHED_FRAME_BYTES
+            || end.checked_next_multiple_of(align) != Some(metadata.start)
+            || (first.start < window.end && window.start < metadata.end)
+        {
+            return Err("detached inventory exceeds its physical grant");
+        }
+        Ok((metadata.end - first.start, rows))
     }
 
     #[allow(dead_code)] // The native consumer does not need the encoded row.

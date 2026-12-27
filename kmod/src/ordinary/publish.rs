@@ -174,19 +174,17 @@ impl WriteBase {
         }
         if self.span != raw_span_wire::Selector::GENESIS {
             let mut chain = raw_span_wire::Chain::new(self.id, self.span, None, self.member_end);
-            let offset = chain
-                .descriptor_offset()
-                .map_err(|_| dirty())?
-                .ok_or_else(dirty)?;
-            let mut descriptor = [0; raw_span_wire::DESCRIPTOR_LEN];
-            member.read_exact(offset, &mut descriptor)?;
-            match chain.step(&descriptor).map_err(|_| dirty())? {
-                raw_span_wire::Step::Inventory { start, end, .. }
-                    if end == self.space_end && (start..end).contains(&self.stop) =>
-                {
-                    ()
+            loop {
+                let offset = chain.descriptor_offset().map_err(|_| dirty())?.ok_or_else(dirty)?;
+                let mut descriptor = [0; raw_span_wire::DESCRIPTOR_LEN];
+                member.read_exact(offset, &mut descriptor)?;
+                match chain.step(&descriptor).map_err(|_| dirty())? {
+                    raw_span_wire::Step::Delta { .. } => continue,
+                    raw_span_wire::Step::Inventory { start, end, epoch, .. }
+                        if epoch == self.window_epoch && end == self.space_end
+                            && (start..end).contains(&self.stop) => break,
+                    _ => return Err(dirty()),
                 }
-                _ => return Err(dirty()),
             }
         }
         for slot in 0..raw_receipt_wire::OFFSETS.len() {

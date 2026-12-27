@@ -318,6 +318,22 @@ impl<'a> std::fmt::Debug for Request<'a> {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy)]
+pub(crate) struct ReadFootprint {
+    pub node: u64,
+    pub handle: Option<u64>,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy)]
+pub(crate) enum ReadOrder {
+    Read(ReadFootprint),
+    Local(ReadFootprint),
+    FileSync(ReadFootprint),
+    Opaque,
+}
+
 impl<'a> Request<'a> {
     /// Create a new request from the given data
     pub(crate) fn new(ch: ChannelSender, data: &'a [u8]) -> Option<Request<'a>> {
@@ -363,6 +379,123 @@ impl<'a> Request<'a> {
             request,
             abort_handle: RefCell::new(None),
         })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn deferred_target(&self) -> Option<u64> {
+        if self.request.opcode() != abi::fuse_opcode::FUSE_INTERRUPT as u32 { return None; }
+        match self.request.operation().ok()? {
+            ll::Operation::Interrupt(interrupt) => Some(interrupt.unique().into()),
+            _ => None,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn finish_undispatched(&self, interrupted: bool) -> io::Result<()> {
+        use abi::fuse_opcode as op;
+        let code = self.request.opcode();
+        if code == op::FUSE_FORGET as u32 { return Ok(()); }
+        #[cfg(feature = "abi-7-16")]
+        if code == op::FUSE_BATCH_FORGET as u32 { return Ok(()); }
+        let errno = if interrupted { Errno::EINTR } else { Errno::EIO };
+        self.request.reply_err(errno).with_iovec(self.request.unique(), |iov| self.ch.send(iov))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn deferred_scope(&self) -> (u64, Option<u64>) {
+        let other: Option<u64> = match self.request.operation() {
+            Ok(ll::Operation::Rename(x)) => Some(x.dest().dir.into()),
+            Ok(ll::Operation::Link(x)) => Some(x.inode_no().into()),
+            #[cfg(feature = "abi-7-23")]
+            Ok(ll::Operation::Rename2(x)) => Some(x.to().dir.into()),
+            #[cfg(feature = "abi-7-28")]
+            Ok(ll::Operation::CopyFileRange(x)) => Some(x.dest().inode.into()),
+            _ => None,
+        };
+        (self.request.nodeid().into(), other)
+    }
+
+    /// Strictly narrower than `deferred_scope`: knowing the rename parents,
+    /// for example, does not identify its source or overwritten inode.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn read_order(&self) -> ReadOrder {
+        use ll::Operation as Op;
+        let node: u64 = self.request.nodeid().into();
+        if node == 0 { return ReadOrder::Opaque; }
+        let footprint = |handle| ReadFootprint { node, handle };
+        let existing = |fh: ll::FileHandle| (fh.0 != 0).then_some(footprint(Some(fh.0)));
+        match self.request.operation() {
+            Ok(Op::Read(x)) => existing(x.file_handle()).map_or(ReadOrder::Opaque, ReadOrder::Read),
+            Ok(Op::FSync(x)) => existing(x.file_handle()).map_or(ReadOrder::Opaque, ReadOrder::FileSync),
+            Ok(Op::Write(x)) => ReadOrder::Local(footprint(Some(x.file_handle().0))),
+            Ok(Op::Flush(x)) => ReadOrder::Local(footprint(Some(x.file_handle().0))),
+            Ok(Op::Release(x)) => ReadOrder::Local(footprint(Some(x.file_handle().0))),
+            Ok(Op::Open(_)) => ReadOrder::Local(footprint(None)),
+            Ok(Op::SetAttr(x)) => ReadOrder::Local(footprint(x.file_handle().map(|fh| fh.0))),
+            // Namespace changes (including both rename variants, link and
+            // unlink), copy between files, directory/global cuts and any
+            // unclassified or malformed request stay ordered.
+            _ => ReadOrder::Opaque,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn native_queue(&self) -> Option<crate::NativeQueue> {
+        use abi::fuse_opcode as op;
+        let code = self.request.opcode();
+        if code == op::FUSE_READ as u32 { return Some(crate::NativeQueue::Read); }
+        if code == op::FUSE_WRITE as u32 { return Some(crate::NativeQueue::Write); }
+        if self.global_barrier() || [op::FUSE_FLUSH, op::FUSE_RELEASE].into_iter().any(|edit| code == edit as u32)
+        { return Some(crate::NativeQueue::Edit); }
+        None
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn mandatory_release(&self) -> bool {
+        use abi::fuse_opcode as op;
+        let code = self.request.opcode();
+        code == op::FUSE_RELEASE as u32 || code == op::FUSE_RELEASEDIR as u32
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn spends_mutation_bypass(&self) -> bool {
+        matches!(self.native_queue(), Some(crate::NativeQueue::Write | crate::NativeQueue::Edit))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn namespace_view(&self) -> bool {
+        use abi::fuse_opcode as op;
+        let code = self.request.opcode();
+        code == op::FUSE_LOOKUP as u32 || code == op::FUSE_GETATTR as u32
+    }
+
+    /// Only these methods have an adapter sequencing contract. Even a
+    /// read-only-looking OPEN, READDIRPLUS or IOCTL can change live state.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn independent_ingress(&self) -> bool {
+        use abi::fuse_opcode as op;
+        let code = self.request.opcode();
+        [op::FUSE_READ, op::FUSE_WRITE, op::FUSE_GETATTR, op::FUSE_LOOKUP,
+            op::FUSE_FLUSH, op::FUSE_RELEASE].into_iter().any(|allowed| code == allowed as u32)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn global_barrier(&self) -> bool {
+        #[cfg(feature = "abi-7-31")]
+        if self.request.opcode() == abi::fuse_opcode::FUSE_SYNCFS as u32 { return true; }
+        // A dirty-set cut cannot see earlier requests still parked in the
+        // raw-frame FIFO. Once dispatched, the adapter orders these cuts
+        // itself and can admit independent reads and newer buffered data.
+        use abi::fuse_opcode as op;
+        [op::FUSE_FSYNC, op::FUSE_FSYNCDIR, op::FUSE_RELEASEDIR]
+            .into_iter().any(|code| self.request.opcode() == code as u32)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn is_interrupt_or_destroy(&self) -> bool {
+        let opcode = self.request.opcode();
+        opcode == abi::fuse_opcode::FUSE_INTERRUPT as u32
+            || opcode == abi::fuse_opcode::FUSE_DESTROY as u32
     }
 
     /// Dispatch request to the given filesystem.
@@ -446,11 +579,18 @@ impl<'a> Request<'a> {
                 _ => {}
             }
         }
-        // Implement allow_root & access check for auto_unmount
-        if (se.allowed == SessionACL::RootAndOwner
-            && self.request.uid() != se.session_owner
-            && self.request.uid() != 0)
-            || (se.allowed == SessionACL::Owner && self.request.uid() != se.session_owner)
+        // A native INTERRUPT is a kernel control frame, not access to a path.
+        // Its credentials need not match the caller of the targeted request.
+        #[cfg(target_os = "linux")]
+        let kernel_interrupt = se.guest.is_none() && matches!(&op, ll::Operation::Interrupt(_));
+        #[cfg(not(target_os = "linux"))]
+        let kernel_interrupt = false;
+        // Implement allow_root & access check for auto_unmount.
+        if !kernel_interrupt
+            && ((se.allowed == SessionACL::RootAndOwner
+                && self.request.uid() != se.session_owner
+                && self.request.uid() != 0)
+                || (se.allowed == SessionACL::Owner && self.request.uid() != se.session_owner))
         {
             #[cfg(feature = "abi-7-21")]
             {
@@ -550,6 +690,12 @@ impl<'a> Request<'a> {
                 se.filesystem
                     .init(self, &mut config)
                     .map_err(Errno::from_i32)?;
+                #[cfg(target_os = "linux")]
+                if se.guest.is_none() {
+                    if let Some(max) = se.filesystem.native_max_write() {
+                        config.set_native_io_ceiling(max).map_err(|_| Errno::EINVAL)?;
+                    }
+                }
                 if se.guest.is_some() {
                     // /dev/fuse-specific or deferred capabilities don't cross
                     // this synchronous queue boundary.
@@ -601,16 +747,20 @@ impl<'a> Request<'a> {
             }
 
             ll::Operation::Interrupt(x) => {
-                // Signal the abort handle for the targeted request.
-                // Per the FUSE protocol, reply with EAGAIN so the kernel
-                // can requeue the interrupt if the original request hasn't
-                // been dispatched yet.
                 let target: u64 = x.unique().into();
+                #[cfg(target_os = "linux")]
+                if kernel_interrupt && se.filesystem.interrupt_pending(target) {
+                    // The filesystem owns the original reply. The interrupt
+                    // frame itself needs no separate response.
+                    return Ok(None);
+                }
                 let _signalled = se.signal_abort(target);
                 #[cfg(all(target_os = "linux", feature = "test-receive-gate"))]
                 if se.test_interrupt_fsync && _signalled {
                     return Ok(None);
                 }
+                // A missing target may not have reached us yet. Let the kernel
+                // retry rather than recording an unbounded list of interrupts.
                 return Err(Errno::EAGAIN);
             }
 
@@ -1274,6 +1424,20 @@ mod tests {
             assert!(cfg.supports_no_flush());
             cfg.add_capabilities(flag).unwrap();
             assert!(!cfg.supports_no_flush());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn native_init_caps_both_write_and_offered_readahead() {
+        let ceiling = 512 * 1024;
+        for offered in [0, 4096, ceiling, 4 * ceiling] {
+            let mut cfg = KernelConfig::new(0, offered, ll::Version(7, 39));
+            cfg.set_native_io_ceiling(ceiling).unwrap();
+            assert_eq!(cfg.max_write, ceiling);
+            assert_eq!(cfg.max_readahead, offered.min(ceiling));
+            #[cfg(feature = "abi-7-28")]
+            assert_eq!(u32::from(cfg.max_pages()), ceiling.div_ceil(page_size::get() as u32));
         }
     }
 

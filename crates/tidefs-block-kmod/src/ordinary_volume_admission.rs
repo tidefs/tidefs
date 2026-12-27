@@ -4,7 +4,7 @@ use super::{dirty, ordinary_volume::Verified, Member};
 use crate::ordinary::{
     catalog::{self, TargetKind},
     publish::WriteBase,
-    receipt::admit_pool_root,
+    receipt::{admit_pool_root, admit_volume_writer},
     rollover,
 };
 use kernel::prelude::*;
@@ -16,7 +16,8 @@ pub(super) fn check(
     name: &str,
     write: bool,
 ) -> Result<(Verified, Option<WriteBase>)> {
-    let mut admitted = admit_pool_root(member, pool, write)?;
+    let mut admitted = if write { admit_volume_writer(member, pool)? }
+        else { admit_pool_root(member, pool, false)? };
     let (index_in_catalog, reference) = catalog::resolve(
         admitted.bytes.as_slice(),
         name,
@@ -46,6 +47,19 @@ pub(super) fn check(
         graph.extents.len()
     );
     let base = if write {
+        let mut started = false;
+        if admitted.has_split_inventory() {
+            admitted.repair_split_inventory(&mut started)?;
+            let settled = admit_pool_root(member, pool, true)?;
+            if (settled.id, settled.epoch, settled.end, settled.next, settled.reserved)
+                != (admitted.id, admitted.epoch, admitted.end, admitted.next, admitted.reserved)
+                || settled.bytes.as_slice() != admitted.bytes.as_slice()
+            {
+                return Err(dirty());
+            }
+            admitted = settled;
+        }
+        admitted.initialize_empty_window(&mut started)?;
         if admitted
             .write
             .as_ref()

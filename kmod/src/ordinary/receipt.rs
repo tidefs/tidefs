@@ -244,10 +244,11 @@ pub(crate) enum FilesystemIntentRepair {
 }
 
 pub(super) struct SplitInventory {
-    copies: [raw_span_wire::Selector; 2],
-    first: usize,
+    copies: [[u8; raw_span_wire::SELECTOR_LEN]; 2],
+    winner: usize,
     choice: Choice,
     stop: u64,
+    stop_header: [u8; RECORD_HEADER_LEN],
 }
 
 // Authority and inventory come from the same held member and selected
@@ -275,19 +276,17 @@ pub(crate) struct VerifiedPoolRoot<'a> {
 }
 
 impl VerifiedPoolRoot<'_> {
-    #[allow(dead_code)] // Not a native block admission mode.
     pub(crate) fn has_split_inventory(&self) -> bool {
         self.split_inventory.is_some()
     }
 
-    /// Only the exclusive named filesystem mount can call this, after
-    /// authenticating the entire selected view. No cursor exists yet.
+    /// The exclusive writer authenticates its named graph before calling.
+    /// No append cursor exists yet, and repair never writes the replay tail.
     #[inline(never)]
-    #[allow(dead_code)] // Not a native block admission mode.
     pub(crate) fn repair_split_inventory(&self, started: &mut bool) -> Result<()> {
         let repair = self.split_inventory.as_ref().ok_or_else(dirty)?;
         let member = self.member;
-        let mate = repair.first ^ 1;
+        let mate = repair.winner ^ 1;
         let offset = |slot| raw_receipt_wire::SPAN_SELECTOR + slot as u64 * raw_receipt_wire::ALIGN;
         let mut read = [0; raw_span_wire::SELECTOR_LEN];
         if self.write.is_some() || self.intent.is_some() || self.prepared.is_some()
@@ -302,16 +301,18 @@ impl VerifiedPoolRoot<'_> {
             return Err(dirty());
         }
         member.evict_readback(repair.stop, RECORD_HEADER_LEN)?;
-        super::publish::zero_tail(member, repair.stop)?;
+        let mut stop = [0; RECORD_HEADER_LEN];
+        member.read_exact(repair.stop, &mut stop)?;
+        if stop != repair.stop_header { return Err(dirty()); }
         for (i, copy) in repair.copies.iter().enumerate() {
             member.evict_readback(offset(i), read.len())?;
             member.read_exact(offset(i), &mut read)?;
-            if read != copy.encode(self.id) { return Err(dirty()); }
+            if read != *copy { return Err(dirty()); }
         }
-        let next = repair.copies[repair.first].encode(self.id);
+        let next = repair.copies[repair.winner];
         *started = true;
         member.commit_sector(offset(mate), &next)?;
-        for i in [mate, repair.first] {
+        for i in [mate, repair.winner] {
             member.evict_readback(offset(i), read.len())?;
             member.read_exact(offset(i), &mut read)?;
             if read != next { return Err(dirty()); }
@@ -481,7 +482,7 @@ pub(crate) fn read_selected_receipt(
 }
 
 #[inline(never)]
-fn read_inventory_put(
+pub(super) fn read_inventory_put(
     member: &Member,
     receipt_key: [u8; 32],
     row: Row,
@@ -514,6 +515,13 @@ pub(crate) fn admit_pool_root<'a>(
     write: bool,
 ) -> Result<KBox<VerifiedPoolRoot<'a>>> {
     admit(member, pool, write, false, false)
+}
+
+/// Native block attach admits a split detached delta for exact mate repair
+/// only after the volume graph has been verified under its exclusive claim.
+#[allow(dead_code)] // The filesystem carrier has its own admission policy.
+pub(crate) fn admit_volume_writer<'a>(member: &'a Member, pool: &str) -> Result<KBox<VerifiedPoolRoot<'a>>> {
+    admit(member, pool, true, false, true)
 }
 
 /// A writable filesystem import may hold an exact prepared candidate, but
@@ -625,6 +633,7 @@ fn scan_replay(
     birth: ReceiptBirth, prepared_birth: Option<ReceiptBirth>,
     root_key: [u8; 32], key: [u8; 32], intent: Option<&raw_receipt_wire::IntentBound>,
     scan_limit: u64, write: bool, discard: Option<(raw_receipt_wire::WitnessedSuffix, u64, bool)>,
+    read_only_split_base: bool,
 ) -> Result<KBox<Replay>> {
     let intent_key = if let Some(bound) = intent {
         let span = scan.selection;
@@ -677,7 +686,7 @@ fn scan_replay(
                 break;
             }
             let decoded = record_wire::decode_header(&header, || Some(key));
-            if !sealed && scan.epoch != 0 && scan.settled && at == scan.start
+            if !sealed && scan.epoch != 0 && (scan.settled || scan.metadata.len() > 1) && at == scan.start
                 && scan.receipt.is_some() && intent.is_none() && prepared_birth.is_none()
                 && decoded.as_ref().map_or(true, |r| r.raw_window_epoch != scan.epoch)
             {
@@ -685,6 +694,16 @@ fn scan_replay(
                 // all stale bytes. Its verified inventory supplies the receipt
                 // and exact next sequence. Never skip a current-epoch record,
                 // a record in a sealed run, or any byte required by an intent.
+                empty_window_header = Some(header);
+                break;
+            }
+            if read_only_split_base && !sealed && at == scan.start
+                && record_wire::observed_window_epoch(&header) != scan.epoch
+            {
+                // The linked full choice has crossed only its first
+                // selecting write. It cannot have acknowledged an append
+                // in the new epoch. Keep even a damaged current-epoch
+                // header on the ordinary fail-closed path.
                 empty_window_header = Some(header);
                 break;
             }
@@ -786,7 +805,7 @@ fn admit<'a>(
     let (id, epoch, limit) = member.clean_identity(pool)?;
     let selected = classify_receipt(member, id, write, allow_prepared)?;
     let mut index = Index::new();
-    let (scan, mut replay) = replay_selected(member, id, limit, write, allow_split, &selected, &mut index)?;
+    let (scan, mut replay) = replay_selected(member, id, limit, write, allow_split, allow_prepared, &selected, &mut index)?;
     verify_selected_root(
         member, id, epoch, limit, write, allow_prepared, &selected, &scan, &mut replay, index,
     )
@@ -801,6 +820,7 @@ fn replay_selected(
     limit: u64,
     write: bool,
     allow_split: bool,
+    allow_prepared: bool,
     selected: &ReceiptSelection,
     index: &mut Index,
 ) -> Result<(checkpoint::Scan, KBox<Replay>)> {
@@ -824,7 +844,7 @@ fn replay_selected(
     if write && !scan.settled && (!allow_split || !selected.settled || choice.intent.is_some()
         || selected.prepared.is_some() || selected.intent_repair.is_some()
         || scan.epoch == 0 || !scan.sealed.is_empty()
-        || scan.receipt.is_none() || scan.paired_root.is_none())
+        || (scan.metadata.len() <= 1 && (!allow_prepared || scan.receipt.is_none() || scan.paired_root.is_none())))
     {
         return Err(unsupported());
     }
@@ -832,8 +852,13 @@ fn replay_selected(
     let discard = selected.witnessed_suffix.and_then(|suffix| {
         Some((suffix, suffix.provisional_stop(scan_limit, write)?, write))
     });
+    let read_only_split_base = !write && scan.linked_first_full_copy && !scan.settled
+        && scan.sealed.is_empty() && scan.epoch == scan.selection.generation
+        && scan.receipt.is_some() && scan.paired_root.is_some() && selected.settled
+        && choice.intent.is_none() && selected.prepared.is_none() && selected.intent_repair.is_none()
+        && selected.witnessed_suffix.is_none();
     let replay = scan_replay(member, &scan, index, birth, prepared_birth,
-        root_key, key, choice.intent.as_ref(), scan_limit, write, discard)?;
+        root_key, key, choice.intent.as_ref(), scan_limit, write, discard, read_only_split_base)?;
     Ok((scan, replay))
 }
 
@@ -955,15 +980,14 @@ fn verify_selected_root<'a>(
         // birth after an unsuccessful prepare. Only read its verified pair;
         // the newer append can neither replace it nor authorize a writer.
         let paired = match (replay.paired_append, scan.paired_root) {
-            (Some(pair), None) => Some(pair),
+            // Adjacency is evidence for an append. A selected inventory
+            // already binds the exact consecutive births; a fold may have
+            // independently relocated their physical frames.
+            (Some(pair), None) if pair.1.end_offset.checked_add(RECORD_HEADER_LEN_U64) == Some(receipt_at) => Some(pair),
             (None, Some(row)) => Some(read_inventory_put(member, key, row)?),
             _ => None,
         };
-        paired
-            .filter(|(_, range)| {
-                range.end_offset.checked_add(RECORD_HEADER_LEN_U64) == Some(receipt_at)
-            })
-            .ok_or_else(|| corrupt(receipt_at, "selected Pool root pair is missing"))?
+        paired.ok_or_else(|| corrupt(receipt_at, "selected Pool root pair is missing"))?
     } else {
         return Err(corrupt(receipt_at, "Pool root and receipt share a birth"));
     };
@@ -981,15 +1005,17 @@ fn verify_selected_root<'a>(
         ));
     }
     let split_inventory = if write && !scan.settled {
-        if pending.is_some() || at != scan.start || sequence != scan.next
+        let detached = scan.metadata.len() > 1;
+        if pending.is_some() || (!detached && (at != scan.start || sequence != scan.next
             || replay.records != scan.rows || replay.empty_window_header.is_some()
             || record.sequence.checked_add(1) != Some(birth.sequence)
             || range.end_offset.checked_add(RECORD_HEADER_LEN_U64) != Some(receipt_at)
-            || !scan.paired_root.is_some_and(|row| row.start == range.payload_offset - RECORD_HEADER_LEN_U64)
+            || !scan.paired_root.is_some_and(|row| row.start == range.payload_offset - RECORD_HEADER_LEN_U64)))
         {
             return Err(unsupported());
         }
-        Some(check_split_inventory(member, id, limit, scan, *choice, at)?)
+        Some(check_split_inventory(member, id, limit, scan, *choice, at,
+            replay.empty_window_header.unwrap_or([0; RECORD_HEADER_LEN]))?)
     } else { None };
     let write = if write && pending.is_none() && split_inventory.is_none() {
         // A selected serial span carries replay evidence, not append credit.
@@ -1039,7 +1065,9 @@ fn verify_selected_root<'a>(
         next: sequence,
         bytes,
         write,
-        empty_window_header: replay.empty_window_header,
+        // The split ticket already holds the exact stop image. A later
+        // settled admission can initialize the empty window if necessary.
+        empty_window_header: if split_inventory.is_none() { replay.empty_window_header } else { None },
         abandoned_overwrite_stop,
         prepared: pending,
         intent_repair: selected.intent_repair,
@@ -1053,36 +1081,40 @@ fn verify_selected_root<'a>(
 #[inline(never)]
 fn check_split_inventory(
     member: &Member, id: BlockStoreIdentity, limit: u64, scan: &checkpoint::Scan,
-    choice: Choice, stop: u64,
+    choice: Choice, stop: u64, stop_header: [u8; RECORD_HEADER_LEN],
 ) -> Result<KBox<SplitInventory>> {
-    use raw_span_wire::{Chain, Selector, Step};
-    let mut copies = [None; 2];
+    use raw_span_wire::{Chain, Selector, Step, SELECTOR_LEN};
     let base = raw_receipt_wire::SPAN_SELECTOR;
     let align = raw_receipt_wire::ALIGN;
-    let mut bytes = [0; raw_span_wire::SELECTOR_LEN];
+    let mut copies = [[0; SELECTOR_LEN]; 2];
     for (i, copy) in copies.iter_mut().enumerate() {
-        member.read_exact(base + i as u64 * align, &mut bytes)?;
-        *copy = Selector::decode(&bytes, id);
+        member.read_exact(base + i as u64 * align, copy)?;
     }
-    let next = scan.selection;
-    let first = ((next.first_copy_offset() - base) / align) as usize;
-    let [Some(a), Some(b)] = copies else { return Err(unsupported()); };
-    let copies = [a, b];
-    let parent = copies[first ^ 1];
-    if copies[first] != next || parent.generation.checked_add(1) != Some(next.generation) {
-        return Err(unsupported());
+    if scan.split_copies.as_ref().is_none_or(|observed| **observed != copies) {
+        return Err(dirty());
     }
-    let mut chain = Chain::new(id, next, Some(parent), limit);
+    let decoded = copies.each_ref().map(|copy| Selector::decode(copy, id));
+    let (next, parent) = raw_span_wire::select_pair(decoded)
+        .map_err(|why| corrupt(base, why))?.ok_or_else(dirty)?;
+    if next != scan.selection || decoded == [Some(next); 2] { return Err(dirty()); }
+    let winner = decoded.iter().position(|copy| *copy == Some(next)).ok_or_else(dirty)?;
+    let mut chain = Chain::new(id, next, parent, limit);
     let at = chain.descriptor_offset().map_err(|why| corrupt(base, why))?.ok_or_else(dirty)?;
     let mut descriptor = [0; raw_span_wire::DESCRIPTOR_LEN];
     member.read_exact(at, &mut descriptor)?;
-    if !matches!(chain.step(&descriptor).map_err(|why| corrupt(at, why))?,
-        Step::Inventory { start, end, metadata_end, .. }
-            if start == stop && end == scan.end && metadata_end == scan.metadata_end)
-    {
-        return Err(dirty());
-    }
-    Ok(KBox::new(SplitInventory { copies, first, choice, stop }, GFP_KERNEL)?)
+    let valid = match chain.step(&descriptor).map_err(|why| corrupt(at, why))? {
+        Step::Inventory { start, end, metadata_end, .. } => {
+            parent.is_some() && next.first_copy_offset() == base + winner as u64 * align
+                && start == stop && end == scan.end && scan.metadata.len() == 1
+                && scan.metadata.first().is_some_and(|r| r.start == at && r.end == metadata_end)
+        }
+        Step::Delta { metadata_end, .. } => scan.metadata.len() > 1
+            && (scan.start..scan.end).contains(&stop)
+            && scan.metadata.iter().any(|r| r.start < at && r.end == metadata_end),
+        Step::Sealed { .. } => false,
+    };
+    if !valid { return Err(dirty()); }
+    Ok(KBox::new(SplitInventory { copies, winner, choice, stop, stop_header }, GFP_KERNEL)?)
 }
 
 #[inline(never)]

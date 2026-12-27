@@ -136,3 +136,42 @@ or performance.
 | Cut with one new receipt copy | `2a9022390c11d1de78cbad1a0410f2c786d9fbce30e0068d8be9584ab727198f` |
 | Second cut during import | `bee590c9f199c51a6159677e24dffe510f6e325011e39485abdcaa8d6fa1168d` |
 | Model assumptions | `87696c04fea9fc5d85183a5c6b8c26d7ef7026cd2285f9c336d37ad7c4114cd2` |
+
+## Hosted repair Install and recovery cuts
+
+Use `--host-install` only in a disposable root Linux guest. In addition to
+`/dev/fuse`, provide two effective CPUs without a tighter quota, util-linux
+with `unshare`, Python 3.11+, a C compiler and ptrace permission for the
+private provider. Pass the installed candidate `tidefsctl` explicitly. The
+controller refuses an existing TideFS runtime or mount and uses private PID
+and mount namespaces and a private `/run`. Evidence remains in a new
+subdirectory of the root-owned scratch directory outside `/run`.
+
+```sh
+python3 -I -B validation/mounted-repair-workers/run.py /path/to/tidefsctl \
+  --host-install --disposable-guest --scratch /qa/scratch
+```
+
+The fixture mounts a two-copy Pool, writes known bytes, pins a snapshot and
+corrupts just one replica. The earlier scrub must detect that corruption
+without repairing it. The hosted case then stops the private provider's
+single Scrub worker at `pwrite64` entry. It arms both member inodes, so a
+write to the clean member fails the test. While the target is stopped, the
+client must not have replied, both receipt histories must be unchanged and
+the replacement range must not already contain the clean bytes. On release,
+the new framed record for that exact key must appear inside the witnessed
+range. Both receipt copies must match the generation in the successful reply,
+and the clean member must keep its original payload location. A fresh
+provider and read-only import verify the live bytes and retained snapshot.
+Scrub counters are supporting evidence; they cannot replace the syscall and
+on-disk witnesses.
+
+| Additional flag | Required outcome |
+| --- | --- |
+| `--cut-at-install` | Kill the provider at syscall entry without letting the write run. The repair client must not succeed. The reserved target bytes and both predecessor receipts must remain unchanged, and the corrupt member must still lack the clean marker. Read-only import refuses the durable pending repair without modifying either image; a fresh writable import repairs only the target and converges both receipts. |
+| `--cut-before-receipt` | Release the real Scrub Install, then use the existing owner interposer to cut after the new target has passed its barrier and before receipt publication. Recovery must keep the already installed target and the clean source. |
+| `--cut-after-first-receipt-sync` or `--cut-during-recovery` | Require the same hosted Install first, then use the existing interposer for the split-receipt and recovery cuts above. |
+
+These are process cuts, not power-loss tests. A missing syscall, an unrelated
+import failure, or a repair that falls back to an owner-side write is a failed
+hosted trial, even if a later read returns correct bytes.

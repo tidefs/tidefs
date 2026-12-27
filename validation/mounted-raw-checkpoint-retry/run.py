@@ -7,9 +7,13 @@ import secrets
 import signal
 import struct
 import subprocess as sp
+import sys
 import tempfile
 import time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from raw_inventory_probe import span_tip
 
 
 parser = argparse.ArgumentParser(description='Exercise raw checkpoint transfer faults on Linux FUSE')
@@ -68,17 +72,22 @@ def stop():
 def selected_checkpoint():
     with image.open('rb', buffering=0) as f:
         words = [os.pread(f.fileno(), 88, offset) for offset in (274432, 278528)]
-        if words[0] != words[1] or words[0][:8] != b'TFRAWSEL':
-            return 0, 0
-        generation, tip = struct.unpack_from('<QQ', words[0], 8)
-        descriptor = os.pread(f.fileno(), 144, tip)
-    if descriptor[:8] != b'TFRAWDES':
-        return generation, 0
-    return generation, struct.unpack_from('<Q', descriptor, 72)[0]
+        if words[0] != words[1]:
+            return None
+        try:
+            return span_tip(f.fileno(), words[0])
+        except ValueError:
+            return None
 
 
 def selected_epoch():
-    return selected_checkpoint()[0]
+    tip = selected_checkpoint()
+    return 0 if tip is None else tip.generation
+
+
+def newer_inventory(epoch):
+    tip = selected_checkpoint()
+    return tip is not None and tip.generation > epoch and tip.kind in ('full', 'held-full')
 
 
 try:
@@ -105,9 +114,12 @@ try:
     try:
         # Reach a selected inventory under normal file overwrite pressure.
         for i in range(600):
-            selected, inventory_len = selected_checkpoint()
-            if selected > 0 and (inventory_len > 0 or not args.short_stage) \
-                    and not arm.exists() and i and expected is not None:
+            predecessor = selected_checkpoint()
+            # This fixture cuts an ordinary full checkpoint, not a detached
+            # delta. Short-stage specifically needs an existing full base.
+            allowed = ('full', 'held-full') if args.short_stage else ('genesis', 'sealed', 'full', 'held-full')
+            if (predecessor is not None and predecessor.kind in allowed
+                    and not arm.exists() and i and expected is not None):
                 arm.touch()
             payload = bytes([i % 251]) * (128 << 10)
             try:
@@ -138,7 +150,7 @@ try:
                 raise AssertionError('fenced owner acknowledged another fsync')
             print('old owner fenced before a successor selection', flush=True)
         else:
-            wait_for(lambda: selected_epoch() > epoch_at_fault, 'no same-owner checkpoint retry')
+            wait_for(lambda: newer_inventory(epoch_at_fault), 'no same-owner full checkpoint retry')
             assert b'mounted checkpoint transfer deferred' in live.read_bytes()
             assert b'mounted checkpoint requires reopen' not in live.read_bytes()
             expected = b'R' * (128 << 10)

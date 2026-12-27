@@ -100,6 +100,45 @@ struct VerifiedActivation {
 }
 
 impl WrittenWitness {
+    #[cfg(target_os = "linux")]
+    pub(super) fn plan_hosted(predecessor: Selection, birth: ReceiptBirth) -> Result<Self> {
+        if predecessor.needs_repair() || predecessor.intent().is_some() {
+            return Err(invalid("hosted receipt requires a settled predecessor without intent"));
+        }
+        let next = predecessor.choice.successor(Some(birth))
+            .ok_or_else(|| invalid("raw receipt selector generation exhausted"))?;
+        Ok(Self { predecessor, next })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn hosted_barrier(&self, prepare: bool, full: bool, at: u64, zero: &[u8], path: &Path)
+        -> Result<crate::host_io::Barrier>
+    {
+        let old = self.predecessor.hosted_predecessor();
+        let new = self.next.encode(self.predecessor.id);
+        let [a, b, witness] = OFFSETS;
+        let barrier = if prepare {
+            crate::host_io::Barrier::prepare(&[(a, &old), (b, &old), (witness, &old), (at, zero)],
+                &[(witness, &new)], &[(a, &old), (b, &old)])
+        } else {
+            let first = self.next.first_normal();
+            crate::host_io::Barrier::select(&[(a, &old), (b, &old), (witness, &new)],
+                &[(OFFSETS[first], &new), (OFFSETS[first ^ 1], &new)], &[(witness, &new)], full)
+        };
+        barrier.map_err(|error| io_error("seal hosted canonical barrier", path, error))
+    }
+
+    /// Only after the protected selector barrier confirmed all three copies.
+    #[cfg(target_os = "linux")]
+    pub(super) fn accept_hosted(&self, selection: &mut Selection) -> Result<()> {
+        selection.accept(VerifiedActivation { predecessor: self.predecessor, next: self.next })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn hosted_matches(&self, selection: Selection) -> bool {
+        self.predecessor == selection
+    }
+
     pub(super) fn write_witness(
         predecessor: Selection, file: &File, path: &Path, receipt: Option<ReceiptBirth>,
         write: RawPositionedIo,
@@ -169,6 +208,9 @@ impl WrittenWitness {
 }
 
 impl Selection {
+    #[cfg(target_os = "linux")]
+    pub(super) fn hosted_predecessor(self) -> [u8; LEN] { self.choice.encode(self.id) }
+
     pub fn initialize(file: &File, path: &Path, id: BlockStoreIdentity) -> Result<()> {
         let empty = Choice::EMPTY.encode(id);
         for offset in OFFSETS {

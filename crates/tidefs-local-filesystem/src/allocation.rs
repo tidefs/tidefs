@@ -734,19 +734,17 @@ pub(crate) fn planned_chunk_allocation_entries_for_overlay_layout(
     Ok(entries)
 }
 
-pub(crate) fn planned_chunk_allocation_entries_for_patch_batch_layout(
+/// A logical content limit needs a union of keys, and policy observation
+/// needs the same rows to price a rewrite. A plain unlimited Pool has
+/// neither consumer. In either case validate every input range; an index
+/// below ceil(size / grain) has start < size, and the clipped length is
+/// bounded by grain. Sparse classification only affects the priced set.
+pub(crate) fn patch_allocation_entries(
     old_layout: &ContentLayout,
     new_record: &InodeRecord,
     patches: &[ContentOverlayPatch<'_>],
-    allow_holes: bool,
+    collect_keys: bool,
 ) -> Result<BTreeMap<ObjectKey, u64>> {
-    let mut entries = BTreeMap::new();
-    if !allow_holes {
-        return Err(FileSystemError::Unsupported {
-            operation: "patch batch allocation planning",
-            reason: "batch writeback optimization requires sparse-hole authority",
-        });
-    }
     let crate::records::ContentLayout::Chunked(manifest) = old_layout else {
         return Err(FileSystemError::Unsupported {
             operation: "patch batch allocation planning",
@@ -754,6 +752,16 @@ pub(crate) fn planned_chunk_allocation_entries_for_patch_batch_layout(
         });
     };
 
+    if manifest.chunk_size == 0 {
+        return Err(FileSystemError::CorruptState { reason: "empty allocation grain" });
+    }
+    let mut entries = BTreeMap::new();
+    if !collect_keys {
+        for patch in patches {
+            overlay_chunk_index_bounds(manifest.chunk_size, new_record.size, patch.offset, patch.bytes.len())?;
+        }
+        return Ok(entries);
+    }
     let mut patched_chunks: BTreeMap<u64, Vec<ContentOverlayPatch<'_>>> = BTreeMap::new();
     for patch in patches {
         let Some((first_chunk, last_chunk)) =

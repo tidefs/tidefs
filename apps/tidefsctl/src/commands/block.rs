@@ -1036,6 +1036,11 @@ fn handle_attach(
         }
     };
     let store_options = tidefs_local_object_store::StoreOptions::default();
+    #[cfg(target_os = "linux")]
+    let store_options = tidefs_local_object_store::StoreOptions {
+        worker_budget: tidefs_local_object_store::worker_budget::WorkerBudget::for_mounted(None),
+        ..store_options
+    };
     use tidefs_local_object_store::pool::AdmittedPoolOpen;
     // Resolve access under the import claim without another member path
     // lookup. An inadmissible target must not cause recovery or reclamation.
@@ -1105,6 +1110,20 @@ fn handle_attach(
         }
     }
 
+    // Both new and recovered disks get an import-local registration. The
+    // provider reexec is the existing tidefs-io entry point, not the carrier.
+    #[cfg(target_os = "linux")]
+    let host = match import_owner.retain_member_io().map_err(|error| error.to_string())
+        .and_then(|fence| runtime.join_host_io(fence).map_err(|error| error.to_string()))
+    {
+        Ok(host) => host,
+        Err(error) => {
+            drop(backend);
+            drop(runtime);
+            return Err(finish_setup_error(format!("register standalone Pool host I/O: {error}"), import_owner));
+        }
+    };
+
     if let Some(disk) = &recovery_disk {
         tidefs_diagnostic_output::message(format_args!(
             "tidefsctl block attach: recovering exact ublk device {}",
@@ -1142,6 +1161,12 @@ fn handle_attach(
         Err(error) => {
             drop(backend);
             drop(runtime);
+            #[cfg(target_os = "linux")]
+            if let Some(host) = &host {
+                if let Err(failure) = host.retire() {
+                    return Err(format!("start ublk live owner: {error}; Pool export withheld: {failure}"));
+                }
+            }
             return Err(finish_setup_error(
                 format!("start ublk live owner: {error}"),
                 import_owner,
@@ -1156,15 +1181,34 @@ fn handle_attach(
 
         let (serving, retire) = channel();
         let runtime = &runtime;
+        #[cfg(target_os = "linux")]
+        let host = host.as_ref();
+        #[cfg(target_os = "linux")]
+        let (shutdown_for_host, host_waker) = (&shutdown, close_waker.as_ref());
         let worker = scope.spawn(move || {
             const RETIREMENT_RETRIES: u8 = 3;
-            if read_only || retire.recv().is_err() {
+            #[cfg(target_os = "linux")]
+            let monitor_host = host.is_some();
+            #[cfg(not(target_os = "linux"))]
+            let monitor_host = false;
+            if (read_only && !monitor_host) || retire.recv().is_err() {
                 return;
             }
             let mut retirement_retries = 0;
+            let mut retirement_enabled = !read_only;
             while let Err(RecvTimeoutError::Timeout) =
                 retire.recv_timeout(Duration::from_millis(50))
             {
+                #[cfg(target_os = "linux")]
+                if host.is_some_and(standalone_host_disconnected) {
+                    // Share the installer/reader's loss fence with the
+                    // control endpoint. Do not consume a provider reply.
+                    let _ = runtime.ensure_host_live();
+                    shutdown_for_host.store(true, std::sync::atomic::Ordering::Release);
+                    if let Some(waker) = host_waker { waker.notify(); }
+                    break;
+                }
+                if !retirement_enabled { continue; }
                 if let Ok(mut runtime) = runtime.try_lock() {
                     match runtime.service_standalone_raw_idle() {
                         Ok(()) => retirement_retries = 0,
@@ -1179,7 +1223,8 @@ fn handle_attach(
                         }
                         Err(error) => {
                             tidefs_diagnostic_output::message(format_args!("standalone Pool retirement stopped: {error}"));
-                            break;
+                            if !monitor_host { break; }
+                            retirement_enabled = false;
                         }
                     }
                 }
@@ -1232,9 +1277,17 @@ fn handle_attach(
     let endpoint_result = live_owner.retire_endpoint();
     let carrier_released = carrier_result.is_ok() || unpublished_removed || removed_fresh_refusal;
     let export_result = if carrier_released && siblings_result.is_ok() {
-        import_owner
+        #[cfg(target_os = "linux")]
+        let retired = host.as_ref().map_or(Ok(()), |host| {
+            let _ = standalone_host_disconnected(host);
+            host.retire()
+        })
+            .map_err(|error| format!("Pool label export withheld: retire standalone host I/O: {error}"));
+        #[cfg(not(target_os = "linux"))]
+        let retired = Ok(());
+        retired.and_then(|()| import_owner
             .export()
-            .map_err(|error| format!("export Pool after block attach: {error}"))
+            .map_err(|error| format!("export Pool after block attach: {error}")))
     } else {
         Err("Pool label export withheld because the ublk block-volume carrier did not close cleanly".to_string())
     };
@@ -1271,6 +1324,22 @@ fn handle_attach(
     } else {
         Err(completion_errors.join("; additionally "))
     }
+}
+
+// Poll only disconnect events. The port's original offer owns its
+// terminal packet and remains its only collector.
+#[cfg(target_os = "linux")]
+fn standalone_host_disconnected(host: &tidefs_local_object_store::host_io::HostIo) -> bool {
+    use rustix::event::{poll, PollFd, PollFlags, Timespec};
+    let Some(fd) = host.liveness() else { return true; };
+    let mut watch = [PollFd::new(&fd, PollFlags::empty())];
+    let now = Timespec { tv_sec: 0, tv_nsec: 0 };
+    if poll(&mut watch, Some(&now)).is_ok()
+        && watch[0].revents().intersects(PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL)
+    {
+        host.disconnect();
+    }
+    host.lost()
 }
 
 fn hex_uuid(uuid: &[u8; 16]) -> String {

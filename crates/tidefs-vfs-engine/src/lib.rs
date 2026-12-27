@@ -34,10 +34,67 @@ extern crate alloc;
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use serde::{Deserialize, Serialize};
 
 mod byte_units;
+
+trait WriteBacking: core::ops::Deref<Target = [u8]> + Send + Sync {
+    fn erased(&self) -> &dyn core::any::Any;
+}
+
+impl<T: core::ops::Deref<Target = [u8]> + Send + Sync + 'static> WriteBacking for T {
+    fn erased(&self) -> &dyn core::any::Any { self }
+}
+
+/// A completed request image. Retaining the allocation in a dirty extent
+/// does not require the VFS interface to know about Linux file descriptors.
+#[derive(Clone)]
+pub struct WriteImage(Arc<dyn WriteBacking>);
+
+impl WriteImage {
+    pub fn new(image: impl core::ops::Deref<Target = [u8]> + Send + Sync + 'static) -> Self {
+        Self(Arc::new(image))
+    }
+
+    /// Recover a typed immutable loan only when the original producer
+    /// supplied that exact backing type. No platform handle lives in VFS.
+    pub fn backing<T: 'static>(&self) -> Option<&T> {
+        self.0.as_ref().erased().downcast_ref()
+    }
+
+    pub fn same_allocation(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl core::ops::Deref for WriteImage {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] { &self.0 }
+}
+
+impl core::fmt::Debug for WriteImage {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("WriteImage").field("len", &self.len()).finish()
+    }
+}
+
+/// Input bound to one invocation. Only the shared form can outlive it.
+#[derive(Clone, Copy)]
+pub enum WriteInput<'a> {
+    Borrowed(&'a [u8]),
+    Shared(&'a WriteImage),
+}
+
+impl<'a> WriteInput<'a> {
+    pub fn bytes(self) -> &'a [u8] {
+        match self {
+            Self::Borrowed(bytes) => bytes,
+            Self::Shared(image) => image,
+        }
+    }
+}
 pub use byte_units::{ByteSize, ByteUnits};
 mod dataset_inventory;
 pub use dataset_inventory::{dataset_inventory_table, DatasetInventoryRow};
@@ -67,6 +124,55 @@ pub use tidefs_types_vfs_core::{
     SEEK_SET, S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, S_IFSOCK, S_ISGID,
     S_ISUID, S_ISVTX, XATTR_CREATE, XATTR_REPLACE,
 };
+
+/// A descriptor-table observation, not a right to publish. The local
+/// filesystem checks the same names, births and link counts under the
+/// mutation lock before it may use the open-target decision.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RenameBinding {
+    pub inode_id: InodeId,
+    pub kind: NodeKind,
+    pub generation: Generation,
+    pub version: u64,
+    pub nlink: u32,
+}
+
+/// The backing directory can differ from the carrier's root alias.
+/// Child data changes need not invalidate parent access decisions.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RenameParent {
+    pub inode: InodeId,
+    pub generation: Generation,
+    pub revision: u64,
+    mode: u32,
+    uid: u32,
+    gid: u32,
+    flags: InodeFlags,
+    ctime_ns: i64,
+}
+
+impl From<&InodeAttr> for RenameParent {
+    fn from(attr: &InodeAttr) -> Self {
+        Self { inode: attr.inode_id, generation: attr.generation, revision: attr.dir_rev,
+            mode: attr.posix.mode, uid: attr.posix.uid, gid: attr.posix.gid,
+            flags: attr.flags, ctime_ns: attr.posix.ctime_ns }
+    }
+}
+
+/// Move the paths already built during engine validation into the cut.
+/// No captured request buffer, borrowed caller or new directory lookup is
+/// needed to update derived paths after the selected root is known.
+pub struct LocalRename {
+    pub parents: Option<[RenameParent; 2]>,
+    pub old_parent: InodeId,
+    pub new_parent: InodeId,
+    pub old_path: String,
+    pub new_path: String,
+    pub source: RenameBinding,
+    pub target: Option<RenameBinding>,
+    pub retain: Option<InodeId>,
+    pub flags: u32,
+}
 
 // Re-export new VFS engine types from sub-modules.
 pub use directory::{CursorPosition, DirectoryCursor, DirectoryFilter};
@@ -588,46 +694,6 @@ pub enum FlushEffect {
     ChangedOrUnknown,
 }
 
-/// Fixed-view read result. Buffered reads carry EOF from the same view.
-#[cfg(feature = "alloc")]
-pub struct FixedReadData {
-    /// Requested bytes, optionally followed by a verified forward window.
-    pub bytes: Vec<u8>,
-    /// File size from the same fixed view, when the engine can establish it.
-    pub visible_size: Option<u64>,
-    /// Reply prefix in `bytes`; extra bytes are only for a cache fill.
-    pub reply_len: usize,
-}
-
-#[cfg(feature = "alloc")]
-impl FixedReadData {
-    /// Construct a reply that contains only the requested bytes.
-    pub fn exact(bytes: Vec<u8>, visible_size: Option<u64>) -> Self {
-        Self { reply_len: bytes.len(), bytes, visible_size }
-    }
-}
-
-/// Completion after the carrier relinquishes its receive buffer.
-#[cfg(feature = "alloc")]
-pub type FixedReadReply = alloc::boxed::Box<dyn FnOnce(Result<FixedReadData, Errno>) + Send>;
-
-/// Start an admitted read without borrowing the engine or carrier.
-#[cfg(feature = "alloc")]
-pub type FixedRead = alloc::boxed::Box<dyn FnOnce(FixedReadReply) + Send>;
-
-/// Reason a read uses the ordinary inline path instead of a worker.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum FixedReadRefusal {
-    /// The request, view, or executor cannot use pinned worker dispatch.
-    Unavailable,
-    /// The Pool or host has no usable optional worker configuration.
-    WorkerUnconfigured,
-    /// The Pool's optional worker credit was unavailable.
-    PoolWorkerCredit,
-    /// The host could not admit the optional worker.
-    HostWorkerCredit,
-}
-
 /// The canonical VFS Engine trait — one contract, many surfaces.
 ///
 /// Every frontend adapter implements this trait. The engine operates in inode space:
@@ -805,6 +871,15 @@ pub trait VfsEngine {
         ctx: &RequestCtx,
     ) -> Result<(), Errno>;
 
+    /// Optional split local publication. An engine returning None keeps
+    /// its own rename carrier. Preparation never edits the namespace.
+    fn prepare_local_rename(&self, _old_parent: InodeId, _old_name: &[u8],
+        _new_parent: InodeId, _new_name: &[u8], _flags: u32, _ctx: &RequestCtx,
+    ) -> Result<Option<LocalRename>, Errno> { Ok(None) }
+
+    /// Settle derived state for the original plan, once, before replying.
+    fn finish_local_rename(&self, _edit: &LocalRename, _success: bool) {}
+
     /// Create hard link `new_name` in `new_parent` pointing to `target`.
     ///
     /// Increments nlink. Returns target's updated attributes.
@@ -921,6 +996,19 @@ pub trait VfsEngine {
     /// Corresponds to §6.2.
     fn release(&self, fh: &EngineFileHandle) -> Result<(), Errno>;
 
+    /// Local release without a publication turn. `true` consumes the
+    /// descriptor only if the owner establishes that this particular
+    /// linked file needs neither a flush nor orphan completion. Otherwise
+    /// the descriptor is untouched and the caller must use `release`.
+    fn try_retire_linked(&self, _fh: &EngineFileHandle) -> bool { false }
+
+    /// Terminal session cleanup after losing the right to publish. Drop
+    /// only the exact handle and its open views. Never flush, finalize an
+    /// orphan or report this as a successful close or durability boundary.
+    fn abandon_release(&self, _fh: &EngineFileHandle) -> Result<(), Errno> {
+        Err(Errno::EOPNOTSUPP)
+    }
+
     /// Read up to `size` bytes from `fh` starting at `offset`.
     ///
     /// Returns the bytes actually read (may be less than `size` at EOF).
@@ -970,21 +1058,6 @@ pub trait VfsEngine {
         Ok((bytes, None))
     }
 
-    /// Admit a read on an independently pinned view. Buffered reads require
-    /// a fixed, read-only view. A mutable direct read must check its view
-    /// again before returning the result. A refusal leaves the caller on
-    /// the ordinary path. Start the job after releasing the engine lock.
-    fn prepare_fixed_read(
-        &self,
-        _fh: &EngineFileHandle,
-        _offset: u64,
-        _size: u32,
-        _buffered: bool,
-        _repeated_page_fill: bool,
-    ) -> Result<FixedRead, FixedReadRefusal> {
-        Err(FixedReadRefusal::Unavailable)
-    }
-
     /// Record an automatic read access timestamp update for `inode`.
     ///
     /// Adapters use this when a successful read is served from an adapter-side
@@ -993,6 +1066,38 @@ pub trait VfsEngine {
     /// explicit setattr that advances ctime.
     fn record_read_access(&self, _inode: InodeId, _ctx: &RequestCtx) -> Result<(), Errno> {
         Ok(())
+    }
+
+    /// Validate the complete handle binding without borrowing member I/O.
+    /// Recheck the returned incarnation before consuming a parked request.
+    fn handle_incarnation(&self, _fh: &EngineFileHandle) -> Result<u64, Errno> {
+        Err(Errno::EOPNOTSUPP)
+    }
+
+    /// Attempt the ordinary temporary read-only OPEN for a kernel
+    /// read-before-write without fetching metadata or waiting for the
+    /// owner. `None` leaves that OPEN to the guarded path, `EAGAIN` asks
+    /// the caller to retain the original binding and retry admission.
+    fn try_page_fill_open(&self, _original: &EngineFileHandle, _ctx: &RequestCtx)
+        -> Result<Option<EngineFileHandle>, Errno> { Ok(None) }
+
+    /// Validate a local file barrier. A proxy or a stronger guarantee must
+    /// keep the full engine fsync path, not delegate to a local owner.
+    fn local_file_barrier(&self, _fh: &EngineFileHandle) -> Result<bool, Errno> { Ok(false) }
+
+    /// Authorize a local directory (`Some`) or mount-wide (`None`) barrier.
+    /// A read-only or remote engine keeps its complete operation instead.
+    fn local_namespace_barrier(&self, _dh: Option<&EngineDirHandle>) -> Result<bool, Errno> { Ok(false) }
+
+    /// As `write`, but allow the engine to retain a completed image. `None`
+    /// leaves the append decision to the live handle as in a normal write.
+    fn write_image(&self, fh: &EngineFileHandle, offset: u64, image: &WriteImage,
+        append: Option<bool>, ctx: &RequestCtx) -> Result<u32, Errno>
+    {
+        match append {
+            Some(append) => self.write_with_append(fh, offset, image, append, ctx),
+            None => self.write(fh, offset, image, ctx),
+        }
     }
 
     /// Write `data` to `fh` at `offset`.

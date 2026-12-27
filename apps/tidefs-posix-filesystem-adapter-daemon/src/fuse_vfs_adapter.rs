@@ -18,6 +18,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+#[cfg(target_os = "linux")]
+mod foreground;
+
+struct ReadReply<'a> {
+    reply: &'a mut Option<ReplyData>,
+    #[cfg(target_os = "linux")]
+    foreground: Option<(&'a mut foreground::Requests, u64)>,
+}
+
 use crate::capacity::{
     dispatch_link_classify, dispatch_mkdir_classify, dispatch_opendir, dispatch_read,
     dispatch_readdir, dispatch_readdirplus, dispatch_readlink_classify, dispatch_releasedir,
@@ -427,7 +436,7 @@ fn rename_mutation_preflight(
     new_name: &[u8],
     ctx: &RequestCtx,
     mount_identity: &MountIdentity,
-) -> Result<(), Errno> {
+) -> Result<[tidefs_vfs_engine::RenameParent; 2], Errno> {
     if !mount_identity.is_valid() {
         return Err(Errno::EACCES);
     }
@@ -439,10 +448,12 @@ fn rename_mutation_preflight(
 
     let src_parent_attr = engine.getattr(old_parent, None, ctx)?;
     enforce_mutable_parent_dir(&src_parent_attr)?;
-    if new_parent != old_parent {
+    let source = tidefs_vfs_engine::RenameParent::from(&src_parent_attr);
+    let destination = if new_parent != old_parent {
         let dst_parent_attr = engine.getattr(new_parent, None, ctx)?;
         enforce_mutable_parent_dir(&dst_parent_attr)?;
-    }
+        tidefs_vfs_engine::RenameParent::from(&dst_parent_attr)
+    } else { source };
 
     let src_child = engine.lookup(old_parent, old_name, ctx)?;
     enforce_immutable_guard(src_child.flags.to_raw_flags())?;
@@ -451,7 +462,7 @@ fn rename_mutation_preflight(
         Err(Errno::ENOENT) => {}
         Err(errno) => return Err(errno),
     }
-    Ok(())
+    Ok([source, destination])
 }
 
 const CREATE_METADATA_RESERVATION_BYTES: u64 = 4096;
@@ -937,6 +948,10 @@ impl DatasetReplacementHandle {
             inodes.insert(ino, ());
         }
         for ino in self.dirty_state.lock().unwrap().keys().copied() {
+            inodes.insert(ino, ());
+        }
+        // A native write may leave only its worker range after last close.
+        for (ino, _, _) in self.worker_dirty_tracker.lock().unwrap().all_dirty_ranges() {
             inodes.insert(ino, ());
         }
         for page in self.write_page_cache.dirty_pages() {
@@ -1434,6 +1449,15 @@ struct InodeOpenState {
     has_writable_append: bool,
     has_sync: bool,
     has_dsync: bool,
+}
+
+// A native synchronous write retains the request after engine acceptance.
+// This is not a short write: the same accepted count or the barrier error
+// goes to the original caller only once the sync obligation is settled.
+enum WriteCompletion {
+    Written(u32),
+    #[cfg(target_os = "linux")]
+    Barrier { written: u32, datasync: bool },
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -2802,6 +2826,17 @@ struct FileSyncDirtyBoundary {
     dirty_state: DirtyRanges,
 }
 
+// The adapter projection is distinct from the Pool's durability cut. While
+// posted, a later write can enter only if neither set names its inode.
+struct MountSyncDirtyBoundary {
+    started: std::time::Instant,
+    worker: Arc<Mutex<crate::workers_writeback::DirtyPageTracker>>,
+    worker_boundary: crate::workers_writeback::FsyncBoundaryToken,
+    snapshots: BTreeMap<u64, DirtyRanges>,
+    inodes: HashSet<u64>,
+    tracked: Vec<(InodeId, Vec<tidefs_local_filesystem::dirty_page_tracker::DirtyRange>)>,
+}
+
 impl DirtyRanges {
     pub(crate) fn is_empty(&self) -> bool {
         self.ranges.is_empty()
@@ -3295,36 +3330,24 @@ enum LocalReadRetention {
     OfflineSnapshot,
 }
 
-// Only fixed buffered requests may share the two existing read workers.
-const FIXED_READ_SLOTS: usize = 2;
-
-// Keep the admitted engine handle alive through its final reply.
-struct FixedReadCompletion {
-    fh: u64,
-    buffered: bool,
-    done: std::sync::mpsc::Receiver<()>,
-}
-
-impl FixedReadCompletion {
-    fn wait(self) {
-        let _ = self.done.recv();
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum FixedReadRoute {
-    Direct,
-    Buffered,
-    MetadataBuffered,
+enum ReleaseDuty {
+    Normal,
+    // The local engine has already consumed the linked handle under the
+    // same owner turn that checked there was no pending file seal.
+    Linked,
+    ReadOnly,
+    Expired,
 }
 
 /// FUSE filesystem adapter backed by a `VfsEngine`.
 pub struct FuseVfsAdapter {
+    #[cfg(target_os = "linux")]
+    foreground: Option<foreground::Requests>,
     pub(crate) engine: Arc<Mutex<Box<dyn VfsEngineStatFs + Send>>>,
     file_handles: Arc<Mutex<AdapterFileHandleTable>>,
     dir_handles: Mutex<AdapterDirHandleTable>,
     directory_replies: DirectoryReplyLane,
-    fixed_read_completion: Mutex<[Option<FixedReadCompletion>; FIXED_READ_SLOTS]>,
     dentry_policy: DentryPolicy,
     lock_dispatch: Arc<Mutex<DaemonLockDispatch>>,
     lock_wait_shutdown: Arc<AtomicBool>,
@@ -3467,11 +3490,12 @@ impl FuseVfsAdapter {
         let base_dentry_policy = DentryPolicy::default();
         let governor = Governor::new(GovernorConfig::default()).map_err(|_| Errno::EINVAL)?;
         Ok(Self {
+            #[cfg(target_os = "linux")]
+            foreground: None,
             engine: Arc::clone(&engine),
             file_handles: Arc::new(Mutex::new(AdapterFileHandleTable::default())),
             dir_handles: Mutex::new(AdapterDirHandleTable::default()),
             directory_replies: DirectoryReplyLane::default(),
-            fixed_read_completion: Mutex::new([None, None]),
             dentry_policy: base_dentry_policy.for_timestamp_policy(timestamp_policy, false),
             base_dentry_policy,
             lock_dispatch: Arc::new(Mutex::new(DaemonLockDispatch::new())),
@@ -3978,104 +4002,6 @@ impl FuseVfsAdapter {
             && !self.guest_transport
     }
 
-    fn prepare_host_pinned_direct_read(
-        &self, ino: u64, fh: u64, offset: i64, size: u32, lock_owner: Option<u64>,
-    ) -> Option<(usize, tidefs_vfs_engine::FixedRead)> {
-        let mutable_local = cfg!(target_os = "linux")
-            && self.local_read_retention == LocalReadRetention::Daemon
-            && !self.read_only
-            && self.timestamp_policy == TimestampPolicy::NoAtime
-            && !self.force_direct_io
-            && !self.writeback_cache_enabled
-            && !self.guest_transport;
-        if !(self.fixed_host_reader() || mutable_local) || offset < 0
-            || (offset as u64) % DIRECT_IO_ALIGNMENT != 0
-            || u64::from(size) % DIRECT_IO_ALIGNMENT != 0
-        {
-            return None;
-        }
-        let (handle, fuse_flags) = self.file_handles.lock().ok()?
-            .resolve_with_flags(ino, fh, lock_owner.unwrap_or(0)).ok()?;
-        if fuse_flags & fuser::consts::FOPEN_DIRECT_IO == 0
-            || handle.open_flags & libc::O_DIRECT as u32 == 0
-            || !open_flags_allow_read(handle.open_flags).ok()?
-            || self.block_volume.lock().ok()?.is_some()
-        {
-            return None;
-        }
-        self.prepare_host_pinned_read(&handle, offset as u64, size, false, false)
-    }
-
-    fn prepare_host_pinned_read(
-        &self, handle: &EngineFileHandle, offset: u64, size: u32, buffered: bool, repeated_page_fill: bool,
-    ) -> Option<(usize, tidefs_vfs_engine::FixedRead)> {
-        let mut completion = self.fixed_read_completion.lock().ok()?;
-        for slot in completion.iter_mut() {
-            if slot.as_ref().is_some_and(|job| !matches!(
-                job.done.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)
-            )) {
-                *slot = None;
-            }
-        }
-        let available = completion.iter().position(Option::is_none);
-        let compatible = completion.iter().flatten().all(|job| buffered && job.buffered);
-        let Some(slot) = available.filter(|_| compatible) else {
-            if let Ok(mut cache) = self.page_cache.lock() {
-                cache.record_fixed_read_busy();
-            }
-            return None;
-        };
-        let admission = self.engine.lock().ok()?.prepare_fixed_read(handle, offset, size, buffered, repeated_page_fill);
-        match admission {
-            Ok(start) => Some((slot, start)),
-            Err(refusal) => {
-                if let Ok(mut cache) = self.page_cache.lock() {
-                    cache.record_fixed_read_refusal(refusal);
-                }
-                None
-            }
-        }
-    }
-
-    fn start_host_pinned_read(
-        &self,
-        (slot, start): (usize, tidefs_vfs_engine::FixedRead),
-        fh: u64,
-        route: FixedReadRoute,
-        reply: ReplyData,
-        fill: Option<(FillTicket<Arc<Mutex<ReadCache>>>, FuseReadDispatchPlan, Option<u32>)>,
-        timer: crate::observability::LatencyTimer<'static>,
-    ) {
-        let (done, completion) = std::sync::mpsc::channel::<()>();
-        // Only the FUSE dispatcher prepares and hands off a job.
-        let mut jobs = self.fixed_read_completion.lock().unwrap();
-        assert!(jobs[slot].is_none());
-        jobs[slot] = Some(FixedReadCompletion { fh, buffered: route != FixedReadRoute::Direct, done: completion });
-        drop(jobs);
-        let pending = PendingFixedRead::start(Arc::clone(&self.page_cache), route == FixedReadRoute::MetadataBuffered);
-        start(Box::new(move |result| {
-            drop(pending);
-            match result {
-                Ok(data) => {
-                    let reply_bytes = &data.bytes[..data.reply_len];
-                    if let Some((ticket, plan, window)) = fill {
-                        match window.filter(|_| data.bytes.len() > data.reply_len) {
-                            Some(page) => ticket.install_forward(page, &data.bytes),
-                            None => Self::install_read_fill(ticket, plan, window, data.visible_size, reply_bytes),
-                        }
-                    }
-                    reply.data(reply_bytes);
-                }
-                Err(error) => {
-                    drop(fill);
-                    reply.reply_errno(error);
-                }
-            }
-            drop(timer);
-            drop(done);
-        }));
-    }
-
     fn getattr_reply_ttl(&self) -> Duration {
         if self.fixed_host_reader() {
             self.base_dentry_policy.positive_attr_ttl
@@ -4111,6 +4037,10 @@ impl FuseVfsAdapter {
         mut self,
         owner: &tidefs_local_filesystem::SharedPoolDatasetOwner,
     ) -> Self {
+        #[cfg(target_os = "linux")]
+        {
+            self.foreground = foreground::Requests::for_owner(owner);
+        }
         let (governor, dataset) = owner.read_cache_budget();
         self.getattr_cache.lock().unwrap().set_budget(governor.clone(), dataset);
         self.path_lookup_cache
@@ -4121,7 +4051,13 @@ impl FuseVfsAdapter {
             .lock()
             .unwrap()
             .set_inode_budget(governor.clone(), dataset);
-        self.retain_payload = self.page_cache.lock().unwrap().set_budget(governor, dataset);
+        let mut pages = self.page_cache.lock().unwrap();
+        self.retain_payload = pages.set_budget(governor, dataset);
+        #[cfg(target_os = "linux")]
+        if self.foreground.is_some() && self.retain_payload {
+            self.retain_payload = pages.enable_hosted();
+        }
+        drop(pages);
         self
     }
     /// Borrow the session writeback cache stats accumulator.
@@ -4938,6 +4874,48 @@ impl FuseVfsAdapter {
     ) -> Result<(), Errno> {
         self.dispatch_rename_entry_with_outcome(ctx, parent, name, newparent, newname, flags)
             .map(|_| ())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn prepare_hosted_rename(&self, ctx: &RequestCtx, parent: u64, name: &[u8],
+        newparent: u64, newname: &[u8], flags: u32,
+    ) -> Result<Option<tidefs_vfs_engine::LocalRename>, Errno> {
+        self.check_not_read_only()?;
+        let identity = self.permission_mount_identity()?;
+        let engine = self.engine.lock().unwrap();
+        let (old, new) = (InodeId::new(parent), InodeId::new(newparent));
+        let parents = rename_mutation_preflight(&**engine, old, name, new, newname, ctx, &identity)?;
+        let mut prepared = engine.prepare_local_rename(old, name, new, newname, flags, ctx)?;
+        if let Some(edit) = &mut prepared { edit.parents = Some(parents); }
+        Ok(prepared)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn finish_hosted_rename(&self, edit: &tidefs_vfs_engine::LocalRename, result: Result<(), Errno>, reply: ReplyEmpty) {
+        let (parent, newparent) = (edit.old_parent.get(), edit.new_parent.get());
+        let name = edit.old_path.rsplit('/').next().expect("resolved source").as_bytes();
+        let newname = edit.new_path.rsplit('/').next().expect("resolved destination").as_bytes();
+        let target = edit.target.filter(|target| {
+            edit.flags & tidefs_types_posix_filesystem_adapter_core::rename_flags::RENAME_EXCHANGE == 0
+                && target.inode_id != edit.source.inode_id
+        });
+        let unreachable = {
+            let engine = self.engine.lock().unwrap();
+            engine.finish_local_rename(edit, result.is_ok());
+            result.is_ok() && target.is_some_and(|row| row.nlink <= 1
+                && !self.file_handles.lock().unwrap().defer_unlink(row.inode_id.get()))
+        };
+        self.record_dentry_rename(parent, name, newparent, newname);
+        self.invalidate_inode_metadata_after_engine_write(parent);
+        self.invalidate_inode_metadata_after_engine_write(newparent);
+        let victim = target.filter(|_| result.is_ok()).map(|row| row.inode_id.get());
+        if let Some(ino) = victim {
+            if unreachable { self.invalidate_caches_after_inode_data_unreachable(ino); }
+            else { self.invalidate_inode_metadata_after_engine_write(ino); }
+        }
+        reply_empty_ok_or_errno(reply, result);
+        // Linux consumes the successful rename before inode notification.
+        if let Some(ino) = victim { self.try_inval_inode_attrs(ino); }
     }
 
     fn dispatch_rename_entry_with_outcome(
@@ -6322,9 +6300,11 @@ impl FuseVfsAdapter {
         request_flags: Option<i32>,
         lock_owner: Option<u64>,
         copy_hit: impl FnOnce(&[u8]) -> R,
-        reply: Option<&mut Option<ReplyData>>,
+        mut reply: Option<ReadReply<'_>>,
     ) -> Result<Option<R>, Errno> {
         let timer = crate::observability::LatencyTimer::new(&crate::observability::HIST_READ);
+        let caller = std::cell::LazyCell::new(caller);
+        let caller = || std::borrow::Borrow::<RequestCtx>::borrow(&*caller);
         // Release can remove the table entry after resolution. Read the
         // cache flags from the same entry as the validated engine handle.
         let (resolved_engine_fh, fuse_flags) = self
@@ -6386,51 +6366,73 @@ impl FuseVfsAdapter {
             && self.retains_local_buffered_read(resolved_engine_fh.open_flags, fuse_flags);
         let fixed_page = reply.is_some() && retain && plan.size == 4096
             && plan.offset % 4096 == 0 && self.fixed_host_reader();
-        let probe = if retain {
-            ReadCache::probe(
+        // A hot native read still consumes READ capacity. The cache owns
+        // admission and eviction; the worker sees an immutable range only.
+        // Take the ticket at most once. A hit transferred to the service
+        // never becomes a second cache fill, even if a writer invalidates it.
+        #[cfg(target_os = "linux")]
+        let hosted = retain && resolved_allows_read
+            && reply.as_ref().is_some_and(|request| request.foreground.is_some());
+        #[cfg(not(target_os = "linux"))]
+        let hosted = false;
+        let (mut fill_ticket, repeated_window, recent_fixed_demand) = if hosted {
+            #[cfg(target_os = "linux")]
+            match ReadCache::probe_hosted(
+                &self.page_cache, ino, plan.offset, plan.size, through_eof,
+                || (timer.elapsed(), fixed_page.then(|| timer.started())),
+            ) {
+                Some(ReadProbe::Hit(loan, _)) => {
+                    let ReadReply { reply, foreground: Some((jobs, unique)) } = reply.as_mut().expect("native read")
+                        else { unreachable!("hosted cache hit outside native session") };
+                    jobs.post_hit(self, *unique, ino, fh, lock_owner.unwrap_or(0), plan, request_flags,
+                        caller().clone(), !suppress_atime && self.active_read_atime_policy(),
+                        loan, reply, timer)?;
+                    return Ok(None);
+                }
+                Some(ReadProbe::Miss { ticket, window, recent_fixed_demand }) => (ticket, window, recent_fixed_demand),
+                None => (None, None, None),
+            }
+            #[cfg(not(target_os = "linux"))]
+            unreachable!("hosted cache is Linux-only")
+        } else if retain {
+            match ReadCache::probe(
                 &self.page_cache, ino, plan.offset, plan.size, through_eof, copy_hit,
                 || (timer.elapsed(), fixed_page.then(|| timer.started())),
-            )
-        } else {
-            None
-        };
-        let (fill_ticket, repeated_window, recent_fixed_demand) = match probe {
-            Some(ReadProbe::Hit(data, elapsed)) => {
-                if !suppress_atime && !data.as_ref().is_empty() && self.active_read_atime_policy() {
-                    self.finish_successful_read_atime(ino, caller().borrow());
-                } else {
-                    timer.finish_at(elapsed);
-                }
-                return Ok(Some(data));
-            }
-            Some(ReadProbe::Miss { ticket, window, recent_fixed_demand }) => (ticket, window, recent_fixed_demand),
-            None => (None, None, None),
-        };
-        let eligible_size = plan.size == 128 * 1024 || (256 * 1024..=1024 * 1024).contains(&plan.size);
-
-        if let Some(reply) = reply.filter(|_| {
-            !fuse_direct_io && !posix_direct_io && resolved_allows_read && !resolved_allows_write
-                && (eligible_size || recent_fixed_demand.is_some())
-                && self.fixed_host_reader()
-                && self.block_volume.lock().is_ok_and(|volume| volume.is_none())
-        }) {
-            let repeated_page_fill = fixed_page && repeated_window.is_some() && fill_ticket.is_some();
-            if let Some(start) = self.prepare_host_pinned_read(
-                &resolved_engine_fh, plan.offset, plan.size, true, repeated_page_fill,
             ) {
-                let fill = fill_ticket.map(|ticket| (ticket.into_owned(&self.page_cache), plan, repeated_window));
-                let route = if !eligible_size && recent_fixed_demand == Some(FixedPageDemand::Metadata) {
-                    FixedReadRoute::MetadataBuffered
-                } else {
-                    FixedReadRoute::Buffered
-                };
-                self.start_host_pinned_read(start, fh, route, reply.take().expect("FUSE read reply"), fill, timer);
+                Some(ReadProbe::Hit(data, elapsed)) => {
+                    if !suppress_atime && !data.as_ref().is_empty() && self.active_read_atime_policy() {
+                        self.finish_successful_read_atime(ino, caller());
+                    } else {
+                        timer.finish_at(elapsed);
+                    }
+                    return Ok(Some(data));
+                }
+                Some(ReadProbe::Miss { ticket, window, recent_fixed_demand }) => (ticket, window, recent_fixed_demand),
+                None => (None, None, None),
+            }
+        } else { (None, None, None) };
+        #[cfg(target_os = "linux")]
+        let mut timer = Some(timer);
+        #[cfg(target_os = "linux")]
+        if let Some(ReadReply { reply, foreground: Some((jobs, unique)) }) = reply.as_mut() {
+            if writeback_write_only_cache_fill {
+                // The existing fallback opens O_RDONLY under the request
+                // persona. Retain that loan for the native READ as well.
+                jobs.post_page_fill(self, *unique, ino, fh, lock_owner.unwrap_or(0), plan,
+                    caller().clone(), reply, timer.take().expect("native page-fill timer"))?;
+                return Ok(None);
+            }
+            if resolved_allows_read && self.block_volume.lock().is_ok_and(|volume| volume.is_none())
+                && jobs.post_read(self, *unique, ino, fh, lock_owner.unwrap_or(0), plan, request_flags,
+                    || caller().clone(), !suppress_atime && self.active_read_atime_policy(),
+                    &mut fill_ticket, repeated_window, recent_fixed_demand, reply, &mut timer)?
+            {
                 return Ok(None);
             }
         }
-
-        let caller = caller();
-        let ctx = caller.borrow();
+        #[cfg(target_os = "linux")]
+        let _timer = timer;
+        let ctx = caller();
         let mut has_block_volume = false;
         if !writeback_write_only_cache_fill {
             if let Ok(bv_guard) = self.block_volume.lock() {
@@ -6620,10 +6622,26 @@ impl FuseVfsAdapter {
         data: &[u8],
         flags: WriteDispatchFlags,
     ) -> Result<u32, Errno> {
+        match self.dispatch_write_input(ctx, ino, fh, offset, tidefs_vfs_engine::WriteInput::Borrowed(data), flags)? {
+            WriteCompletion::Written(count) => Ok(count),
+            #[cfg(target_os = "linux")]
+            WriteCompletion::Barrier { .. } => unreachable!("borrowed writes keep their own barrier"),
+        }
+    }
+
+    fn dispatch_write_input(
+        &self, ctx: &RequestCtx, ino: u64, fh: u64, offset: i64,
+        input: tidefs_vfs_engine::WriteInput<'_>, flags: WriteDispatchFlags,
+    ) -> Result<WriteCompletion, Errno> {
+        let data = input.bytes();
         let write_flags = flags.write;
         let request_open_flags = flags.request_open;
         self.check_not_read_only()?;
-        let _timer = crate::observability::LatencyTimer::new(&crate::observability::HIST_WRITE);
+        // The native callback records the full time, including preparation
+        // and any synchronous barrier. Only direct dispatch owns this timer.
+        let _timer = (!flags.host_callback).then(|| {
+            crate::observability::LatencyTimer::new(&crate::observability::HIST_WRITE)
+        });
         self.remember_writeback_inode(ino);
         let resolved_efh = match self.resolve_file_handle(ino, fh, 0) {
             Ok(efh) => Some(efh),
@@ -6838,7 +6856,15 @@ impl FuseVfsAdapter {
                 let result = if let Some(errno) = metadata_error {
                     Err(errno)
                 } else {
-                    match e.write(write_efh, effective_offset as u64, data, ctx) {
+                    let written = match input {
+                        tidefs_vfs_engine::WriteInput::Shared(image) => {
+                            e.write_image(write_efh, effective_offset as u64, image, None, ctx)
+                        }
+                        tidefs_vfs_engine::WriteInput::Borrowed(bytes) => {
+                            e.write(write_efh, effective_offset as u64, bytes, ctx)
+                        }
+                    };
+                    match written {
                         Ok(written) => match usize::try_from(written)
                             .ok()
                             .and_then(|written_len| data.get(..written_len))
@@ -6944,6 +6970,14 @@ impl FuseVfsAdapter {
             if !posix_direct_io || written > 0 {
                 if let Some(datasync) = sync_datasync {
                     drop(write_cache_reconciliation_guard);
+                    #[cfg(target_os = "linux")]
+                    if matches!(input, tidefs_vfs_engine::WriteInput::Shared(_))
+                        && fallback_to_release.is_none() && resolved_efh == Some(sync_efh)
+                    {
+                        // Every dirty projection above has been reconciled.
+                        // Only the real live handle can travel with the reply.
+                        return Ok(WriteCompletion::Barrier { written, datasync });
+                    }
                     let sync_result =
                         self.dispatch_fsync_file_handle(ctx, ino, &sync_efh, datasync);
                     if let Some(fallback) = fallback_to_release.take() {
@@ -6960,12 +6994,14 @@ impl FuseVfsAdapter {
             if written > 0 {
                 self.mark_relatime_read_atime_pending_after_write(ino);
             }
-            Ok(written)
+            Ok(WriteCompletion::Written(written))
         } else {
             let efh = resolved_efh.ok_or(Errno::EBADF)?;
             // Inspect the optional carrier before taking the engine lock.
             // A block-volume barrier takes those locks in that order.
-            let refresh_candidate = flags.host_callback
+            // These mount and request facts remain available while the
+            // serial receiver has taken the foreground table for collection.
+            let ordinary_native = flags.host_callback
                 && self.local_linux_request_flags
                 && !self.guest_transport
                 && !self.force_direct_io
@@ -6974,13 +7010,21 @@ impl FuseVfsAdapter {
                 && !posix_direct_io
                 && !saved_append
                 && !append_requested
-                && self.local_read_retention == LocalReadRetention::Daemon
                 && self.dataset_id == Some(ROOT_DATASET_ID)
+                && write_kind == NodeKind::File;
+            let range_only = ordinary_native
+                && sync_datasync.is_none()
+                && self.writeback_range_tracker.is_none()
+                && self.writeback_page_cache.is_none();
+            let refresh_candidate = ordinary_native
+                && self.local_read_retention == LocalReadRetention::Daemon
                 && self.timestamp_policy == TimestampPolicy::NoAtime
-                && write_kind == NodeKind::File
                 && requested_size <= pre_write_size
-                && !data.is_empty()
+                && !data.is_empty();
+            let no_block_mirror = (range_only || refresh_candidate)
                 && self.block_volume.lock().is_ok_and(|volume| volume.is_none());
+            let range_only = range_only && no_block_mirror;
+            let refresh_candidate = refresh_candidate && no_block_mirror;
             #[cfg(all(test, target_os = "linux"))]
             if refresh_candidate {
                 let interleave = BEFORE_BUFFERED_WRITE.with(|slot| slot.borrow_mut().take());
@@ -7017,7 +7061,9 @@ impl FuseVfsAdapter {
                     } else {
                         current_append.filter(|&flag| flag != saved_append)
                     };
-                    let result = if let Some(append) = append_override {
+                    let result = if let tidefs_vfs_engine::WriteInput::Shared(image) = input {
+                        e.write_image(&efh, effective_offset as u64, image, append_override, ctx)
+                    } else if let Some(append) = append_override {
                         e.write_with_append(&efh, effective_offset as u64, data, append, ctx)
                     } else {
                         e.write(&efh, effective_offset as u64, data, ctx)
@@ -7046,6 +7092,16 @@ impl FuseVfsAdapter {
                                         written,
                                         written_data,
                                     )?;
+                                } else if range_only {
+                                    // The engine owns the bytes. Keep only the
+                                    // existing boundary-tagged dirty range.
+                                    let tracker = self.write_dispatch.lock().unwrap().dirty_page_tracker_arc();
+                                    let _ = tracker.lock().unwrap().mark_dirty(
+                                        ino, effective_offset as u64, u64::from(written),
+                                    );
+                                    self.publish_buffered_write_read_cache(ino, effective_offset as u64, data,
+                                        bounded_end.filter(|_| written as usize == data.len()));
+                                    self.invalidate_inode_metadata_local(ino);
                                 } else {
                                     self.mark_dirty_after_write(
                                         &**e,
@@ -7085,7 +7141,7 @@ impl FuseVfsAdapter {
                 }
             }
 
-            if matches!(write_result, Ok(written) if written > 0) {
+            if !range_only && matches!(write_result, Ok(written) if written > 0) {
                 self.invalidate_inode_metadata_local(ino);
             }
 
@@ -7094,6 +7150,10 @@ impl FuseVfsAdapter {
             if matches!(write_result, Ok(written) if !posix_direct_io || written > 0) {
                 if let Some(datasync) = sync_datasync {
                     drop(write_cache_reconciliation_guard);
+                    #[cfg(target_os = "linux")]
+                    if matches!(input, tidefs_vfs_engine::WriteInput::Shared(_)) {
+                        return Ok(WriteCompletion::Barrier { written: write_result?, datasync });
+                    }
                     self.dispatch_fsync_file(ctx, ino, fh, datasync)?;
                 }
             }
@@ -7102,7 +7162,7 @@ impl FuseVfsAdapter {
                     self.mark_relatime_read_atime_pending_after_write(ino);
                 }
             }
-            write_result
+            write_result.map(WriteCompletion::Written)
         }
     }
 
@@ -7207,14 +7267,7 @@ impl FuseVfsAdapter {
         let mut ds = self.dirty_state.lock().unwrap();
         ds.entry(ino).or_default().mark_dirty(offset, written);
         drop(ds);
-        if let Ok(mut cache) = self.page_cache.lock() {
-            if let Some(end) = bounded_overwrite_end {
-                debug_assert_eq!(end.checked_sub(offset), Some(data.len() as u64));
-                cache.publish_overwrite(ino, offset, data);
-            } else {
-                cache.invalidate(ino);
-            }
-        }
+        self.publish_buffered_write_read_cache(ino, offset, data, bounded_overwrite_end);
         let writeback_cache_aliases_write_page_cache = self
             .writeback_page_cache
             .as_ref()
@@ -7306,6 +7359,17 @@ impl FuseVfsAdapter {
             .lock()
             .unwrap()
             .accept_write(ino, offset, &data[..written as usize]);
+    }
+
+    fn publish_buffered_write_read_cache(&self, ino: u64, offset: u64, data: &[u8], bounded_end: Option<u64>) {
+        if let Ok(mut cache) = self.page_cache.lock() {
+            if let Some(end) = bounded_end {
+                debug_assert_eq!(end.checked_sub(offset), Some(data.len() as u64));
+                cache.publish_overwrite(ino, offset, data);
+            } else {
+                cache.invalidate(ino);
+            }
+        }
     }
 
     fn record_clean_write_through_after_write(
@@ -7915,6 +7979,14 @@ impl FuseVfsAdapter {
         } else {
             Ok(())
         };
+        self.finish_flush(ctx, ino, &efh, lock_owner, flush_result, release_result, write_cache_reconciliation_guard)
+    }
+
+    fn finish_flush(
+        &self, ctx: &RequestCtx, ino: u64, efh: &EngineFileHandle, lock_owner: u64,
+        flush_result: Result<tidefs_vfs_engine::FlushEffect, Errno>, release_result: Result<(), Errno>,
+        write_cache_reconciliation_guard: MutexGuard<'_, ()>,
+    ) -> Result<(), Errno> {
         let unchanged = matches!(flush_result, Ok(tidefs_vfs_engine::FlushEffect::Unchanged))
             && release_result.is_ok();
         let flushed = flush_result.and_then(|effect| {
@@ -7989,7 +8061,14 @@ impl FuseVfsAdapter {
     }
 
     fn capture_file_sync_dirty(&self, inode: InodeId) -> FileSyncDirtyBoundary {
-        let (worker_dirty_tracker, worker_dirty_boundary) = self.take_worker_dirty_boundary();
+        let (worker, token) = self.take_worker_dirty_boundary();
+        self.capture_inode_dirty(inode, worker, token)
+    }
+
+    fn capture_inode_dirty(&self, inode: InodeId,
+        worker_dirty_tracker: Arc<Mutex<crate::workers_writeback::DirtyPageTracker>>,
+        worker_dirty_boundary: crate::workers_writeback::FsyncBoundaryToken,
+    ) -> FileSyncDirtyBoundary {
         let tracked_ranges = self.writeback_range_tracker.as_ref().map_or_else(Vec::new, |tracker| {
             tracker.lock().unwrap().start_inode_writeback(inode)
         });
@@ -8016,9 +8095,22 @@ impl FuseVfsAdapter {
         datasync: bool,
         sync_result: Result<(), Errno>,
     ) -> Result<(), Errno> {
-        let FileSyncDirtyBoundary {
-            inode, worker, worker_boundary, tracked_ranges, dirty_state,
-        } = boundary;
+        let ino = boundary.inode.get();
+        let op = if datasync { "fdatasync" } else { "fsync" };
+        self.finish_inode_projection(boundary, op, sync_result)?;
+        self.writeback_cache_stats.lock().unwrap().record_flush();
+        self.invalidate_inode_metadata_after_engine_write(ino);
+        Ok(())
+    }
+
+    fn finish_directory_dirty(&self, boundary: FileSyncDirtyBoundary, result: Result<(), Errno>) -> Result<(), Errno> {
+        self.finish_inode_projection(boundary, "fsyncdir", result)
+    }
+
+    fn finish_inode_projection(&self, boundary: FileSyncDirtyBoundary,
+        op: &'static str, sync_result: Result<(), Errno>,
+    ) -> Result<(), Errno> {
+        let FileSyncDirtyBoundary { inode, worker, worker_boundary, tracked_ranges, dirty_state } = boundary;
         let ino = inode.get();
         let mut tracker_completion_failed = false;
         if let Some(ref tracker) = self.writeback_range_tracker {
@@ -8037,7 +8129,6 @@ impl FuseVfsAdapter {
                     }
                 }
                 Err(errno) => {
-                    let op = if datasync { "fdatasync" } else { "fsync" };
                     for &(offset, length) in &tracked_ranges {
                         tracker.record_writeback_error(
                             inode,
@@ -8061,8 +8152,6 @@ impl FuseVfsAdapter {
         self.retire_dirty_state_snapshot(ino, &dirty_state);
         self.retire_page_cache_mirrors(ino);
         self.reconcile_writeback_inode_cache(ino);
-        self.writeback_cache_stats.lock().unwrap().record_flush();
-        self.invalidate_inode_metadata_after_engine_write(ino);
         Ok(())
     }
 
@@ -8133,6 +8222,14 @@ impl FuseVfsAdapter {
         // same-inode write path that publishes every adapter projection.
         let _write_cache_reconciliation_guard = self.write_cache_reconciliation.lock(ino);
         let dirty = self.capture_file_sync_dirty(efh.inode_id);
+        self.sync_file_boundary(ctx, efh, datasync, dirty)
+    }
+
+    // Caller holds the same-inode reconciliation gate. Even after an early
+    // hosted seal, revalidate the engine handle and current dirty overlay.
+    fn sync_file_boundary(&self, ctx: &RequestCtx, efh: &EngineFileHandle, datasync: bool,
+        dirty: FileSyncDirtyBoundary) -> Result<(), Errno>
+    {
         let sync_result = (|| {
             self.prepare_file_sync_barrier(ctx, efh, &dirty)?;
 
@@ -8184,67 +8281,13 @@ impl FuseVfsAdapter {
         datasync: bool,
     ) -> Result<(), Errno> {
         let _write_cache_reconciliation_guard = self.write_cache_reconciliation.lock(ino);
-        let (worker_dirty_tracker, worker_dirty_boundary) = self.take_worker_dirty_boundary();
+        let (worker, token) = self.take_worker_dirty_boundary();
         let e = self.engine.lock().unwrap();
         let handle = self.resolve_dir_handle(ino, fh, ctx, &**e)?;
-        let tracked_ranges = self.writeback_range_tracker.as_ref().map_or_else(Vec::new, |tracker| {
-            tracker.lock().unwrap().start_inode_writeback(handle.inode_id)
-        });
-        let dirty_state_snapshot = self
-            .dirty_state
-            .lock()
-            .unwrap()
-            .get(&ino)
-            .cloned()
-            .unwrap_or_default();
-
-        // Directory handles have their own final engine barrier. A fabricated
-        // file handle is not durability authority for directory metadata.
-        let sync_result = e.fsyncdir(&handle, datasync, ctx);
+        let dirty = self.capture_inode_dirty(handle.inode_id, worker, token);
+        let result = e.fsyncdir(&handle, datasync, ctx);
         drop(e);
-
-        let mut tracker_completion_failed = false;
-        if let Some(ref tracker) = self.writeback_range_tracker {
-            let mut tracker = tracker.lock().unwrap();
-            match &sync_result {
-                Ok(()) => {
-                    for &(offset, length) in &tracked_ranges {
-                        if !Self::complete_shared_writeback_range_after_barrier(
-                            &mut tracker,
-                            handle.inode_id,
-                            offset,
-                            length,
-                        ) {
-                            tracker_completion_failed = true;
-                        }
-                    }
-                }
-                Err(errno) => {
-                    for &(offset, length) in &tracked_ranges {
-                        tracker.record_writeback_error(
-                            handle.inode_id,
-                            offset,
-                            length,
-                            format!("adapter fsyncdir barrier failed: {errno:?}"),
-                        );
-                    }
-                }
-            }
-        }
-        sync_result?;
-        if tracker_completion_failed {
-            return Err(Errno::EIO);
-        }
-
-        let directory_ino = handle.inode_id.get();
-        worker_dirty_tracker
-            .lock()
-            .unwrap()
-            .clear_until_boundary(directory_ino, worker_dirty_boundary);
-        self.retire_dirty_state_snapshot(directory_ino, &dirty_state_snapshot);
-        self.retire_page_cache_mirrors(directory_ino);
-        self.reconcile_writeback_inode_cache(directory_ino);
-        Ok(())
+        self.finish_directory_dirty(dirty, result)
     }
 
     /// Dispatch a filesystem-wide syncfs operation.
@@ -8257,40 +8300,8 @@ impl FuseVfsAdapter {
     /// Unlike per-file `fsync`, `syncfs` operates on the entire mount
     /// and does not require a file handle.
     pub fn dispatch_syncfs(&self, ctx: &RequestCtx) -> Result<(), Errno> {
-        let _start = std::time::Instant::now();
-        // The mount-wide barrier owns every reconciliation stripe so no FUSE
-        // write can publish a dirty projection between the snapshots and their
-        // post-barrier retirement.
-        let _write_cache_reconciliation_guards = self.write_cache_reconciliation.lock_all();
-        let (worker_dirty_tracker, worker_dirty_boundary) = self.take_worker_dirty_boundary();
-        let worker_dirty_ranges = worker_dirty_tracker.lock().unwrap().all_dirty_ranges();
-        let dirty_state_snapshots = self.dirty_state.lock().unwrap().clone();
-        let mut dirty_projection_inodes: HashSet<u64> =
-            dirty_state_snapshots.keys().copied().collect();
-        dirty_projection_inodes.extend(worker_dirty_ranges.iter().map(|(ino, _, _)| *ino));
-        dirty_projection_inodes.extend(
-            self.write_page_cache
-                .dirty_pages()
-                .into_iter()
-                .map(|page| page.inode),
-        );
-        if let Some(ref cache) = self.writeback_page_cache {
-            dirty_projection_inodes.extend(cache.dirty_pages().into_iter().map(|page| page.inode));
-        }
-        let tracked_ranges = if let Some(ref tracker) = self.writeback_range_tracker {
-            let mut tracker = tracker.lock().unwrap();
-            let selected = tracker.collect_dirty_ranges();
-            for (inode, ranges) in &selected {
-                for range in ranges {
-                    let _ = tracker.start_writeback_range(*inode, range.offset, range.length);
-                }
-            }
-            selected
-        } else {
-            Vec::new()
-        };
-        dirty_projection_inodes.extend(tracked_ranges.iter().map(|(inode, _)| inode.get()));
-
+        let _guards = self.write_cache_reconciliation.lock_all();
+        let dirty = self.capture_mount_dirty();
         let sync_result = (|| {
             // Mirror every snapshotted regular-file range into the optional
             // block-volume carrier before the final mount-wide engine barrier.
@@ -8298,7 +8309,7 @@ impl FuseVfsAdapter {
                 let mut block_volume = self.block_volume.lock().unwrap();
                 if let Some(block_volume) = block_volume.as_mut() {
                     let engine = self.engine.lock().unwrap();
-                    for (&ino, ranges) in &dirty_state_snapshots {
+                    for (&ino, ranges) in &dirty.snapshots {
                         let attr = engine.getattr(InodeId::new(ino), None, ctx)?;
                         if attr.kind != NodeKind::File {
                             continue;
@@ -8361,6 +8372,51 @@ impl FuseVfsAdapter {
             engine.syncfs(ctx)
         })();
 
+        self.finish_mount_dirty(dirty, sync_result)
+    }
+
+    // Capture and completion run under all reconciliation stripes. Across
+    // a hosted wait the adapter orders conflicting writes behind this cut.
+    fn capture_mount_dirty(&self) -> MountSyncDirtyBoundary {
+        let started = std::time::Instant::now();
+        let (worker_dirty_tracker, worker_dirty_boundary) = self.take_worker_dirty_boundary();
+        let worker_dirty_ranges = worker_dirty_tracker.lock().unwrap().all_dirty_ranges();
+        let dirty_state_snapshots = self.dirty_state.lock().unwrap().clone();
+        let mut dirty_projection_inodes: HashSet<u64> =
+            dirty_state_snapshots.keys().copied().collect();
+        dirty_projection_inodes.extend(worker_dirty_ranges.iter().map(|(ino, _, _)| *ino));
+        dirty_projection_inodes.extend(
+            self.write_page_cache
+                .dirty_pages()
+                .into_iter()
+                .map(|page| page.inode),
+        );
+        if let Some(ref cache) = self.writeback_page_cache {
+            dirty_projection_inodes.extend(cache.dirty_pages().into_iter().map(|page| page.inode));
+        }
+        let tracked_ranges = if let Some(ref tracker) = self.writeback_range_tracker {
+            let mut tracker = tracker.lock().unwrap();
+            let selected = tracker.collect_dirty_ranges();
+            for (inode, ranges) in &selected {
+                for range in ranges {
+                    let _ = tracker.start_writeback_range(*inode, range.offset, range.length);
+                }
+            }
+            selected
+        } else {
+            Vec::new()
+        };
+        dirty_projection_inodes.extend(tracked_ranges.iter().map(|(inode, _)| inode.get()));
+
+        MountSyncDirtyBoundary {
+            started, worker: worker_dirty_tracker, worker_boundary: worker_dirty_boundary,
+            snapshots: dirty_state_snapshots, inodes: dirty_projection_inodes, tracked: tracked_ranges,
+        }
+    }
+
+    fn finish_mount_dirty(&self, dirty: MountSyncDirtyBoundary, sync_result: Result<(), Errno>) -> Result<(), Errno> {
+        let MountSyncDirtyBoundary { started, worker: worker_dirty_tracker, worker_boundary: worker_dirty_boundary,
+            snapshots: dirty_state_snapshots, inodes: dirty_projection_inodes, tracked: tracked_ranges } = dirty;
         let mut tracker_completion_failed = false;
         if let Some(ref tracker) = self.writeback_range_tracker {
             let mut tracker = tracker.lock().unwrap();
@@ -8429,7 +8485,7 @@ impl FuseVfsAdapter {
         }
 
         self.writeback_cache_stats.lock().unwrap().record_flush();
-        crate::observability::HIST_SYNCFS.record(_start.elapsed());
+        crate::observability::HIST_SYNCFS.record(started.elapsed());
         Ok(())
     }
 
@@ -8960,17 +9016,27 @@ impl FuseVfsAdapter {
         lock_owner: Option<u64>,
         flush: bool,
     ) -> Result<(), Errno> {
+        self.release_with_duty(ino, fh, flags, lock_owner, flush, ReleaseDuty::Normal)
+    }
+
+    fn release_with_duty(&mut self, ino: u64, fh: u64, flags: u32,
+        lock_owner: Option<u64>, flush: bool, duty: ReleaseDuty,
+    ) -> Result<(), Errno> {
         // Close may push bytes toward the engine and remove the last handle.
         // Keep both actions ordered with same-inode dirty publication, but do
         // not treat this weaker flush as the final durability boundary.
         let _write_cache_reconciliation_guard = self.write_cache_reconciliation.lock(ino);
-        let mut release_error = None;
-        let mut release_flush_succeeded = false;
+        if self.file_handles.lock().unwrap().handles.get(&fh).is_some_and(|row| row.inode != ino) {
+            // Writeback tolerates absence, not another inode's descriptor.
+            return Err(Errno::EBADF);
+        }
+        let mut release_error = (duty == ReleaseDuty::Expired).then_some(Errno::EIO);
+        let mut release_flush_attempted = false;
         // If the kernel requested flush-on-close and the inode has
         // dirty pages tracked by the adapter writeback layer,
         // trigger writeback before releasing the handle.
         // Clean inodes short-circuit without initiating engine writeback.
-        if flush {
+        if duty == ReleaseDuty::Normal && flush {
             let mut fallback_to_release = None;
             let efh = match self.resolve_file_handle(ino, fh, lock_owner.unwrap_or(0)) {
                 Ok(efh) => efh,
@@ -8997,7 +9063,8 @@ impl FuseVfsAdapter {
                 || (flags & libc::O_DIRECT as u32) != 0;
             if has_dirty_owners || direct_flush {
                 let e = self.engine.lock().unwrap();
-                match e.flush(
+                release_flush_attempted = true;
+                if let Err(errno) = e.flush(
                     &efh,
                     &RequestCtx {
                         uid: 0,
@@ -9007,8 +9074,7 @@ impl FuseVfsAdapter {
                         groups: vec![0],
                     },
                 ) {
-                    Ok(()) => release_flush_succeeded = true,
-                    Err(errno) => release_error = Some(errno),
+                    release_error = Some(errno);
                 }
             }
             if let Some(fallback) = fallback_to_release.take() {
@@ -9037,7 +9103,7 @@ impl FuseVfsAdapter {
                 },
                 // An unknown writeback handle may trigger reconciliation,
                 // but cannot consume a real reference or pending unlink.
-                Err(Errno::EBADF) if self.writeback_cache_enabled => {
+                Err(Errno::EBADF) if self.writeback_cache_enabled && handle.is_none() => {
                     (handle, None, table.open_ref_count(ino) == 0, false)
                 }
                 Err(errno) => return Err(errno),
@@ -9072,8 +9138,8 @@ impl FuseVfsAdapter {
         if is_last_close {
             self.mmap_coherency.deregister(ino);
         }
-        if is_last_close || (!removed_registered_handle && self.writeback_cache_enabled) {
-            if !release_flush_succeeded && self.inode_has_dirty_owners(ino) {
+        if duty == ReleaseDuty::Normal && (is_last_close || (!removed_registered_handle && self.writeback_cache_enabled)) {
+            if !release_flush_attempted && self.inode_has_dirty_owners(ino) {
                 let e = self.engine.lock().unwrap();
                 let flush_ctx = RequestCtx {
                     uid: 0,
@@ -9122,7 +9188,15 @@ impl FuseVfsAdapter {
         // The engine.release() contract requires the caller to have
         // completed or cancelled all pending operations before release,
         // which is satisfied here by flushing above when requested.
-        if let Some(efh) = efh.as_ref() {
+        if let Some(efh) = efh.as_ref().filter(|_| matches!(duty, ReleaseDuty::Expired | ReleaseDuty::ReadOnly)) {
+            // Neither e.flush nor ordinary e.release is safe: the latter
+            // may publish an orphan. Dirty and orphan debt stay with the
+            // owner; registration and lock cleanup still happen once.
+            if let Err(errno) = self.engine.lock().unwrap().abandon_release(efh) {
+                release_error.get_or_insert(errno);
+            }
+        }
+        if let Some(efh) = efh.as_ref().filter(|_| duty == ReleaseDuty::Normal) {
             let e = self.engine.lock().unwrap();
             // Capture the engine's final metadata after writeback, before
             // release can remove the inode. A lookup does not pin its data.
@@ -9164,7 +9238,7 @@ impl FuseVfsAdapter {
                 }
             }
         }
-        if self.writeback_cache_enabled {
+        if duty == ReleaseDuty::Normal && self.writeback_cache_enabled {
             if let Some(open_flags) = release_read_open_flags {
                 let ctx = Self::system_request_ctx();
                 self.maybe_update_atime_for_read_handle(ino, open_flags, &ctx);
@@ -9177,7 +9251,7 @@ impl FuseVfsAdapter {
         }
 
         if last_unlinked {
-            if release_error.is_none() {
+            if duty == ReleaseDuty::Normal && release_error.is_none() {
                 self.invalidate_caches_after_inode_data_unreachable(ino);
             } else {
                 // The adapter retired the last handle. Reject stale read
@@ -9190,15 +9264,16 @@ impl FuseVfsAdapter {
         // Per FUSE protocol, close() releases locks; release() is
         // the callback that fires when the last handle is closed.
         if let Some(lock_owner) = lock_owner {
-            // Best-effort engine unlock.
-            let unlock_spec = LockSpec {
-                typ: F_UNLCK,
-                whence: 0,
-                start: 0,
-                end: u64::MAX,
-                pid: 0,
-            };
-            {
+            // Native FUSE acquisitions use DaemonLockDispatch. A cleanup-
+            // only release must not re-enter the Pool through engine SETLK.
+            if duty == ReleaseDuty::Normal {
+                let unlock_spec = LockSpec {
+                    typ: F_UNLCK,
+                    whence: 0,
+                    start: 0,
+                    end: u64::MAX,
+                    pid: 0,
+                };
                 let e = self.engine.lock().unwrap();
                 let _ = e.setlk(
                     InodeId::new(ino),
@@ -9286,7 +9361,7 @@ impl FuseVfsAdapter {
         if self.read_only || self.timestamp_policy == TimestampPolicy::NoAtime {
             return;
         }
-        let force_relatime = self.take_relatime_read_atime_pending(ino);
+        let force_relatime = self.has_relatime_read_atime_pending(ino);
         if self.writeback_cache_enabled
             && self.timestamp_policy == TimestampPolicy::RelativeAtime
             && !force_relatime
@@ -9299,6 +9374,7 @@ impl FuseVfsAdapter {
             self.record_read_access_and_sync(ino, ctx)
         };
         if result.is_ok() {
+            if force_relatime { self.take_relatime_read_atime_pending(ino); }
             self.invalidate_atime_caches_after_read(ino);
         }
     }
@@ -10605,6 +10681,55 @@ impl crate::fuse_posix_lock::FusePosixLockDispatch for FuseVfsAdapter {
 }
 
 impl Filesystem for FuseVfsAdapter {
+    #[cfg(target_os = "linux")]
+    fn native_max_write(&self) -> Option<u32> {
+        self.foreground.as_ref().map(|_| tidefs_local_object_store::host_io::MAX_IMAGE as u32)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn native_ready(&self, queue: fuser::NativeQueue) -> bool {
+        self.foreground.as_ref().is_none_or(|jobs| jobs.ready(queue))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn reserve_native_write(&mut self) -> bool {
+        self.foreground.as_mut().is_none_or(foreground::Requests::reserve_write)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn finish_native_write(&mut self) {
+        if let Some(jobs) = &mut self.foreground { jobs.finish_write(); }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn defer_mutations(&self) -> bool {
+        self.foreground.as_ref().is_some_and(|jobs| jobs.defer_mutations(self.read_only))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn defer_namespace_views(&self) -> bool {
+        self.foreground.as_ref().is_some_and(foreground::Requests::renaming)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn completion_sources(&self) -> fuser::CompletionSources<'_> {
+        self.foreground.as_ref().map(foreground::Requests::sources).unwrap_or_default()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn interrupt_pending(&mut self, unique: u64) -> bool {
+        self.foreground.as_mut().is_some_and(|jobs| jobs.interrupt(unique))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn complete_ready(&mut self, ready: fuser::CompletionReady) -> std::io::Result<()> {
+        if let Some(mut jobs) = self.foreground.take() {
+            jobs.collect(self, ready);
+            self.foreground = Some(jobs);
+        }
+        Ok(())
+    }
+
     fn request_demand(&self) -> Option<Arc<AtomicBool>> {
         self.request_demand.clone()
     }
@@ -10711,12 +10836,9 @@ impl Filesystem for FuseVfsAdapter {
 
     fn destroy(&mut self) -> Result<(), i32> {
         #[cfg(target_os = "linux")]
+        if let Some(jobs) = self.foreground.take() { jobs.stop(self); }
+        #[cfg(target_os = "linux")]
         self.directory_cache_policy.store(0, Ordering::Release);
-        // The FUSE loop will admit no more jobs. Let the captured member
-        // view and reply finish before dropping the mounted engine.
-        for done in self.fixed_read_completion.get_mut().unwrap().iter_mut().filter_map(Option::take) {
-            done.wait();
-        }
         // Step 1: stop deferred advisory-lock waits before tearing down the
         // carrier. Reset wakes registered waiters; the shutdown flag makes
         // each worker answer EINTR instead of reacquiring against discarded
@@ -11022,6 +11144,19 @@ impl Filesystem for FuseVfsAdapter {
             req.pid(),
             flags,
         );
+        #[cfg(target_os = "linux")]
+        if self.foreground.is_some() {
+            match self.prepare_hosted_rename(&ctx, parent, name.as_bytes(), newparent, newname.as_bytes(), flags) {
+                Ok(Some(edit)) => {
+                    let mut jobs = self.foreground.take().expect("hosted rename carrier");
+                    jobs.rename(req.unique(), self, edit, reply);
+                    self.foreground = Some(jobs);
+                    return;
+                }
+                Ok(None) => {}
+                Err(errno) => return reply.reply_errno(errno),
+            }
+        }
         let result = self.dispatch_rename_entry_with_outcome(
             &ctx,
             parent,
@@ -11132,20 +11267,19 @@ impl Filesystem for FuseVfsAdapter {
                 self.signature_cache.refresh(stats);
             }
         }
-        // The request flag is only a shortcut. Admission checks the saved
-        // handle and direct-I/O flags before moving the reply off-thread.
-        if flags & libc::O_DIRECT != 0 {
-            if let Some(start) = self.prepare_host_pinned_direct_read(ino, fh, offset, size, lock_owner) {
-                let timer = crate::observability::LatencyTimer::new(&crate::observability::HIST_READ);
-                self.start_host_pinned_read(start, fh, FixedReadRoute::Direct, reply, None, timer);
-                return;
-            }
-        }
+        #[cfg(target_os = "linux")]
+        let mut jobs = self.foreground.take();
         let mut reply = Some(reply);
         let result = self.dispatch_read_reply(
             || Self::ctx_from_req(req), ino, fh, offset, size, Some(flags), lock_owner,
-            |bytes| req.copy_for_reply(bytes), Some(&mut reply),
+            |bytes| req.copy_for_reply(bytes), Some(ReadReply {
+                reply: &mut reply,
+                #[cfg(target_os = "linux")]
+                foreground: jobs.as_mut().map(|jobs| (jobs, req.unique())),
+            }),
         );
+        #[cfg(target_os = "linux")]
+        { self.foreground = jobs; }
         if let Some(reply) = reply {
             match result {
                 Ok(data) => reply.data(&data.expect("inline FUSE read data")),
@@ -11222,6 +11356,16 @@ impl Filesystem for FuseVfsAdapter {
             return;
         }
 
+        #[cfg(target_os = "linux")]
+        if !data.is_empty() {
+            if let Some(mut jobs) = self.foreground.take() {
+                jobs.post_write(self, req.unique(), ino, fh, offset, data,
+                    WriteDispatchFlags { write: write_flags, request_open: flags as u32, host_callback: true },
+                    ctx, reply, _start);
+                self.foreground = Some(jobs);
+                return;
+            }
+        }
         let result = self.dispatch_write_with_request_flags(
             &ctx,
             ino,
@@ -11267,6 +11411,14 @@ impl Filesystem for FuseVfsAdapter {
             Self::classify_fuse_flush(req.unique(), ino, fh, req.uid(), req.gid(), req.pid());
         let _start = std::time::Instant::now();
         let ctx = Self::ctx_from_req(req);
+        #[cfg(target_os = "linux")]
+        if !self.read_only {
+            if let Some(mut jobs) = self.foreground.take() {
+                jobs.flush(self, req.unique(), ino, fh, lock_owner, ctx, reply, _start);
+                self.foreground = Some(jobs);
+                return;
+            }
+        }
         match self.dispatch_flush(&ctx, ino, fh, lock_owner) {
             Ok(()) => {
                 crate::observability::HIST_FLUSH.record(_start.elapsed());
@@ -11296,11 +11448,12 @@ impl Filesystem for FuseVfsAdapter {
         }
         let _p5_02 =
             Self::classify_fuse_release(_req.unique(), ino, fh, _req.uid(), _req.gid(), _req.pid());
-        let completion = self.fixed_read_completion.get_mut().unwrap();
-        for slot in completion.iter_mut() {
-            if slot.as_ref().is_some_and(|job| job.fh == fh) {
-                slot.take().expect("matching read completion").wait();
-            }
+        #[cfg(target_os = "linux")]
+        if self.foreground.is_some() {
+            let mut jobs = self.foreground.take().expect("pending native file requests");
+            jobs.defer_release(self, _req.unique(), ino, fh, flags as u32, lock_owner, flush, reply);
+            self.foreground = Some(jobs);
+            return;
         }
         let result = self.dispatch_release(ino, fh, flags as u32, lock_owner, flush);
         reply_empty_ok_or_errno(reply, result);
@@ -11333,6 +11486,13 @@ impl Filesystem for FuseVfsAdapter {
         }
         let _start = std::time::Instant::now();
         let ctx = Self::ctx_from_req(req);
+        #[cfg(target_os = "linux")]
+        if self.foreground.is_some() {
+            let mut jobs = self.foreground.take().expect("pending native file requests");
+            jobs.start_sync(self, req.unique(), ino, fh, datasync, ctx, reply, _start);
+            self.foreground = Some(jobs);
+            return;
+        }
         let (op, hist): (&'static str, &crate::observability::LatencyHistogram) = if datasync {
             ("fdatasync", &crate::observability::HIST_FDATASYNC)
         } else {
@@ -11470,6 +11630,11 @@ impl Filesystem for FuseVfsAdapter {
         // request for the multi-pool dispatch seam.
         let _p5_02 =
             Self::classify_fuse_releasedir(req.unique(), ino, req.uid(), req.gid(), req.pid());
+        #[cfg(target_os = "linux")]
+        if let Some(jobs) = &mut self.foreground {
+            jobs.releasedir(req.unique(), fh, reply);
+            return;
+        }
         reply_empty_ok_or_errno(reply, self.dispatch_releasedir(fh));
     }
 
@@ -11488,6 +11653,11 @@ impl Filesystem for FuseVfsAdapter {
         let _p5_02 =
             Self::classify_fuse_fsyncdir(req.unique(), ino, fh, req.uid(), req.gid(), req.pid());
         let ctx = Self::ctx_from_req(req);
+        #[cfg(target_os = "linux")]
+        if let Some(jobs) = &mut self.foreground {
+            jobs.syncdir(req.unique(), ino, fh, datasync, ctx, reply);
+            return;
+        }
         reply_empty_ok_or_errno(reply, self.dispatch_fsyncdir(&ctx, ino, fh, datasync));
     }
 
@@ -12076,6 +12246,11 @@ impl Filesystem for FuseVfsAdapter {
         }
         let _p5_02 = Self::classify_fuse_syncfs(req.unique(), 1, req.uid(), req.gid(), req.pid());
         let ctx = Self::ctx_from_req(req);
+        #[cfg(target_os = "linux")]
+        if let Some(jobs) = &mut self.foreground {
+            jobs.syncfs(req.unique(), ctx, reply);
+            return;
+        }
         reply_empty_ok_or_errno(reply, self.dispatch_syncfs(&ctx));
     }
 
@@ -20855,6 +21030,53 @@ mod tests {
                 .expect("read after release with flush")
         };
         assert_eq!(data, b"release-flush-true-data");
+    }
+
+    #[test]
+    fn terminal_release_drops_exact_handle_and_lock_but_leaves_orphan() {
+        for expired in [true, false] {
+            let mut fixture = adapter_fixture();
+            let ctx = root_ctx();
+            let root = fixture.adapter.engine.lock().unwrap().get_root_inode(&ctx).unwrap();
+            let created = fixture.adapter.dispatch_create_entry(
+                &ctx, root.get(), b"terminal-release", 0o644, libc::O_RDWR as u32,
+            ).unwrap();
+            let inode = created.attr.inode_id;
+            let ino = inode.get();
+            let fh = created.adapter_fh;
+            let engine_fh = fixture.adapter.resolve_file_handle(ino, fh, 0).unwrap();
+            fixture.adapter.dispatch_write(&ctx, ino, fh, 0, &[0x35; 4096], 0).unwrap();
+            fixture.adapter.dispatch_unlink_entry(&ctx, root.get(), b"terminal-release").unwrap();
+            let (owner, other) = (18, 19);
+            fixture.adapter.lock_dispatch.lock().unwrap().setlk_by_value(
+                ino, owner, 0, 4095, libc::F_WRLCK as u32, 123,
+            ).unwrap();
+            let duty = if expired { ReleaseDuty::Expired } else { ReleaseDuty::ReadOnly };
+            assert_eq!(fixture.adapter.release_with_duty(ino, fh, 0, Some(owner), true, duty),
+                if expired { Err(Errno::EIO) } else { Ok(()) });
+            assert_eq!(fixture.adapter.resolve_file_handle(ino, fh, 0), Err(Errno::EBADF));
+            let e = fixture.adapter.engine.lock().unwrap();
+            assert_eq!(e.handle_incarnation(&engine_fh), Err(Errno::EBADF));
+            assert_eq!(e.getattr(inode, None, &ctx).unwrap().posix.nlink, 0);
+            drop(e);
+            assert!(fixture.adapter.inode_has_dirty_owners(ino));
+            fixture.adapter.lock_dispatch.lock().unwrap().setlk_by_value(
+                ino, other, 0, 4095, libc::F_WRLCK as u32, 124,
+            ).unwrap();
+        }
+    }
+
+    #[test]
+    fn writeback_release_rejects_an_occupied_handle_for_another_inode() {
+        let mut fixture = adapter_fixture_with_writeback_cache();
+        let ctx = root_ctx();
+        let (first, _, _) = create_adapter_file_handle(&fixture.adapter, &ctx,
+            b"release-first", libc::O_RDWR as u32);
+        let (second, reused, actual) = create_adapter_file_handle(&fixture.adapter, &ctx,
+            b"release-second", libc::O_RDWR as u32);
+        assert_eq!(fixture.adapter.dispatch_release(first.get(), reused, 0, None, true), Err(Errno::EBADF));
+        assert_eq!(fixture.adapter.resolve_file_handle(second.get(), reused, 0), Ok(actual));
+        assert!(fixture.adapter.engine.lock().unwrap().handle_incarnation(&actual).is_ok());
     }
 
     #[test]
@@ -31435,6 +31657,75 @@ mod tests {
             .dispatch_read(&ctx, inode.get(), fh, 2048, payload.len() as u32, None)
             .expect("cross-extent readback");
         assert_eq!(readback, payload);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn native_buffered_write_uses_only_the_boundary_tagged_range() {
+        let AdapterFixture { adapter, _root } = adapter_fixture();
+        let mut adapter = adapter.with_local_linux_request_flags()
+            .with_dataset_id(ROOT_DATASET_ID).with_local_read_cache_retention(false)
+            .with_timestamp_policy(TimestampPolicy::RelativeAtime)
+            .with_writeback_cache_disabled();
+        // Native completion invokes dispatch_write_input with H taken out.
+        assert!(adapter.foreground.is_none());
+        let ctx = root_ctx();
+        let (inode, fh, _) = create_adapter_file_handle(&adapter, &ctx, b"native-range", libc::O_RDWR as u32);
+        let ino = inode.get();
+        let flags = WriteDispatchFlags { write: 0, request_open: libc::O_RDWR as u32, host_callback: true };
+        let put = |adapter: &FuseVfsAdapter, byte| {
+            let image = tidefs_vfs_engine::WriteImage::new(vec![byte; 4096].into_boxed_slice());
+            assert!(matches!(adapter.dispatch_write_input(&ctx, ino, fh, 0,
+                tidefs_vfs_engine::WriteInput::Shared(&image), flags), Ok(WriteCompletion::Written(4096))));
+        };
+        let tracker = adapter.write_dispatch.lock().unwrap().dirty_page_tracker_arc();
+        put(&adapter, 0x31);
+        assert_eq!(tracker.lock().unwrap().all_dirty_ranges(), vec![(ino, 0, 4096)]);
+        assert!(!adapter.dirty_state.lock().unwrap().contains_key(&ino));
+        assert!(!adapter.write_page_cache.has_dirty_pages_for_inode(ino));
+        assert!(!adapter.writeback_cache.lock().unwrap().is_dirty(ino).unwrap_or(false));
+        assert!(adapter.write_dispatch.lock().unwrap().dirty_scheduler().is_empty());
+        assert!(adapter.has_relatime_read_atime_pending(ino));
+
+        adapter.dispatch_flush(&ctx, ino, fh, 0).unwrap();
+        assert!(adapter.inode_has_dirty_owners(ino));
+        let prior = adapter.capture_file_sync_dirty(inode);
+        assert_eq!(adapter.finish_file_sync_dirty(prior, false, Err(Errno::EIO)), Err(Errno::EIO));
+        assert!(adapter.inode_has_dirty_owners(ino));
+        let prior = adapter.capture_file_sync_dirty(inode);
+        put(&adapter, 0x32);
+        adapter.finish_file_sync_dirty(prior, false, Ok(())).unwrap();
+        assert!(adapter.inode_has_dirty_owners(ino), "an older cut cleared the same range rewritten later");
+        adapter.dispatch_fsync_file(&ctx, ino, fh, false).unwrap();
+        assert!(!adapter.inode_has_dirty_owners(ino));
+        assert_eq!(adapter.dispatch_read(&ctx, ino, fh, 0, 4096, None).unwrap(), vec![0x32; 4096]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn native_mmap_write_without_optional_writeback_keeps_legacy_mirrors() {
+        let AdapterFixture { adapter, _root } = adapter_fixture();
+        let adapter = adapter.with_local_linux_request_flags()
+            .with_dataset_id(ROOT_DATASET_ID).with_local_read_cache_retention(false)
+            .with_writeback_cache_disabled();
+        let ctx = root_ctx();
+        let (inode, fh, _) = create_adapter_file_handle(&adapter, &ctx, b"mmap-range", libc::O_RDWR as u32);
+        let ino = inode.get();
+        let flags = WriteDispatchFlags { write: FUSE_WRITE_CACHE, request_open: libc::O_RDWR as u32, host_callback: true };
+        assert_eq!(adapter.dispatch_write_with_request_flags(&ctx, ino, fh, 0, &[0x35; 4096], flags), Ok(4096));
+        assert!(adapter.dirty_state.lock().unwrap().contains_key(&ino));
+        assert!(adapter.write_page_cache.has_dirty_pages_for_inode(ino));
+        assert!(!adapter.write_dispatch.lock().unwrap().dirty_scheduler().is_empty());
+    }
+
+    #[test]
+    fn replacement_inventory_keeps_a_worker_only_dirty_inode() {
+        let fixture = adapter_fixture();
+        let replacement = fixture.adapter.dataset_replacement_handle();
+        let ino = 9999;
+        assert!(!replacement.tracked_inodes().contains_key(&ino));
+        replacement.worker_dirty_tracker.lock().unwrap().mark_dirty(ino, 0, 4096).unwrap();
+        assert!(replacement.tracked_inodes().contains_key(&ino));
     }
 
     #[test]

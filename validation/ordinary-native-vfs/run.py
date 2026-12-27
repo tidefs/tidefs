@@ -12,6 +12,9 @@ import time
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from raw_inventory_probe import span_tip
+
 RAW_CHOICE_BYTES = 216
 FILESYSTEM_AUTHENTICATED_ROOT_BYTES = 224
 
@@ -1931,7 +1934,9 @@ if reuse_empty_only:
     desc = u64(image, slots[0] + 16)
     start = u64(image, desc + 16)
     epoch = u64(image, desc + 8)
-    assert image[desc:desc + 8] == b'TFRAWDES' and u64(image, desc + 72) > 0 and epoch > 1
+    with disk.open('rb') as member:
+        inventory = span_tip(member.fileno(), image[slots[0]:slots[0] + 88])
+    assert inventory.kind == 'full' and inventory.offset == desc and inventory.generation == epoch, inventory
     assert prior[:8] == b'VLOSREC1' and u64(prior, 88) < epoch
     stop = image[start:start + 96]
     assert stop != bytes(96) and (stop[:8] != b'VLOSREC1' or u64(stop, 88) != epoch)
@@ -2062,8 +2067,9 @@ def native_ingest_reclaim_refusal():
         assert u64(left, 8) == u64(prior, 8) + 1 and prior == seal(prior[:56])
         at = u64(left, 16)
         descriptor = os.pread(f.fileno(), 144, at)
+        inventory = span_tip(f.fileno(), left)
     assert descriptor.startswith(b'TFRAWDES') and descriptor == seal(descriptor[:112])
-    assert u64(descriptor, 72) > 0 and descriptor[32:72] == prior[16:56]
+    assert inventory.kind == 'full' and descriptor[32:72] == prior[16:56], inventory
     assert left[24:56] == descriptor[112:]
     marked = seal(b'TFRAWRCM' + descriptor[8:112])
     selected = seal(left[:24] + marked[112:])

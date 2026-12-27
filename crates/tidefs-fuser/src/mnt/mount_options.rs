@@ -14,6 +14,9 @@ pub enum MountOption {
     /// Allows passing an option which is not otherwise supported in these enums
     #[allow(clippy::upper_case_acronyms)]
     CUSTOM(String),
+    /// Maximum size of a READ requested by the Linux kernel, in bytes.
+    #[cfg(target_os = "linux")]
+    MaxRead(u32),
 
     /* Parameterless options */
     /// Allow all users to access files on this filesystem. By default access is restricted to the
@@ -69,6 +72,16 @@ pub enum MountOption {
     to libfuse, and not part of the kernel ABI */
 }
 
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn native_read_limit_reaches_both_mount_backends() {
+    let option = MountOption::MaxRead(524288);
+    assert!(matches!(option_group(&option), MountOptionGroup::KernelOption));
+    assert!(is_driver_mount_option(&option));
+    assert!(is_fusermount_mount_option(&option));
+    assert_eq!(option_to_string(&option), "max_read=524288");
+}
+
 pub(crate) fn is_driver_mount_option(option: &MountOption) -> bool {
     !matches!(option, MountOption::WritebackCache)
 }
@@ -100,6 +113,8 @@ pub(crate) fn option_group(option: &MountOption) -> MountOptionGroup {
         MountOption::FSName(_) => MountOptionGroup::Fusermount,
         MountOption::Subtype(_) => MountOptionGroup::Fusermount,
         MountOption::CUSTOM(_) => MountOptionGroup::KernelOption,
+        #[cfg(target_os = "linux")]
+        MountOption::MaxRead(_) => MountOptionGroup::KernelOption,
         MountOption::AutoUnmount => MountOptionGroup::Fusermount,
         MountOption::AllowOther => MountOptionGroup::KernelOption,
         MountOption::Dev => MountOptionGroup::KernelFlag,
@@ -211,6 +226,8 @@ fn conflicts_with(option: &MountOption) -> Vec<MountOption> {
         MountOption::FSName(_) => vec![],
         MountOption::Subtype(_) => vec![],
         MountOption::CUSTOM(_) => vec![],
+        #[cfg(target_os = "linux")]
+        MountOption::MaxRead(_) => vec![],
         MountOption::AllowOther => vec![MountOption::AllowRoot],
         MountOption::AllowRoot => vec![MountOption::AllowOther],
         MountOption::AutoUnmount => vec![],
@@ -258,6 +275,8 @@ pub fn option_to_string(option: &MountOption) -> String {
         MountOption::FSName(name) => format!("fsname={name}"),
         MountOption::Subtype(subtype) => format!("subtype={subtype}"),
         MountOption::CUSTOM(value) => value.to_string(),
+        #[cfg(target_os = "linux")]
+        MountOption::MaxRead(value) => format!("max_read={value}"),
         MountOption::AutoUnmount => "auto_unmount".to_string(),
         MountOption::AllowOther => "allow_other".to_string(),
         // AllowRoot is implemented by allowing everyone access and then restricting to

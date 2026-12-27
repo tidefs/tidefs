@@ -50,21 +50,24 @@ impl MountedReplyFixture {
 
 impl Filesystem for MountedReplyFixture {
     fn completion_sources(&self) -> CompletionSources<'_> {
-        CompletionSources {
-            read: None,
-            write: self.pending.as_ref().and_then(|_| self.sync_timeout.is_none().then(|| self.wake.as_fd())),
+        let mut sources = CompletionSources {
             deadline: self.deadline,
+            ..Default::default()
+        };
+        if self.pending.is_some() && self.sync_timeout.is_none() {
+            sources.write[0] = Some(self.wake.as_fd());
         }
+        sources
     }
 
     fn complete_ready(&mut self, ready: CompletionReady) -> io::Result<()> {
         if ready.expired {
-            assert_eq!(ready, CompletionReady { read: false, write: false, expired: true });
+            assert_eq!(ready, CompletionReady { disconnected: false, read: 0, write: 0, expired: true });
             assert!(self.deadline.take().is_some_and(|deadline| Instant::now() >= deadline));
             self.pending.take().expect("deadline without a parked reply").error(libc::ETIMEDOUT);
             return Ok(());
         }
-        assert_eq!(ready, CompletionReady { read: false, write: true, expired: false });
+        assert_eq!(ready, CompletionReady { disconnected: false, read: 0, write: 1, expired: false });
         self.wake.recv(&mut [0])?;
         let result = self.completed.try_recv().map_err(io::Error::other)?;
         let reply = self.pending.take().expect("completion without a parked reply");

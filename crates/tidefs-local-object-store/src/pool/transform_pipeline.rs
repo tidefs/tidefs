@@ -30,7 +30,9 @@
 //! ```
 
 use crate::compress::{CompressionAlgorithm, CompressionConfig};
-use crate::encrypt::{decrypt_object, encrypt_object, EncryptionConfig};
+use crate::encrypt::{decrypt_with_budget, encrypt_object, encrypt_with_budget, EncryptionConfig};
+use crate::worker_budget::WorkerBudget;
+use crate::primitives;
 use crate::{ObjectKey, Result, StoreError};
 
 // ---------------------------------------------------------------------------
@@ -183,21 +185,32 @@ impl TransformPipelineAuthority {
         plaintext: &[u8],
         _dedup_decision: &DedupDecision,
     ) -> Result<(Vec<u8>, StoredFrameMetadata)> {
-        // Stage 1: compression frame
-        let (compressed, compression_decision) = self.compress_stage(plaintext);
+        self.write_frame_with_budget(&WorkerBudget::unlimited(), plaintext, _dedup_decision)
+    }
 
-        // Stage 2: encryption frame
-        let (encrypted, encrypted_flag) = self.encrypt_stage(&compressed);
-
-        // Stage 3: checksum over the exact stored frame
-        let checksum = *blake3::hash(&encrypted).as_bytes();
+    /// Use the importing Pool's shared admission ledger for each stage.
+    pub fn write_frame_with_budget(
+        &self,
+        budget: &WorkerBudget,
+        plaintext: &[u8],
+        _dedup_decision: &DedupDecision,
+    ) -> Result<(Vec<u8>, StoredFrameMetadata)> {
+        let config = &self.compression_config;
+        let (compressed, compression_decision) = primitives::encode(budget, plaintext.len(), || {
+            Self::compress(config, plaintext)
+        });
+        let encrypted = match &self.encryption_config {
+            Some(config) => encrypt_with_budget(budget, &config.key, &compressed),
+            None => compressed,
+        };
+        let checksum = *primitives::hash(budget, &encrypted).as_bytes();
 
         let metadata = StoredFrameMetadata {
             compression: match compression_decision {
                 CompressionDecision::Compressed(alg) => Some(alg),
                 CompressionDecision::UncompressedIdentity => None,
             },
-            encrypted: encrypted_flag,
+            encrypted: self.encryption_config.is_some(),
             checksum,
             stored_len: encrypted.len() as u64,
         };
@@ -222,16 +235,34 @@ impl TransformPipelineAuthority {
         stored_frame: &[u8],
         metadata: &StoredFrameMetadata,
     ) -> Result<Vec<u8>> {
-        // Stage 1: checksum verification
-        self.checksum_verify_stage(stored_frame, metadata)?;
+        self.read_frame_with_budget(&WorkerBudget::unlimited(), stored_frame, metadata)
+    }
 
-        // Stage 2: decrypt when an encryption frame is present
-        let decrypted = self.decrypt_stage(stored_frame, metadata)?;
-
-        // Stage 3: decompress when a compression frame is present
-        let plaintext = self.decompress_stage(&decrypted, metadata)?;
-
-        Ok(plaintext)
+    /// Compare against caller-held metadata before opening or decoding.
+    pub fn read_frame_with_budget(
+        &self,
+        budget: &WorkerBudget,
+        stored_frame: &[u8],
+        metadata: &StoredFrameMetadata,
+    ) -> Result<Vec<u8>> {
+        if metadata.stored_len != stored_frame.len() as u64 {
+            return Err(StoreError::InvalidOptions {
+                reason: "transform pipeline: stored frame length mismatch",
+            });
+        }
+        Self::verify(budget, stored_frame, metadata)?;
+        let decrypted;
+        let frame = if metadata.encrypted {
+            decrypted = self.open_frame(budget, stored_frame)?;
+            decrypted.as_slice()
+        } else {
+            stored_frame
+        };
+        if metadata.compression.is_none() {
+            return Self::decompress(frame, metadata);
+        }
+        let expected = crate::compress::read_frame_header(frame).map_or(0, |(_, len)| len);
+        primitives::decode(budget, expected, || Self::decompress(frame, metadata))
     }
 
     // ------------------------------------------------------------------
@@ -242,9 +273,13 @@ impl TransformPipelineAuthority {
     ///
     /// Returns the framed bytes and the compression decision.
     pub fn compress_stage(&self, plaintext: &[u8]) -> (Vec<u8>, CompressionDecision) {
+        Self::compress(&self.compression_config, plaintext)
+    }
+
+    fn compress(config: &CompressionConfig, plaintext: &[u8]) -> (Vec<u8>, CompressionDecision) {
         let mut stats = crate::compress::CompressionStats::default();
         let framed =
-            crate::compress::compress_frame(plaintext, &self.compression_config, &mut stats);
+            crate::compress::compress_frame(plaintext, config, &mut stats);
 
         let decision = match crate::compress::CompressionAlgorithm::from_byte(framed[0]) {
             Some(CompressionAlgorithm::Uncompressed) | None => {
@@ -285,7 +320,15 @@ impl TransformPipelineAuthority {
         stored_frame: &[u8],
         metadata: &StoredFrameMetadata,
     ) -> Result<()> {
-        let observed = Self::checksum_stage(stored_frame);
+        Self::verify(&WorkerBudget::unlimited(), stored_frame, metadata)
+    }
+
+    fn verify(
+        budget: &WorkerBudget,
+        stored_frame: &[u8],
+        metadata: &StoredFrameMetadata,
+    ) -> Result<()> {
+        let observed = *primitives::hash(budget, stored_frame).as_bytes();
         if observed != metadata.checksum {
             return Err(StoreError::InvalidOptions {
                 reason: "transform pipeline: stored frame checksum mismatch",
@@ -305,8 +348,12 @@ impl TransformPipelineAuthority {
         if !metadata.encrypted {
             return Ok(stored_frame.to_vec());
         }
+        self.open_frame(&WorkerBudget::unlimited(), stored_frame)
+    }
+
+    fn open_frame(&self, budget: &WorkerBudget, stored_frame: &[u8]) -> Result<Vec<u8>> {
         match &self.encryption_config {
-            Some(config) => decrypt_object(&config.key, stored_frame).ok_or({
+            Some(config) => decrypt_with_budget(budget, &config.key, stored_frame).ok_or({
                 StoreError::InvalidOptions {
                     reason: "transform pipeline: decryption failed (wrong key or corrupted data)",
                 }
@@ -321,6 +368,13 @@ impl TransformPipelineAuthority {
     /// Stage 3 read: decompress compression frame → plaintext.
     pub fn decompress_stage(
         &self,
+        compression_frame: &[u8],
+        metadata: &StoredFrameMetadata,
+    ) -> Result<Vec<u8>> {
+        Self::decompress(compression_frame, metadata)
+    }
+
+    fn decompress(
         compression_frame: &[u8],
         metadata: &StoredFrameMetadata,
     ) -> Result<Vec<u8>> {

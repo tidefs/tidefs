@@ -253,6 +253,8 @@ pub enum FileSystemError {
     /// Write admission rejected by the performance contract — dirty
     /// byte, op, age, or permit cap has been reached.  Writers must
     /// wait for a commit group SYNC to release dirty debt.
+    DirtyAdmissionDeferred,
+    RenameBindingChanged,
     DirtyAdmissionRejected {
         reason: String,
     },
@@ -514,6 +516,8 @@ impl fmt::Display for FileSystemError {
             ),
             Self::LifecycleError { reason } => write!(f, "mount refused by lifecycle: {reason}"),
             Self::DatasetLocked { reason } => write!(f, "dataset is locked: {reason}"),
+            Self::RenameBindingChanged => write!(f, "rename binding changed before publication"),
+            Self::DirtyAdmissionDeferred => write!(f, "dirty admission awaits a member completion"),
             Self::DirtyAdmissionRejected { reason } => write!(f, "write admission rejected: {reason}"),
             #[cfg(feature = "replication-io")]
             Self::MalformedSenderAuthority { reason } => {

@@ -1,0 +1,151 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import List Arith Bool Lia.
+Import ListNotations.
+
+(* One native stream, before dispatch. Tokens denote whole frames including
+   credentials and extensions. The kernel supplies unique live reply ids.
+   No accepted frame changes identity when a predecessor is cancelled. *)
+Section Stream.
+Variable frame : Type.
+Variable unique charge : frame -> nat.
+Variable count_limit byte_limit largest : nat.
+Fixpoint used (q : list frame) : nat :=
+  match q with [] => 0 | f :: rest => charge f + used rest end.
+Lemma enqueue_cost q f : used (q ++ [f]) = used q + charge f.
+Proof. induction q; simpl; lia. Qed.
+Definition room (q : list frame) :=
+  (length q <? count_limit) && (used q + largest <=? byte_limit).
+Theorem full_frame_is_funded q f :
+  room q = true -> charge f <= largest ->
+  length (q ++ [f]) <= count_limit /\ used (q ++ [f]) <= byte_limit.
+Proof.
+  unfold room. rewrite andb_true_iff, Nat.ltb_lt, Nat.leb_le.
+  rewrite app_length, enqueue_cost. simpl. lia.
+Qed.
+Definition may_pass (control allowed dependency gated waiting : bool) :=
+  control || (allowed && negb dependency) || negb (gated || waiting).
+Theorem held_before_dispatch allowed gated waiting :
+  gated = true -> may_pass false allowed true gated waiting = false.
+Proof. intros ->. destruct allowed; reflexivity. Qed.
+Theorem independent_progress gated waiting :
+  may_pass false true false gated waiting = true.
+Proof. reflexivity. Qed.
+
+(* An absolute debit for this head, not a simultaneous limit. A completed
+   younger edit does not replenish it. Retirement of the head starts the
+   next budget. Data reads/observations and control do not use this debit. *)
+Definition bypass_edit (remaining : nat) : option nat :=
+  match remaining with 0 => None | S n => Some n end.
+Definition readonly_turn (remaining : nat) := remaining.
+Inductive younger_turns : nat -> nat -> nat -> Prop :=
+ | younger_none n : younger_turns n 0 n
+ | younger_read n count left : younger_turns n count left ->
+     younger_turns (readonly_turn n) count left
+ | younger_edit n count left : younger_turns n count left ->
+     younger_turns (S n) (S count) left.
+Theorem younger_edit_bound limit count left :
+  younger_turns limit count left -> count + left = limit.
+Proof.
+  intro H. induction H as [n | n count left _ IH | n count left _ IH].
+  - reflexivity.
+  - exact IH.
+  - now rewrite Nat.add_succ_l, IH.
+Qed.
+Theorem no_replenishment_at_zero count left :
+  younger_turns 0 count left -> count = 0 /\ left = 0.
+Proof. intro H. apply younger_edit_bound in H. lia. Qed.
+Theorem deferred_mutation_can_drain_with_disjoint_reads gated waiting :
+  may_pass false true false gated waiting = true /\
+  readonly_turn 0 = 0 /\ bypass_edit 0 = None.
+Proof. split; [reflexivity | split; reflexivity]. Qed.
+
+(* Same exception for ingress and for an indexed replay behind the head.
+   None denotes an unclassified/global footprint. A file fsync is still a
+   cut for dispatch and for edits; its exact handle is only a read fence. *)
+Record footprint := { inode : nat; handle : option nat }.
+Inductive predecessor := Unknown | Local (p : footprint) | FileSync (p : footprint).
+Definition different_handle a b :=
+  match a, b with Some x, Some y => negb (x =? y) | _, _ => true end.
+Definition disjoint a b := negb (inode a =? inode b) && different_handle (handle a) (handle b).
+Definition crosses r older :=
+  match older with Unknown => false | Local p | FileSync p => disjoint r p end.
+Definition file_sync older := match older with FileSync _ => true | _ => false end.
+Definition file_read_exception (r : option footprint) (older : list predecessor) :=
+  match r with Some p => existsb file_sync older && forallb (crosses p) older | None => false end.
+
+Theorem no_edit_bypasses_a_file_sync older : file_read_exception None older = false.
+Proof. reflexivity. Qed.
+Theorem file_read_requires_every_older r older prior :
+  file_read_exception (Some r) older = true -> In prior older -> crosses r prior = true.
+Proof.
+  simpl. rewrite andb_true_iff, forallb_forall. intros [_ H] Hin. now apply H.
+Qed.
+Theorem independent_read_can_cross_deferred_local_and_sync r a b :
+  disjoint r a = true -> disjoint r b = true ->
+  file_read_exception (Some r) [Local a; FileSync b] = true.
+Proof.
+  intros Ha Hb. change (disjoint r a && (disjoint r b && true) = true).
+  now rewrite Ha, Hb.
+Qed.
+
+(* Only the selected complete READ leaves the queue. The original order
+   of every older frame (including a mandatory release) is retained. *)
+Definition extract_read (older : list frame) (picked : frame) (rest : list frame) :=
+  (picked, older ++ rest).
+Theorem indexed_read_releases_only_its_charge older picked rest :
+  used (older ++ picked :: rest) = charge picked + used (snd (extract_read older picked rest)).
+Proof.
+  unfold extract_read. cbn [snd]. induction older as [| a older IH].
+  - reflexivity.
+  - change (charge a + used (older ++ picked :: rest) =
+            charge picked + (charge a + used (older ++ rest))).
+    lia.
+Qed.
+
+(* A mandatory release whose ordinary hold could not allocate retains the
+   receiver itself in the inline tail. Readiness is still a predicate of
+   the older head; no later ingress can append past the retained receiver. *)
+Definition input_available (tail : option frame) :=
+  match tail with None => true | Some _ => false end.
+Definition next_preserved (older : list frame) (tail : option frame) :=
+  match older with
+  | f :: rest => (Some f, rest, tail)
+  | [] => (tail, [], None)
+  end.
+Theorem held_receiver_cannot_receive older f :
+  input_available (Some f) = false /\
+  next_preserved older (Some f) =
+    match older with
+    | h :: rest => (Some h, rest, Some f)
+    | [] => (Some f, [], None)
+    end.
+Proof. destruct older; auto. Qed.
+Theorem receiver_returned_after_dispatch f :
+  next_preserved [] (Some f) = (Some f, [], None) /\ input_available None = true.
+Proof. split; reflexivity. Qed.
+
+Definition replay (stopped paused gated : bool) (q : list frame) :=
+  if stopped || paused || gated then (None, q) else
+  match q with [] => (None, []) | f :: rest => (Some f, rest) end.
+Theorem replay_preserves_whole_head f rest :
+  replay false false false (f :: rest) = (Some f, rest).
+Proof. reflexivity. Qed.
+Theorem stop_cannot_start_work paused gated q :
+  replay true paused gated q = (None, q).
+Proof. reflexivity. Qed.
+Definition cancel id (q : list frame) := filter (fun f => negb (unique f =? id)) q.
+Theorem interruption_preserves_others id q f :
+  In f (cancel id q) <-> In f q /\ unique f <> id.
+Proof. unfold cancel. rewrite filter_In, negb_true_iff, Nat.eqb_neq. reflexivity. Qed.
+Theorem cancellation_is_not_a_second_dispatch id q : cancel id (cancel id q) = cancel id q.
+Proof.
+  induction q as [|f q IH]; [reflexivity|]. unfold cancel in *; simpl.
+  destruct (negb (unique f =? id)) eqn:H; simpl; rewrite ?H, IH; reflexivity.
+Qed.
+Variable mandatory : frame -> bool.
+Definition cancel_native id (q : list frame) :=
+  filter (fun f => mandatory f || negb (unique f =? id)) q.
+Theorem mandatory_release_survives_interrupt f q :
+  mandatory f = true -> In f q -> In f (cancel_native (unique f) q).
+Proof. intros H Hin. unfold cancel_native. apply filter_In. split; [exact Hin | now rewrite H]. Qed.
+End Stream.

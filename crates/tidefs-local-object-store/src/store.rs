@@ -176,13 +176,61 @@ pub(crate) struct RawCheckpointPlan {
     copies: Vec<(ObjectLocation, ObjectLocation)>,
     verify_live_predecessor: bool,
     replay_unselected_tail: bool,
-    epoch: u64,
+    selector: raw_span_wire::Selector,
     frontier: (u64, u64),
+    #[cfg(target_os = "linux")]
+    hosted_runway: Option<std::ops::Range<u64>>,
+    #[cfg(target_os = "linux")]
+    repack_source: Option<(usize, Result<VerifiedRepackImage>)>,
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) struct PreparedRawRepack {
+    plan: RawCheckpointPlan,
+    source: RawReadSource,
+    lease: RawReadLease,
+    copy: usize,
+    len: usize,
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) struct ObservedRawRepack {
+    plan: RawCheckpointPlan,
+    source: RawReadSource,
+}
+
+#[cfg(target_os = "linux")]
+struct VerifiedRepackImage {
+    header: RecordHeader,
+    image: crate::host_io::Image,
+    payload: std::ops::Range<usize>,
+}
+
+#[cfg(target_os = "linux")]
+impl PreparedRawRepack {
+    pub(crate) fn observe(mut self, read: impl FnOnce(&File, u64, usize, &mut RawReadLease)
+        -> Result<Result<crate::host_io::Image>>) -> Result<ObservedRawRepack>
+    {
+        let from = self.plan.copies[self.copy].0;
+        let file = self.source.hosted_file.as_ref().expect("prepared hosted repack reader");
+        let completed = read(file, from.record_offset, self.len, &mut self.lease)?;
+        // Carry verified bytes (or the precise frame failure) to the same
+        // copy position. Preserve the installer’s predecessor/error order.
+        let verified = completed.and_then(|image| self.lease.verify_repack_image(from, image));
+        self.plan.repack_source = Some((self.copy, verified));
+        Ok(ObservedRawRepack { plan: self.plan, source: self.source })
+        // The source pin ends before the owner can install this plan.
+    }
 }
 
 impl RawCheckpointPlan {
     pub(crate) fn omitted_keys(&self) -> &[ObjectKey] {
         &self.omitted_keys
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn has_no_relocations(&self) -> bool {
+        self.copies.is_empty()
     }
 }
 
@@ -197,6 +245,8 @@ thread_local! {
     pub(crate) static FAIL_BATCH_READBACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     #[cfg(target_os = "linux")]
     static SHORT_CHECKPOINT_COPY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    #[cfg(target_os = "linux")]
+    static INLINE_RELOCATION_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[derive(Clone, Copy)]
@@ -375,6 +425,22 @@ mod guarded_member_header;
 #[cfg(target_os = "linux")]
 pub use guarded_member_header::{probe_guarded_block_geometry, ReportedGuardGeometry};
 mod raw_framing_window;
+#[cfg(target_os = "linux")]
+mod hosted_read;
+#[cfg(target_os = "linux")]
+mod host_checkpoint;
+#[cfg(target_os = "linux")]
+mod host_repack;
+#[cfg(target_os = "linux")]
+mod host_repair;
+#[cfg(target_os = "linux")]
+pub(crate) use host_repair::{repair_body_is_backpressure, ReservedRepairBody};
+#[cfg(all(test, target_os = "linux"))]
+mod host_repair_tests;
+#[cfg(target_os = "linux")]
+pub(crate) use host_repack::ReservedRawRepack;
+#[cfg(target_os = "linux")]
+pub(crate) use host_checkpoint::{RawHostCheckpoint, RawHostPrefix};
 mod raw_inventory;
 mod raw_inventory_wire;
 mod raw_member_wire;
@@ -387,6 +453,9 @@ pub(crate) use raw_receipt_wire::{
 };
 mod raw_span;
 mod raw_span_wire;
+mod raw_body;
+#[cfg(target_os = "linux")]
+pub(crate) use raw_body::{RawBodyBatch, RawBodyKey, RawBodyRefill, RawBodySelection, RawPriorBody};
 #[cfg(test)]
 pub(crate) type TestRawSpanSlots = [(u64, [u8; raw_span_wire::SELECTOR_LEN]); 2];
 
@@ -472,9 +541,19 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock, RwLock, RwLockReadGuard};
 #[derive(Debug)]
 pub(crate) struct RawMutationGate(AtomicU8);
 
+// These bits are mutually exclusive duties, not independent capabilities.
+// A direct Store append is legal only outside the three maintenance cuts.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy)]
+#[repr(u8)]
+enum PhysicalDuty { Selector = 0, Repack = 8, Repair = 16, Retain = 32 }
+
 impl RawMutationGate {
     const RECEIPT_ALLOWED: u8 = 1;
     const TRANSITION_FENCED: u8 = 2;
+    const HOST_SELECTING: u8 = 4;
+    const MAINTENANCE: u8 = 8 | 16 | 32;
+    const OCCUPIED: u8 = Self::HOST_SELECTING | Self::MAINTENANCE;
 
     pub(crate) const fn new(allowed: bool) -> Self {
         Self(AtomicU8::new(if allowed { Self::RECEIPT_ALLOWED } else { 0 }))
@@ -489,8 +568,44 @@ impl RawMutationGate {
     }
 
     pub(crate) fn allows_mutation(&self) -> bool {
-        self.0.load(Ordering::Acquire) == Self::RECEIPT_ALLOWED
+        // A live selector ticket is a busy turn, not lost authority.
+        self.0.load(Ordering::Acquire) & !Self::OCCUPIED == Self::RECEIPT_ALLOWED
     }
+
+    pub(crate) fn host_selecting(&self) -> bool {
+        self.0.load(Ordering::Acquire) & Self::HOST_SELECTING != 0
+    }
+
+    fn parked(&self) -> bool {
+        self.0.load(Ordering::Acquire) & Self::MAINTENANCE != 0
+    }
+
+    #[cfg(target_os = "linux")]
+    fn acquire(&self, duty: PhysicalDuty) -> bool {
+        self.0.compare_exchange(Self::RECEIPT_ALLOWED,
+            Self::RECEIPT_ALLOWED | Self::HOST_SELECTING | duty as u8,
+            Ordering::AcqRel, Ordering::Acquire).is_ok()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn owns(&self, duty: PhysicalDuty) -> bool {
+        self.0.load(Ordering::Acquire) == (Self::RECEIPT_ALLOWED | Self::HOST_SELECTING | duty as u8)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn release(&self, duty: PhysicalDuty) {
+        // Never clear a competing class or any persistent refusal bit.
+        let expected = Self::HOST_SELECTING | duty as u8;
+        if self.0.fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+            (state & Self::OCCUPIED == expected).then_some(state & !Self::OCCUPIED)
+        }).is_err() { self.fence_transition(); }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn begin_host_selection(&self) -> bool { self.acquire(PhysicalDuty::Selector) }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn finish_host_selection(&self) { self.release(PhysicalDuty::Selector); }
 
     pub(crate) fn transition_requires_reopen(&self) -> bool {
         self.0.load(Ordering::Acquire) & Self::TRANSITION_FENCED != 0
@@ -919,6 +1034,10 @@ enum AppendMode {
 enum PutReplication<'a> {
     LocalReclaim { with_full_sync: bool },
     Ordinary,
+    #[cfg(target_os = "linux")]
+    StageHostedCheckpoint,
+    #[cfg(target_os = "linux")]
+    StageHostedPrefix,
     RawAuthority(&'a [u8]),
     /// A complete Pool roster will select these bytes only after all members
     /// have acknowledged a durable, exact prepare.
@@ -981,7 +1100,7 @@ pub(crate) struct ObservedRawReclaimPair {
 /// and holds the member file description through completion.
 pub(crate) struct RawReadLease {
     current_file: Arc<File>,
-    path: PathBuf,
+    path: Arc<PathBuf>,
     data_end: u64,
     generation: Arc<AtomicU64>,
     expected: u64,
@@ -995,7 +1114,9 @@ pub(crate) struct RawReadLease {
 pub(crate) struct RawReadSource {
     index: Arc<RwLock<BTreeMap<ObjectKey, ObjectLocation>>>,
     file: Arc<File>,
-    path: PathBuf,
+    #[cfg(target_os = "linux")]
+    pub(crate) hosted_file: Option<Arc<File>>,
+    path: Arc<PathBuf>,
     data_end: u64,
     generation: Arc<AtomicU64>,
     expected: u64,
@@ -1087,6 +1208,11 @@ impl RawHistoryRead<'_> {
             };
             let receipt = before(crate::pool::placement_receipt_object_key(key), self.prefix.end_birth)?;
             let payload = before(key, receipt.sequence)?;
+            // A detached birth can be selected below the captured append
+            // frontier. Only a still-current pin can resolve a new pair.
+            if self.lease.generation.load(Ordering::Acquire) & !RawReadLease::PIN_MASK != self.lease.expected {
+                return None;
+            }
             (payload, receipt)
         };
         // No fallback past a known retirement or bad frame. The raw
@@ -1101,31 +1227,6 @@ impl RawHistoryRead<'_> {
 
     pub(crate) fn read(&self, record: &LeasedRawRecord) -> Result<Option<Vec<u8>>> {
         self.lease.read(record)
-    }
-}
-
-/// A short-lived checked view under an ordinary shared Store borrow. Only
-/// these fields are shared with workers; the Store owns crash hooks and its
-/// mutable authority. Do not retain the view across a Pool owner operation.
-pub(crate) struct BorrowedRawRead<'a> {
-    raw: RawReadSource,
-    lease: RawReadLease,
-    checksums: Option<&'a BTreeMap<ObjectKey, ObjectDigest>>,
-}
-
-impl BorrowedRawRead<'_> {
-    pub(crate) fn read(&self, key: ObjectKey, max_len: u64) -> Result<Option<Vec<u8>>> {
-        let Some(mut record) = self.raw.record(key) else { return Ok(None); };
-        if record.stored_len() > max_len {
-            return Ok(None);
-        }
-        // An internal authority read verifies the single wire record, not
-        // the optional ordinary-object checksum. Capture checked there are
-        // no configured or attached replica slots.
-        if !is_strict_pool_authority_key(key) {
-            record.checksum = self.checksums.and_then(|checksums| checksums.get(&key).copied());
-        }
-        self.lease.read(&record)
     }
 }
 
@@ -1184,6 +1285,62 @@ impl RawReadLease {
         LocalObjectStore::indexed_frame_read_bound(location, self.data_end)
     }
 
+    /// The caller must retain this lease until the original posted read
+    /// reaches terminal completion, and verify the returned frame before use.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn positioned_frame(&self, record: &LeasedRawRecord) -> Option<(&File, u64, usize)> {
+        assert!(self.held, "raw member read requires a held generation");
+        let (_, len) = self.frame_read_bound(record.location);
+        let offset = record.location.record_offset;
+        if offset.checked_add(len)? > self.data_end {
+            return None;
+        }
+        let len = usize::try_from(len).ok()?;
+        (len != 0).then_some((&*self.current_file, offset, len))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn verify_positioned_frame(
+        &self, record: &LeasedRawRecord, bytes: &[u8],
+    ) -> Result<Option<(Vec<u8>, IntegrityDigest64)>> {
+        let location = record.location;
+        let len = self.positioned_frame(record).map(|(_, _, len)| len);
+        if len != Some(bytes.len()) || bytes.len() < RECORD_HEADER_LEN {
+            return Err(io_error("read exact member frame", &self.path, io::ErrorKind::UnexpectedEof.into()));
+        }
+        let (header, mut tail) = bytes.split_at(RECORD_HEADER_LEN);
+        let header = header.try_into().expect("exact positioned header length");
+        LocalObjectStore::decode_indexed_raw_header(&header, location, self.data_end, RawFrameFormat::PoolCurrent)?;
+        let frame = decode_stored_record_after_header(
+            &mut tail, &self.path, location.segment_id, location.record_offset, self.data_end,
+            header, StoredRecordRead::RawTrailerDiagnostic(location),
+        )?;
+        validate_location_header(location, frame.header)?;
+        Self::verify_leased_plain(record, frame)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn verify_repack_image(&self, at: ObjectLocation, image: crate::host_io::Image)
+        -> Result<VerifiedRepackImage>
+    {
+        assert!(self.held, "repack source must remain pinned through verification");
+        let invalid = || StoreError::CorruptHeader {
+            segment_id: at.segment_id, offset: at.record_offset,
+            reason: "gathered repack source differs from its indexed frame",
+        };
+        let raw: &[u8; RECORD_HEADER_LEN] = image.get(..RECORD_HEADER_LEN)
+            .ok_or_else(invalid)?.try_into().map_err(|_| invalid())?;
+        let (header, range) = LocalObjectStore::decode_indexed_raw_header(raw, at, self.data_end, RawFrameFormat::PoolCurrent)?;
+        let end = usize::try_from(range.payload_end_offset - at.record_offset).map_err(|_| invalid())?;
+        if u64::try_from(image.len()).ok() != Some(range.end_offset - at.record_offset) { return Err(invalid()); }
+        let payload = RECORD_HEADER_LEN..end;
+        let bytes = image.get(payload.clone()).ok_or_else(invalid)?;
+        let mut tail = image.get(end..).ok_or_else(invalid)?;
+        verify_stored_record_tail(&mut tail, &self.path, at.segment_id, header, raw, range, bytes, Some(at))?;
+        validate_location_header(at, header)?;
+        Ok(VerifiedRepackImage { header, image, payload })
+    }
+
     pub(crate) fn read_plain_frame_once(&self, location: ObjectLocation) -> Result<Option<Vec<u8>>> {
         assert!(self.held, "raw member read requires a held generation");
         let record = LocalObjectStore::read_indexed_frame_once(&self.current_file, &self.path, self.data_end, location)?;
@@ -1210,7 +1367,13 @@ impl RawReadLease {
         };
         #[cfg(not(target_os = "linux"))]
         let transfer = { let _ = vectored; split() };
-        let DecodedStoredRecord { header, payload, .. } = transfer?;
+        Self::verify_leased_plain(record, transfer?)
+    }
+
+    fn verify_leased_plain(
+        record: &LeasedRawRecord, frame: DecodedStoredRecord,
+    ) -> Result<Option<(Vec<u8>, IntegrityDigest64)>> {
+        let DecodedStoredRecord { header, payload, .. } = frame;
         // Historical data can use a transform even after policy changes.
         // Do not run that decompressor within the plain-record budget.
         if header.compression_algorithm != 0 {
@@ -1360,6 +1523,8 @@ pub struct LocalObjectStore {
     /// scan-bounded batch before the final tail rewrite and readback.
     prepublication_append_start: Option<u64>,
     prepublication_append_bytes: Vec<u8>,
+    #[cfg(target_os = "linux")]
+    host_frames: Option<host_checkpoint::Gather>,
     /// Exact block range installed by the current prepublication batch.
     /// After the Pool barrier, one positioned read loads this range so the
     /// existing strict per-object verifier can decode every record from the
@@ -1375,6 +1540,12 @@ pub struct LocalObjectStore {
     /// identity without rebuilding the append stream as another ordered tree.
     prepublication_readback_records: Vec<PrepublicationReadbackRecord>,
     prepublication_tail_verification_deferred: bool,
+    #[cfg(target_os = "linux")]
+    hosted_prefix_hold: Option<Arc<host_checkpoint::AppendExclusion>>,
+    #[cfg(target_os = "linux")]
+    hosted_checkpoint_hold: Option<Arc<host_checkpoint::AppendExclusion>>,
+    #[cfg(target_os = "linux")]
+    hosted_empty_stop: Option<host_checkpoint::EmptyStop>,
     /// Whether the current Pool prepublication batch has consumed its raw
     /// store scheduler token. A batch is one admitted foreground operation;
     /// charging every payload and receipt record separately turns token
@@ -1404,7 +1575,10 @@ pub struct LocalObjectStore {
     funded_prefix_end: Option<u64>,
     raw_span_transition_uncertain: bool,
     raw_checkpoint_attempt: Option<RawCheckpointAttempts>,
+    raw_bodies: raw_body::Bodies,
     raw_read_generation: Arc<AtomicU64>,
+    #[cfg(target_os = "linux")]
+    hosted_read_file: Option<Arc<File>>,
 }
 pub trait ObjectStore {
     type Scan: Iterator<Item = ObjectKey>;
@@ -1524,80 +1698,35 @@ fn checksum_readback_demand(records: usize, payload_bytes: usize, cpus: usize) -
 }
 
 
-struct ChecksumReadbackWorkers {
-    // Hold this lock through the join. A second batch runs inline instead
-    // of queuing borrowed reads or resizing an in-use pool.
-    pool: Mutex<Option<rayon::ThreadPool>>,
-}
-
-static CHECKSUM_READBACK_THREADS: LazyLock<usize> = LazyLock::new(|| {
+static CHECKSUM_READBACK_CPU_LIMIT: LazyLock<usize> = LazyLock::new(|| {
     std::thread::available_parallelism()
         .map_or(1, usize::from)
         .min(MAX_CHECKSUM_READBACK_WORKERS)
 });
 
-static CHECKSUM_READBACK_WORKERS: ChecksumReadbackWorkers = ChecksumReadbackWorkers {
-    pool: Mutex::new(None),
-};
-
-impl ChecksumReadbackWorkers {
-    fn try_install<T: Send>(
-        &self,
-        budget: &crate::worker_budget::WorkerBudget,
-        desired: usize,
-        job: impl FnOnce() -> T + Send,
-    ) -> Option<T> {
-        let target = budget.limit(desired);
-        if target < 2 {
-            return None;
-        }
-        let mut slot = self.pool.try_lock().ok()?;
-        // Retry smaller exact reservations after a miss. Each attempt rolls
-        // back before the next, including partially locked host slots.
-        let (target, _permit) = (2..=target)
-            .rev()
-            .find_map(|width| budget.try_reserve(width).map(|permit| (width, permit)))?;
-        if slot
-            .as_ref()
-            .is_none_or(|pool| pool.current_num_threads() != target)
-        {
-            // The preceding batch has joined before any replacement.
-            *slot = None;
-            *slot = rayon::ThreadPoolBuilder::new()
-                .num_threads(target)
-                .thread_name(|id| format!("tidefs-csum-{id}"))
-                .build()
-                .ok();
-        }
-        slot.as_ref().map(|pool| pool.install(job))
-    }
-}
-
+// Only the already-read batch and its borrowed checks enter this lane.
+// A refused width ran no verifier. A result (including Err) is final.
 fn verify_readback_records<T: Sync>(
     records: &[T],
     verify_record: impl Fn(&T) -> Result<()> + Sync,
-    workers: &ChecksumReadbackWorkers,
     budget: &crate::worker_budget::WorkerBudget,
     desired: usize,
 ) -> Result<()> {
-    if let Some(result) = workers.try_install(budget, desired, || {
-        // Find the first error in physical order without allocating a result
-        // per record or joining waves.
-        match records
-            .par_iter()
-            .with_min_len(CHECKSUM_READBACK_MIN_RECORDS_PER_TASK)
-            .find_map_first(|record| verify_record(record).err())
-        {
-            Some(error) => Err(error),
-            None => Ok(()),
+    let target = budget.optional_width(desired);
+    for width in (2..=target).rev() {
+        if let Some(result) = crate::primitives::verify_windows(budget, width, || {
+            match records.par_iter()
+                .with_min_len(CHECKSUM_READBACK_MIN_RECORDS_PER_TASK)
+                .find_map_first(|record| verify_record(record).err())
+            {
+                Some(error) => Err(error),
+                None => Ok(()),
+            }
+        }) {
+            return result;
         }
-    }) {
-        return result;
     }
-    for record in records {
-        verify_record(record)?;
-    }
-    Ok(())
+    records.iter().try_for_each(verify_record)
 }
 
 fn committed_root_key() -> ObjectKey {
@@ -2068,7 +2197,21 @@ impl LocalObjectStore {
         framing_read: RawPositionedIo,
     ) -> Result<BlockIndexScan> {
         let (mut index, mut history, mut retired_raw_births, next_sequence, mirror_omissions) = checkpoint
-            .map(raw_inventory::decode)
+            .map(|checkpoint| {
+                // Online checks stop ordinary replay at the captured append
+                // frontier. Detached frames are outside that replay window.
+                let inventory_limit = checkpoint.device_end;
+                raw_inventory::decode(checkpoint, |location| {
+                    let frame = Self::read_raw_record_tail_with_read(file, path, inventory_limit, location, framing_read)?;
+                    if frame.header.raw_window_epoch != 0 || frame.header.compression_algorithm != 0 {
+                        return Err(StoreError::CorruptHeader {
+                            segment_id: 0, offset: location.record_offset,
+                            reason: "selected detached body is not an inventory-only frame",
+                        });
+                    }
+                    frame.verify(path, location).map(|_| ())
+                })
+            })
             .transpose()?
             .unwrap_or_default();
         let canonical_receipt_key = crate::pool::canonical_root_receipt_key();
@@ -3739,6 +3882,9 @@ impl LocalObjectStore {
             Some((suffix, stop, writable))
         });
         let repair_only = writable && discard.is_some();
+        // Even unbound inspection must use the replay rules of an
+        // identity-authenticated selected inventory, not standalone scans.
+        let bound_replay = expected_identity.is_some() || !sealed.is_empty() || checkpoint.is_some();
         #[cfg(test)]
         BLOCK_STORE_OPEN_SCANS.with(|count| count.set(count.get() + 1));
         let (mut index, history, retired_raw_births, next_sequence, current_offset,
@@ -3750,7 +3896,7 @@ impl LocalObjectStore {
                 active,
                 device_end,
                 checkpoint,
-                expected_identity.is_some(),
+                bound_replay,
                 receipt_selection.intent(),
                 mode == StoreOpenMode::ReadOnlyExisting,
                 discard,
@@ -3844,6 +3990,8 @@ impl LocalObjectStore {
             current_segment_id: 0,
             free_map,
             current_offset,
+            #[cfg(target_os = "linux")]
+            hosted_read_file: expected_identity.and_then(|_| hosted_read::retain_reader(&file)),
             current_file: file,
             raw_member_geometry: Some(RawMemberGeometry { capacity, data_end: device_end }),
             segment_created_at: Instant::now(),
@@ -3905,10 +4053,18 @@ impl LocalObjectStore {
             prepublication_checksums_dirty: false,
             prepublication_append_start: None,
             prepublication_append_bytes: Vec::new(),
+            #[cfg(target_os = "linux")]
+            host_frames: None,
             prepublication_readback_range: None,
             prepublication_readback_bytes: Vec::new(),
             prepublication_readback_records: Vec::new(),
             prepublication_tail_verification_deferred: false,
+            #[cfg(target_os = "linux")]
+            hosted_prefix_hold: None,
+            #[cfg(target_os = "linux")]
+            hosted_checkpoint_hold: None,
+            #[cfg(target_os = "linux")]
+            hosted_empty_stop: None,
             prepublication_io_admitted: false,
             #[cfg(test)]
             block_device_tail_terminator_verifications: 0,
@@ -3930,6 +4086,7 @@ impl LocalObjectStore {
             funded_prefix_end: None,
             raw_span_transition_uncertain: false,
             raw_checkpoint_attempt: None,
+            raw_bodies: raw_body::Bodies::default(),
             raw_read_generation: Arc::new(AtomicU64::new(0)),
         };
 
@@ -4277,10 +4434,18 @@ impl LocalObjectStore {
             prepublication_checksums_dirty: false,
             prepublication_append_start: None,
             prepublication_append_bytes: Vec::new(),
+            #[cfg(target_os = "linux")]
+            host_frames: None,
             prepublication_readback_range: None,
             prepublication_readback_bytes: Vec::new(),
             prepublication_readback_records: Vec::new(),
             prepublication_tail_verification_deferred: false,
+            #[cfg(target_os = "linux")]
+            hosted_prefix_hold: None,
+            #[cfg(target_os = "linux")]
+            hosted_checkpoint_hold: None,
+            #[cfg(target_os = "linux")]
+            hosted_empty_stop: None,
             prepublication_io_admitted: false,
             #[cfg(test)]
             block_device_tail_terminator_verifications: 0,
@@ -4302,7 +4467,10 @@ impl LocalObjectStore {
             funded_prefix_end: None,
             raw_span_transition_uncertain: false,
             raw_checkpoint_attempt: None,
+            raw_bodies: raw_body::Bodies::default(),
             raw_read_generation: Arc::new(AtomicU64::new(0)),
+            #[cfg(target_os = "linux")]
+            hosted_read_file: None,
         };
         if let Some(payload) = store.get(physical_lifetime_sequence_high_water_key())? {
             if payload.len() != 8 {
@@ -4965,10 +5133,18 @@ impl LocalObjectStore {
             let end = self
                 .raw_span
                 .map_or(self.capacity_bytes(), |active| active.end);
+            // A canonical hosted append already charges its successor
+            // cursor at staging. A hosted prefix restores the old cursor
+            // until join, so include its held bytes in the quote here.
+            let cursor = self.current_offset;
+            #[cfg(target_os = "linux")]
+            let cursor = self.hosted_prefix_hold.as_ref()
+                .filter(|hold| hold.replay.start == cursor)
+                .map_or(cursor, |hold| hold.replay.end - RECORD_HEADER_LEN_U64);
             let remaining = if self.raw_span_transition_uncertain {
                 0
             } else {
-                end.saturating_sub(self.current_offset)
+                end.saturating_sub(cursor)
                     .saturating_sub(RECORD_HEADER_LEN_U64)
             };
             (
@@ -7593,6 +7769,19 @@ impl LocalObjectStore {
         }
     }
 
+    /// The caller still owns no maintenance turn in Store. A descriptor
+    /// limit means defer this visit, not a failed write or a charged retry.
+    #[cfg(target_os = "linux")]
+    fn lend_maintenance_file(&self) -> Result<Option<File>> {
+        match self.current_file.try_clone() {
+            Ok(file) => Ok(Some(file)),
+            Err(error) if error.raw_os_error().is_some_and(|code| {
+                code == rustix::io::Errno::MFILE.raw_os_error() || code == rustix::io::Errno::NFILE.raw_os_error()
+            }) => Ok(None),
+            Err(error) => Err(io_error("retain raw maintenance member", &self.root, error)),
+        }
+    }
+
     fn ensure_pool_raw_mutation_allowed(&self) -> Result<()> {
         if let Some(gate) = &self.pool_raw_mutation_allowed {
             if !gate.allows_mutation() {
@@ -7603,6 +7792,9 @@ impl LocalObjectStore {
                         "raw mutation refused while pool receipt-generation authority is unavailable"
                     },
                 });
+            }
+            if gate.host_selecting() {
+                return Err(io_error("wait for hosted raw selection", &self.root, io::ErrorKind::WouldBlock.into()));
             }
         }
         Ok(())
@@ -7642,15 +7834,8 @@ impl LocalObjectStore {
     /// fault injection (before) and commit_group tracking (after).
     /// When `track_liveness` is false (internal system objects), the
     /// reclaim consumer live-count is not incremented.
-    fn put_inner(
-        &mut self,
-        key: ObjectKey,
-        payload: &[u8],
-        compression_algorithm: u8,
-        track_liveness: bool,
-        replication: PutReplication<'_>,
-        precomputed_checksum: Option<IntegrityDigest64>,
-    ) -> Result<StoredObject> {
+    fn admit_store_put(&mut self, payload: &[u8], track_liveness: bool) -> Result<u64> {
+        self.ensure_unheld_append("put")?;
         // I/O class admission: when the scheduler refuses, apply soft
         // backpressure (a brief yield) so bulk I/O slows down without
         // hard-failing callers. A Pool prepublication batch is already one
@@ -7705,8 +7890,22 @@ impl LocalObjectStore {
             self.check_reserve_admission(WritePriority::Normal, segments_needed)?;
         }
 
-        let checksum = precomputed_checksum.unwrap_or_else(|| checksum64(payload));
-        let internal_metadata = is_public_scan_internal_key(key);
+        Ok(payload_len)
+    }
+
+    fn put_inner(
+        &mut self,
+        key: ObjectKey,
+        payload: &[u8],
+        compression_algorithm: u8,
+        track_liveness: bool,
+        replication: PutReplication<'_>,
+        precomputed_checksum: Option<IntegrityDigest64>,
+    ) -> Result<StoredObject> {
+        let payload_len = self.admit_store_put(payload, track_liveness)?;
+        let checksum = precomputed_checksum.unwrap_or_else(|| {
+            crate::primitives::checksum(&self.options.worker_budget, payload.len(), || checksum64(payload))
+        });
         let sequence = self.next_sequence;
         let next_sequence = sequence.checked_add(1).ok_or(StoreError::InvalidOptions {
             reason: "object-store physical lifetime sequence exhausted",
@@ -7788,6 +7987,24 @@ impl LocalObjectStore {
             }
             self.raw_span_transition_uncertain = false;
         }
+        #[cfg(target_os = "linux")]
+        if matches!(replication, PutReplication::StageHostedPrefix) {
+            // The protected append owns the frame, not a live/history slot.
+            // Keep an unwritten burst invisible even to raw-history readers.
+            self.next_sequence = next_sequence;
+            return Ok(StoredObject { key, sequence, len: payload_len, checksum });
+        }
+        self.finish_store_put(location, candidate_lifetime, next_sequence, payload,
+            compression_algorithm, track_liveness, replication)
+    }
+
+    fn finish_store_put(&mut self, location: ObjectLocation, candidate_lifetime: ReceiptBoundPhysicalLifetime,
+        next_sequence: u64, payload: &[u8], compression_algorithm: u8, track_liveness: bool,
+        replication: PutReplication<'_>,
+    ) -> Result<StoredObject> {
+        let ObjectLocation { key, payload_len, sequence, payload_checksum: checksum, .. } = location;
+        let internal_metadata = is_public_scan_internal_key(key);
+        let staging_receipt = matches!(replication, PutReplication::StageCanonicalReceipt);
         if !staging_receipt && self.index.read().unwrap().contains_key(&key) {
             if !internal_metadata {
                 self.tombstone_count = self.tombstone_count.saturating_add(1);
@@ -7831,7 +8048,11 @@ impl LocalObjectStore {
             location,
             ..candidate_lifetime
         })?;
-        if !staging_receipt {
+        #[cfg(target_os = "linux")]
+        let defer_index = staging_receipt || matches!(replication, PutReplication::StageHostedCheckpoint);
+        #[cfg(not(target_os = "linux"))]
+        let defer_index = staging_receipt;
+        if !defer_index {
             self.set_index_location(key, location);
         }
         self.next_sequence = next_sequence;
@@ -7947,6 +8168,7 @@ impl LocalObjectStore {
         precomputed_checksum: Option<IntegrityDigest64>,
         strict_raw_authority: bool,
     ) -> Result<StoredObject> {
+        self.ensure_unheld_append("put")?;
         // Pool-owned generation and deletion publication deliberately uses
         // this path, so configured write faults exercise those durability
         // transitions too. Only lower put_inner/put_preencoded_internal
@@ -7983,7 +8205,9 @@ impl LocalObjectStore {
             (effective_payload, 0)
         } else if let Some(ref config) = self.compression_config {
             let mut stats = self.compression_stats;
-            let framed = tidefs_frame::compress_frame(&effective_payload, config, &mut stats);
+            let framed = crate::primitives::encode(&self.options.worker_budget, effective_payload.len(), || {
+                tidefs_frame::compress_frame(&effective_payload, config, &mut stats)
+            });
             self.compression_stats = stats;
             let alg = config.algorithm as u8;
             (std::borrow::Cow::Owned(framed), alg)
@@ -8016,6 +8240,12 @@ impl LocalObjectStore {
             });
         }
 
+        self.finish_authorized_put(key, payload, track_transaction, pool_metadata_family, result)
+    }
+
+    fn finish_authorized_put(&mut self, key: ObjectKey, payload: &[u8], track_transaction: bool,
+        pool_metadata_family: bool, result: StoredObject,
+    ) -> Result<StoredObject> {
         // Compute per-object BLAKE3 domain-separated checksum for
         // read-path verification (#5273).
         {
@@ -8134,11 +8364,16 @@ impl LocalObjectStore {
     }
 
     fn prepublication_tail_offset(&self, start: u64) -> Option<u64> {
+        #[cfg(target_os = "linux")]
+        if let Some(gather) = &self.host_frames {
+            return gather.tail(start);
+        }
         let records = self.prepublication_append_bytes.strip_suffix(&[0_u8; RECORD_HEADER_LEN])?;
         start.checked_add(u64::try_from(records.len()).ok()?)
     }
 
     fn flush_prepublication_append_bytes(&mut self, write: RawPositionedIo) -> Result<bool> {
+        self.ensure_unheld_append("write coalesced prepublication records and tail")?;
         if self.prepublication_append_bytes.is_empty() {
             self.prepublication_append_start = None;
             return Ok(false);
@@ -8252,7 +8487,7 @@ impl LocalObjectStore {
                         source,
                     ));
                 } else {
-                    match self.index_prepublication_batch_readback(start, len, kind) {
+                    match self.index_prepublication_batch_readback(start, &self.prepublication_readback_bytes, kind, true) {
                         Ok(records) => self.prepublication_readback_records = records,
                         Err(error) => {
                             self.prepublication_readback_bytes.clear();
@@ -8273,10 +8508,11 @@ impl LocalObjectStore {
     fn index_prepublication_batch_readback(
         &self,
         start: u64,
-        len: usize,
+        readback_bytes: &[u8],
         kind: RecordKind,
+        parallel: bool,
     ) -> Result<Vec<PrepublicationReadbackRecord>> {
-        let records_len = len
+        let records_len = readback_bytes.len()
             .checked_sub(RECORD_HEADER_LEN)
             .ok_or(StoreError::InvalidOptions {
                 reason: "prepublication readback omits its successor header",
@@ -8293,7 +8529,7 @@ impl LocalObjectStore {
         // A later append can replace an old terminator. Only the live
         // append stop must still be zero in this post-barrier readback.
         if records_end == self.current_offset
-            && self.prepublication_readback_bytes[records_len..] != [0; RECORD_HEADER_LEN]
+            && readback_bytes[records_len..] != [0; RECORD_HEADER_LEN]
         {
             return Err(StoreError::InvalidOptions {
                 reason: RAW_TAIL_TERMINATOR_CHANGED,
@@ -8317,8 +8553,7 @@ impl LocalObjectStore {
                     .ok_or(StoreError::InvalidOptions {
                         reason: "prepublication record header overflows usize",
                     })?;
-            let header_slice = self
-                .prepublication_readback_bytes
+            let header_slice = readback_bytes
                 .get(relative..header_end)
                 .ok_or(StoreError::CorruptHeader {
                     segment_id: self.current_segment_id,
@@ -8360,8 +8595,7 @@ impl LocalObjectStore {
             };
             let payload_start = relative_offset(range.payload_offset)?;
             let payload_end = relative_offset(range.payload_end_offset)?;
-            let _payload = self
-                .prepublication_readback_bytes
+            let _payload = readback_bytes
                 .get(payload_start..payload_end)
                 .ok_or(StoreError::CorruptHeader {
                     segment_id: self.current_segment_id,
@@ -8375,8 +8609,7 @@ impl LocalObjectStore {
                         reason: "prepublication record footer overflows usize",
                     },
                 )?;
-                let footer_slice = self
-                    .prepublication_readback_bytes
+                let footer_slice = readback_bytes
                     .get(footer_start..footer_end)
                     .ok_or(StoreError::CorruptHeader {
                         segment_id: self.current_segment_id,
@@ -8404,8 +8637,7 @@ impl LocalObjectStore {
                         reason: "prepublication integrity trailer overflows usize",
                     },
                 )?;
-                let trailer_slice = self
-                    .prepublication_readback_bytes
+                let trailer_slice = readback_bytes
                     .get(trailer_start..trailer_end)
                     .ok_or(StoreError::CorruptHeader {
                         segment_id: self.current_segment_id,
@@ -8467,7 +8699,6 @@ impl LocalObjectStore {
         // batch across available CPUs. Consume the verification results in
         // physical record order; small batches stay inline to avoid thread-pool
         // dispatch overhead.
-        let readback_bytes = self.prepublication_readback_bytes.as_slice();
         let current_segment_id = self.current_segment_id;
         let verify_record = |pending: &PendingPrepublicationReadbackRecord| -> Result<()> {
             let payload = readback_bytes
@@ -8528,15 +8759,18 @@ impl LocalObjectStore {
         let desired = checksum_readback_demand(
             pending_records.len(),
             payload_bytes,
-            *CHECKSUM_READBACK_THREADS,
+            *CHECKSUM_READBACK_CPU_LIMIT,
         );
-        verify_readback_records(
-            &pending_records,
-            verify_record,
-            &CHECKSUM_READBACK_WORKERS,
-            &self.options.worker_budget,
-            desired,
-        )?;
+        if parallel {
+            verify_readback_records(
+                &pending_records,
+                verify_record,
+                &self.options.worker_budget,
+                desired,
+            )?;
+        } else {
+            for record in &pending_records { verify_record(record)?; }
+        }
 
         Ok(pending_records
             .into_iter()
@@ -8749,7 +8983,7 @@ impl LocalObjectStore {
         match (stored, self.index_location(&key)) {
             (None, None) => Ok(None),
             (Some((payload, encoding)), Some(location)) => {
-                Self::decode_location_payload(location, payload, encoding).map(Some)
+                self.decode_location_payload(location, payload, encoding).map(Some)
             }
             _ => Err(StoreError::InvalidOptions {
                 reason: conflict_reason,
@@ -8993,7 +9227,7 @@ impl LocalObjectStore {
                 let (payload, compression) =
                     self.read_indexed_stored_payload(location, vectored)?;
                 let checksum = (compression == 0).then_some(location.payload_checksum);
-                Self::decode_location_payload(location, payload, compression)
+                self.decode_location_payload(location, payload, compression)
                     .map(|payload| Some((payload, checksum)))
             }
             None => {
@@ -9001,7 +9235,7 @@ impl LocalObjectStore {
                 for replica in &self.replicas {
                     if let Ok(Some(payload)) = replica.get(key) {
                         if self.compression_config.is_some() {
-                            if let Ok(plain) = tidefs_frame::decompress_frame(&payload) {
+                            if let Ok(plain) = self.decode_stored_frame(&payload) {
                                 return Ok(Some((plain, None)));
                             }
                         }
@@ -9847,6 +10081,77 @@ impl LocalObjectStore {
         (payload.sequence < copy.sequence).then_some((payload, copy))
     }
 
+    /// Advance over indexed keys, not physical frames. A retaining fold
+    /// therefore cannot hide an old candidate by changing its address.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn cold_file_key_page(&self, after: Option<ObjectKey>, limit: usize) -> Vec<ObjectKey> {
+        use std::ops::Bound::{Excluded, Unbounded};
+        self.index.read().unwrap().range((after.map_or(Unbounded, Excluded), Unbounded))
+            .take(limit).map(|(&key, _)| key).collect()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn cold_file_pair_locations(
+        &self, key: ObjectKey, receipt: ObjectKey, cutoff: u64,
+    ) -> Option<(ObjectLocation, ObjectLocation)> {
+        if !self.raw_checkpoint_authority_ready() || self.raw_read_pins_active()
+            || [key, receipt].into_iter().any(|key| self.raw_named_birth_held(key))
+        {
+            return None;
+        }
+        let (body, copy) = self.raw_evidence_locations(key, receipt)?;
+        (body.sequence < cutoff && copy.sequence < cutoff
+            && body.payload_len <= raw_inventory_wire::MAX_DETACHED_FRAME_BYTES
+            && copy.payload_len <= 4096
+            && *self.version_locations(key) == [body]
+            && *self.version_locations(receipt) == [copy]).then_some((body, copy))
+    }
+
+    /// The parked writer cannot make a new pair visible. Only compare an
+    /// unchanged, already authenticated ordinary pair in the old index.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn hosted_prior_evidence_locations(&self, key: ObjectKey) -> Option<(ObjectLocation, ObjectLocation)> {
+        if !self.raw_checkpoint_authority_context_ready() || !self.raw_checkpoint_authority_clean()
+            || !self.dead_object_reclaim_pending_removals.is_empty()
+            || self.dead_object_reclaim_pending_upsert_record_bytes != 0 || self.space_book.dirty_count() != 0
+            || key == crate::pool::Pool::canonical_root_key() || !raw_body::allowed_key(key)
+            || is_strict_pool_authority_key(key) || crate::is_pool_placement_scan_internal_key(key)
+        { return None; }
+        let hold = self.hosted_prior_exclusion()?;
+        let receipt = crate::pool::placement_receipt_object_key(key);
+        if [key, receipt].into_iter().any(|key| hold.keys.contains(&key) || self.raw_bodies.contains_key(key)) {
+            return None;
+        }
+        let (payload, copy) = {
+            let index = self.index.try_read().ok()?;
+            (*index.get(&key)?, *index.get(&receipt)?)
+        };
+        if payload.key != key || copy.key != receipt || payload.sequence >= copy.sequence
+            || copy.sequence >= hold.births.start
+        { return None; }
+        let range = |at: ObjectLocation| {
+            Self::validate_indexed_payload_offset(at).ok()?;
+            let end = at.record_offset.checked_add(Self::checked_record_total_len_u64(at.payload_len))?;
+            (at.segment_id == 0 && at.record_offset >= Self::block_device_data_start()
+                && end <= self.capacity_bytes()
+                && (end <= hold.replay.start || hold.replay.end <= at.record_offset))
+                .then_some(at.record_offset..end)
+        };
+        let body_range = range(payload)?;
+        let copy_range = range(copy)?;
+        if body_range.start < copy_range.end && copy_range.start < body_range.end { return None; }
+        {
+            let history = self.history.try_read().ok()?;
+            if history.get(&key)?.last() != Some(&payload) || history.get(&receipt)?.last() != Some(&copy) {
+                return None;
+            }
+        }
+        let retired = self.retired_raw_births.try_read().ok()?;
+        if retired.contains(&payload.sequence) || retired.contains(&copy.sequence) { return None; }
+        // A dropped job can invalidate the marker through its atomic flag.
+        std::ptr::eq(self.hosted_prior_exclusion()?, hold).then_some((payload, copy))
+    }
+
     /// Pool has committed a logical deletion backed by a complete
     /// retained-root check. On a standalone raw member the tombstone is
     /// itself durable, exact retirement evidence; no separate queue round-trip
@@ -9877,89 +10182,13 @@ impl LocalObjectStore {
         receipts.try_for_each(|(key, raw)| visit(key, &raw?))
     }
 
-    /// Join a bounded wave of exact reads, then yield each slot and its
-    /// result in key order. The caller decides when a slot error is final.
+    /// Read the current slot only when the caller reaches it. The caller
+    /// owns iteration order and decides when a slot error is final.
     pub(crate) fn read_raw_receipt_slots<'a>(
         &'a self,
         slots: &'a RawReceiptSlots<'_>,
     ) -> impl Iterator<Item = (ObjectKey, Result<Vec<u8>>)> + 'a {
-        const WAVE: usize = 256;
-        const MIN_INVENTORY: usize = 1024;
-        let mut locations = slots.locations();
-        let desired = *CHECKSUM_READBACK_THREADS;
-        let mut read_ahead = self.raw_member_geometry.map(|geometry| geometry.data_end).filter(|_| {
-            self.options.worker_budget.limit(desired) >= 2
-                && self.prepublication_readback_records.is_empty()
-                && locations.clone().nth(MIN_INVENTORY - 1).is_some()
-        });
-        let window = if read_ahead.is_some() { WAVE } else { 0 };
-        let mut wave = Vec::with_capacity(window);
-        let mut checked = Vec::with_capacity(window);
-        let mut next = 0;
-        std::iter::from_fn(move || {
-            if next == wave.len() {
-                let Some(data_end) = read_ahead else {
-                    return locations
-                        .next()
-                        .map(|(key, location)| (key, self.read_location(location)));
-                };
-                wave.clear();
-                wave.extend(locations.by_ref().take(WAVE));
-                if wave.is_empty() {
-                    return None;
-                }
-                next = 0;
-                checked.clear();
-                // The workers borrow only the immutable handle and indexed
-                // locations. Small reads verify at most 1 KiB of frame bytes
-                // per slot through the same decoder as the inline reader.
-                let (file, path) = (&self.current_file, self.root.as_path());
-                if CHECKSUM_READBACK_WORKERS
-                    .try_install(&self.options.worker_budget, desired, || {
-                        wave.par_iter()
-                            .with_min_len(CHECKSUM_READBACK_MIN_RECORDS_PER_TASK)
-                            .map(|&(_, location)| {
-                                match Self::validate_indexed_payload_offset(location) {
-                                    Ok(()) => Self::try_read_small_raw_record(
-                                        file, path, location, data_end,
-                                    ),
-                                    Err(error) => Some(Err(error)),
-                                }
-                            })
-                            .collect_into_vec(&mut checked);
-                    })
-                    .is_none()
-                {
-                    // Finish the loaded slots inline and do not queue for a
-                    // busy lane on subsequent waves.
-                    read_ahead = None;
-                }
-            }
-            let (key, location) = wave[next];
-            let candidate = checked.get_mut(next).and_then(Option::take);
-            next += 1;
-            let stored = match candidate {
-                Some(result) => result,
-                // The worker already tried the small read. A short or
-                // oversized frame takes the remaining exact reader at this
-                // position, without trying the small read a second time.
-                None => {
-                    let Some(data_end) = read_ahead else {
-                        return Some((key, self.read_location(location)));
-                    };
-                    Self::read_current_raw_record(
-                        &self.current_file,
-                        &self.root,
-                        data_end,
-                        location,
-                    )
-                }
-            };
-            let result = stored.and_then(|(payload, compression)| {
-                Self::decode_location_payload(location, payload, compression)
-            });
-            Some((key, result))
-        })
+        slots.locations().map(move |(key, location)| (key, self.read_location(location)))
     }
 
     #[cfg(any(feature = "distributed-repair", test))]
@@ -10108,6 +10337,7 @@ impl LocalObjectStore {
     }
 
     fn ensure_raw_append_allowed(&self) -> Result<()> {
+        self.ensure_unheld_append("batch raw objects")?;
         self.ensure_pool_raw_mutation_allowed()?;
         self.ensure_writable("batch raw objects")?;
         if self.prepublication_tail_verification_deferred
@@ -11272,14 +11502,19 @@ impl LocalObjectStore {
     }
 
     fn can_use_raw_prefix_barrier(&self, frontier: u64) -> bool {
+        !self.dead_object_reclaim_queue_dirty && self.ensure_pool_raw_mutation_allowed().is_ok()
+            && self.raw_prefix_quiet_except_queue(frontier)
+    }
+
+    // NOT a barrier credit. Only the exact hosted handoff may admit an
+    // outstanding queue upsert, and it still owes the full member sync.
+    fn raw_prefix_quiet_except_queue(&self, frontier: u64) -> bool {
         !self.read_only
             && self.supports_raw_retirement()
             && self.raw_member_next_record() == Some(frontier)
-            && self.ensure_pool_raw_mutation_allowed().is_ok()
             && !self.raw_span_transition_uncertain
             && !self.prepublication_tail_verification_deferred
             && self.prepublication_append_bytes.is_empty()
-            && !self.dead_object_reclaim_queue_dirty
             && !self.reclaim_receipts_dirty
             && !self.snapshot_extent_pin_set_dirty
             && self.free_map.dirty_segment_groups().is_empty()
@@ -11332,6 +11567,48 @@ impl LocalObjectStore {
         })
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn host_full_handoff_wire(
+        choices: [u64; 3], choice_len: usize, spans: [u64; 2], span_len: usize,
+        start: u64, pending: &[u8], attached: &[u8],
+    ) -> bool {
+        if choices != raw_receipt_wire::OFFSETS || choice_len != raw_receipt_wire::LEN
+            || spans != [raw_span::SELECTOR, raw_span::SELECTOR + raw_span::ALIGN]
+            || span_len != raw_span_wire::SELECTOR_LEN || start < raw_span::DATA_START
+        { return false; }
+        let decode = |row: &[u8]| {
+            let header = record_wire::decode_header(row.get(..RECORD_HEADER_LEN)?.try_into().ok()?, || None).ok()?;
+            (header.format_version == RECORD_FORMAT_VERSION && header.kind == RecordKind::Put
+                && header.compression_algorithm == 0 && header.raw_receipt_parent.is_none()
+                && header.payload_len.checked_add(record_wire::RECORD_OVERHEAD_BYTES) == Some(row.len() as u64)
+                && header.key.starts_with(&DEAD_OBJECT_RECLAIM_ENTRY_KEY_PREFIX)).then_some(header)
+        };
+        let Some((old, new)) = decode(pending).zip(decode(attached)) else { return false; };
+        old.key == new.key && old.sequence.checked_add(1) == Some(new.sequence)
+            && old.raw_window_epoch == new.raw_window_epoch && old.payload_len == new.payload_len
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn host_derivative_frame_wire(choices: [u64; 3], choice_len: usize,
+        spans: [u64; 2], span_len: usize, start: u64, frame: &[u8], full: bool,
+    ) -> bool {
+        if choices != raw_receipt_wire::OFFSETS || choice_len != raw_receipt_wire::LEN
+            || spans != [raw_span::SELECTOR, raw_span::SELECTOR + raw_span::ALIGN]
+            || span_len != raw_span_wire::SELECTOR_LEN || start < raw_span::DATA_START
+        { return false; }
+        let Some(header) = frame.get(..RECORD_HEADER_LEN).and_then(|bytes| bytes.try_into().ok())
+            .and_then(|bytes| record_wire::decode_header(bytes, || None).ok()) else { return false; };
+        header.format_version == RECORD_FORMAT_VERSION && header.kind == RecordKind::Put
+            && header.compression_algorithm == 0 && !header.raw_receipt_prepared && header.raw_receipt_parent.is_none()
+            && header.payload_len <= 4096
+            && header.payload_len.checked_add(record_wire::RECORD_OVERHEAD_BYTES) == Some(frame.len() as u64)
+            && if full {
+                crate::is_pool_placement_receipt_key(header.key) && header.key != crate::pool::Pool::canonical_root_receipt_key()
+            } else {
+                !crate::is_pool_placement_scan_internal_key(header.key) && header.key != crate::pool::Pool::canonical_root_key()
+            }
+    }
+
     /// Called only with the sequence returned by a successful receipt append
     /// under the same mutable Pool operation. The append flushed the record
     /// and terminator; the strict barrier may still have other media work.
@@ -11370,6 +11647,7 @@ impl LocalObjectStore {
     }
 
     fn sync_pool_authority_storage(&mut self, publish_pending_reclaim: bool) -> Result<()> {
+        self.ensure_unheld_append("sync pool authority")?;
         self.ensure_writable("sync strict pool authority")?;
         self.verify_deferred_prepublication_tail_before_barrier()?;
         // Receipt publication and exact cleanup require the ordinary strict
@@ -11475,7 +11753,9 @@ impl LocalObjectStore {
         Ok(Some(RawReadSource {
             index: Arc::clone(&self.index),
             file: Arc::new(current_file),
-            path: self.root.clone(),
+            #[cfg(target_os = "linux")]
+            hosted_file: self.hosted_read_file.clone(),
+            path: Arc::new(self.root.clone()),
             data_end: geometry.data_end,
             generation: Arc::clone(&self.raw_read_generation),
             expected,
@@ -11489,19 +11769,6 @@ impl LocalObjectStore {
             history: Arc::clone(&self.history),
             retired: Arc::clone(&self.retired_raw_births),
             end_birth: self.next_sequence,
-        }))
-    }
-
-    pub(crate) fn borrow_checked_raw_read(&self) -> Result<Option<BorrowedRawRead<'_>>> {
-        if self.options.replica_count() != 0 {
-            return Ok(None);
-        }
-        let Some(raw) = self.raw_read_source()? else { return Ok(None); };
-        let Some(lease) = raw.pin_shared() else { return Ok(None); };
-        Ok(Some(BorrowedRawRead {
-            raw,
-            lease,
-            checksums: self.options.verify_read_checksums.then_some(&self.checksums),
         }))
     }
 
@@ -11604,6 +11871,41 @@ impl LocalObjectStore {
         self.install_raw_checkpoint(plan, &mut Vec::new(), Some(attempt)).map(|report| report.0)
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn prepare_hosted_idle_repack(&self) -> Result<Option<PreparedRawRepack>> {
+        if !self.raw_idle_consolidation_due(RawRepack::Idle) || !self.can_stage_hosted_repack() {
+            return Ok(None);
+        }
+        let Some(source) = self.raw_read_source()?.filter(|raw| raw.hosted_file.is_some())
+            else { return Ok(None); };
+        let Some(plan) = self.plan_raw_checkpoint_projection(&[], true, &[], &[], None, false,
+            self.raw_mirror_omissions.clone(), &BTreeMap::new(), None, &[], Some(RawRepack::Idle), false)?
+            else { return Ok(None); };
+        if !self.hosted_repack_plan_supported(&plan) { return Ok(None); }
+        let Some((copy, len)) = plan.copies.iter().enumerate().find_map(|(copy, (from, _))| {
+            let len = Self::checked_record_total_len_u64(from.payload_len);
+            (len <= crate::host_io::MAX_IMAGE as u64
+                && from.record_offset.checked_add(len).is_some_and(|end| end <= source.data_end)
+                && self.location_of(from.key) == Some(*from)).then_some((copy, len as usize))
+        }) else { return Ok(None); };
+        let Some(lease) = source.pin_shared() else { return Ok(None); };
+        Ok(Some(PreparedRawRepack { plan, source, lease, copy, len }))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn hosted_idle_repack_current(&self, observed: &ObservedRawRepack) -> bool {
+        let plan = &observed.plan;
+        self.raw_idle_consolidation_due(RawRepack::Idle)
+            && Arc::ptr_eq(&self.raw_read_generation, &observed.source.generation)
+            && observed.source.generation_current()
+            && self.raw_span.is_some_and(|span| span.selector() == plan.selector)
+            && (self.current_offset, self.next_sequence) == plan.frontier
+            && plan.repack_source.as_ref().is_some_and(|(copy, _)| {
+                let from = plan.copies[*copy].0;
+                self.location_of(from.key) == Some(from)
+            })
+    }
+
     pub(crate) fn raw_read_pins_active(&self) -> bool {
         self.raw_read_generation.load(Ordering::Acquire) & RawReadLease::PIN_MASK != 0
     }
@@ -11623,20 +11925,26 @@ impl LocalObjectStore {
     /// These states can settle without advancing the raw replay frontier.
     /// Check them before recording an attempt as well as before planning.
     fn raw_checkpoint_authority_settled(&self) -> bool {
+        !self.prepublication_tail_verification_deferred && self.raw_checkpoint_authority_clean()
+    }
+
+    fn raw_checkpoint_authority_clean(&self) -> bool {
         self.prepublication_append_start.is_none()
-            && !self.prepublication_tail_verification_deferred
             && !self.dead_object_reclaim_queue_dirty
             && !self.reclaim_receipts_dirty
             && !self.snapshot_extent_pin_set_dirty
     }
 
     fn raw_checkpoint_authority_ready(&self) -> bool {
+        self.raw_checkpoint_authority_settled() && self.raw_checkpoint_authority_context_ready()
+    }
+
+    fn raw_checkpoint_authority_context_ready(&self) -> bool {
         !self.read_only
             && !self.raw_span_transition_uncertain
             // A cold reader can select from a split pair. The existing
             // writer barrier must repair its mate before online planning.
             && self.raw_span.is_some_and(|span| !span.needs_repair())
-            && self.raw_checkpoint_authority_settled()
             && self.raw_receipt_selection.is_some_and(|s| !s.needs_repair() && s.intent().is_none())
             && self.supports_raw_retirement()
     }
@@ -11848,7 +12156,8 @@ impl LocalObjectStore {
 
     pub(crate) fn raw_named_birth_held(&self, key: ObjectKey) -> bool {
         let logical = ReclaimObjectKey(*key.as_bytes());
-        self.snapshot_extent_pin_set.is_pinned(&logical)
+        self.raw_bodies.contains_key(key)
+            || self.snapshot_extent_pin_set.is_pinned(&logical)
             || self.dead_object_reclaim_queue.entry(&logical).is_some()
             || self.version_locations(key).iter().any(|location| {
                 self.dead_object_reclaim_queue.entry(&receipt_bound_physical_lifetime_id(key, *location)).is_some()
@@ -11914,7 +12223,9 @@ impl LocalObjectStore {
         let (_, _, checkpoint) = active.verify_checkpoint_predecessor(
             &self.current_file, &self.root, self.capacity_bytes())?;
         let (_, _, _, _, actual) = raw_inventory::decode(checkpoint.ok_or(
-            StoreError::InvalidOptions { reason: "mirror omission inventory is absent" })?)?;
+            StoreError::InvalidOptions { reason: "mirror omission inventory is absent" })?, |_| {
+                Err(StoreError::InvalidOptions { reason: "mirror omission inventory cannot contain detached rows" })
+            })?;
         if actual != self.raw_mirror_omissions {
             return Err(StoreError::InvalidOptions { reason: "selected raw mirror omissions changed" });
         }
@@ -11985,6 +12296,12 @@ impl LocalObjectStore {
         let mut omitted_keys = Vec::new();
         let mut retired_live_pair = false;
         let mut retired_mirror_pair = false;
+        // Address hints for a direct, no-copy successor. Never carry a hint
+        // from a refused nomination or from an unselected prepared append.
+        #[cfg(target_os = "linux")]
+        let mut retired_hosted_pairs = Vec::new();
+        #[cfg(target_os = "linux")]
+        let mut hosted_pair_probes = 0;
         for &(key, receipt) in unreachable {
             // Pair removal is indivisible. Do not orphan any held birth or
             // consume a lower queue row without its own release evidence.
@@ -12008,6 +12325,15 @@ impl LocalObjectStore {
                 _ => false,
             };
             if !eligible { continue; }
+            #[cfg(target_os = "linux")]
+            if online && hosted_pair_probes < 32 && retired_hosted_pairs.len() < 8 {
+                if let ([body], [receipt]) = (lookup(key), receipts) {
+                    hosted_pair_probes += 1;
+                    if let Some(range) = self.hosted_retired_pair_range(active, *body, *receipt) {
+                        retired_hosted_pairs.push(range);
+                    }
+                }
+            }
             // The Pool supplies a witness for a current pair verified on
             // both members. An absent pair can finish a queue entry, but
             // cannot justify moving retained data to make that entry fit.
@@ -12101,10 +12427,13 @@ impl LocalObjectStore {
             return Ok(None);
         }
         let payload_len = payload_len as u64;
+        let held: Vec<_> = self.raw_bodies.ranges().collect();
+        let mut staging_locations = self.raw_checkpoint_locations(&self.history.read().unwrap())?;
+        staging_locations.extend(held.iter().cloned());
         let staging = active.checkpoint_staging_gaps(
             self.current_offset,
             limit,
-            self.raw_checkpoint_locations(&self.history.read().unwrap())?,
+            staging_locations,
         )?;
         // A repack may move a tiny survivor set, not just copy one tiny
         // fragment of a largely live member. Include receipts and histories.
@@ -12137,6 +12466,7 @@ impl LocalObjectStore {
         let retained_locations = |history: &StoreHistory| -> Result<Vec<_>> {
             let mut locations = self.raw_checkpoint_locations(history)?;
             locations.extend(hold.clone());
+            locations.extend(held.iter().cloned());
             Ok(locations)
         };
         let mut placement = raw_span::Active::plan_direct_checkpoint(
@@ -12161,7 +12491,8 @@ impl LocalObjectStore {
                     let len = Self::checked_record_total_len_u64(record.payload_len);
                     (record.record_offset..record.record_offset + len, !pinned && !exact.contains(record))
                 })
-            }).chain(hold.clone().map(|range| (range, false))).collect();
+            }).chain(hold.clone().map(|range| (range, false)))
+                .chain(held.iter().cloned().map(|range| (range, false))).collect();
             let pressure_floor = if let Some(width) = required {
                 Some(width)
             } else if retired_live_pair && self.pool_member_append_capacity()
@@ -12250,7 +12581,8 @@ impl LocalObjectStore {
                 }.map(|window| (descriptor, window));
             }
         }
-        let Some((descriptor, window)) = placement else {
+        #[allow(unused_mut)]
+        let Some((descriptor, mut window)) = placement else {
             return Ok(None);
         };
         let successor = window.end - window.start;
@@ -12264,6 +12596,18 @@ impl LocalObjectStore {
         if online && (successor < minimum || (empty && successor == minimum)) {
             return Ok(None);
         }
+        #[cfg(target_os = "linux")]
+        let hosted_runway = if online && !replay_unselected_tail && !first_debit
+            && copies.is_empty() && repack.is_none() && mirror_omissions.is_empty() && hold.is_none()
+        {
+            // This full window already excludes the projected inventory,
+            // held ranges and new descriptor. Retain all old append space
+            // and the requested gain before donating a bounded suffix.
+            let width = required.unwrap_or(0).max(minimum.saturating_add(1))
+                .max(raw_span::ACTIVATION_DATA_FLOOR);
+            let records = (payload_len as usize - raw_inventory_wire::HEADER) / inventory_layout.row_bytes();
+            self.carve_hosted_checkpoint_runway(&mut window, width, records, &retired_hosted_pairs)
+        } else { None };
         // Relocation changes addresses, not the set of fixed-width rows.
         // Only the inventory that will be installed needs encoding or a digest.
         let payload = raw_inventory::encode(
@@ -12281,9 +12625,34 @@ impl LocalObjectStore {
         Ok(Some(RawCheckpointPlan {
             transition, projected, index: projected_index, retained_retirements, mirror_omissions,
             completed, omitted_keys, omitted, copies, verify_live_predecessor: online,
-            replay_unselected_tail, epoch: active.epoch(),
+            replay_unselected_tail, selector: active.selector(),
             frontier: (self.current_offset, self.next_sequence),
+            #[cfg(target_os = "linux")]
+            hosted_runway,
+            #[cfg(target_os = "linux")]
+            repack_source: None,
         }))
+    }
+
+    fn raw_checkpoint_conflicts(&self, plan: &RawCheckpointPlan) -> bool {
+        self.raw_bodies.ranges().any(|held| {
+            #[cfg(target_os = "linux")]
+            if plan.hosted_runway.as_ref().is_some_and(|gap| gap.start < held.end && held.start < gap.end) {
+                return true;
+            }
+            !plan.transition.avoids(&held) || plan.copies.iter().any(|(_, target)| {
+                let end = target.record_offset + Self::checked_record_total_len_u64(target.payload_len);
+                target.record_offset < held.end && held.start < end
+            })
+        })
+    }
+
+    fn raw_checkpoint_copy_retry(error: &StoreError) -> bool {
+        match error {
+            StoreError::Io { operation: "read_exact_at header" | "read_exact_at record", .. } => true,
+            StoreError::Io { operation: "stage inventory-only record", source, .. } => source.kind() == io::ErrorKind::WriteZero,
+            _ => false,
+        }
     }
 
     pub(crate) fn install_raw_checkpoint(
@@ -12292,10 +12661,19 @@ impl LocalObjectStore {
         retired_keys: &mut Vec<ObjectKey>,
         attempt: Option<RawCheckpointAttempt>,
     ) -> Result<(u64, usize)> {
-        let active = self.raw_span.filter(|span| span.epoch() == plan.epoch)
+        let active = self.raw_span.filter(|span| span.selector() == plan.selector)
             .filter(|_| (self.current_offset, self.next_sequence) == plan.frontier)
             .ok_or(StoreError::InvalidOptions { reason: "raw checkpoint plan lost its exact append frontier" })?;
         self.ensure_writable("checkpoint raw member inventory")?;
+        self.ensure_pool_raw_mutation_allowed()?;
+        // Reserving detached bytes does not advance the replay frontier.
+        // A plan made before a reservation must not consume its destination.
+        if self.raw_checkpoint_conflicts(&plan) {
+            if let Some(attempt) = attempt {
+                self.refund_raw_checkpoint_attempt(attempt);
+            }
+            return Ok((0, 0));
+        }
         // A live lease and a new append window may never overlap. Parked
         // plans from the predecessor cannot reacquire after the advance.
         if let Err(state) = self.raw_read_generation.fetch_update(
@@ -12318,12 +12696,15 @@ impl LocalObjectStore {
             }
             return Ok((0, 0));
         }
+        #[cfg(target_os = "linux")]
+        let hosted_runway = plan.hosted_runway.clone();
+        #[cfg(target_os = "linux")]
+        let mut repack_source = plan.repack_source;
         let RawCheckpointPlan {
             transition, projected, index: projected_index, retained_retirements, mirror_omissions,
             completed, omitted_keys, omitted, copies, verify_live_predecessor, replay_unselected_tail, ..
         } = plan;
         let lifetimes = build_receipt_bound_physical_lifetime_index(&projected)?;
-        self.ensure_pool_raw_mutation_allowed()?;
         self.repair_raw_selectors()?;
         // A tombstone is no longer consulted after publication. Require
         // the durable prefix to replay to this exact inventory first. The
@@ -12344,20 +12725,27 @@ impl LocalObjectStore {
                 }
             })?;
         let mut installed = Vec::with_capacity(copies.len());
-        for (from, to) in copies.iter().copied() {
-            match self.copy_raw_checkpoint_put(from, to) {
+        for (_copy, (from, to)) in copies.iter().copied().enumerate() {
+            #[cfg(target_os = "linux")]
+            let hosted = if repack_source.as_ref().is_some_and(|(copy, _)| *copy == _copy) {
+                repack_source.take().map(|(_, source)| source)
+            } else { None };
+            #[cfg(target_os = "linux")]
+            let result = if let Some(source) = hosted {
+                source.inspect_err(|error| {
+                    if !matches!(error, StoreError::Io { .. }) { self.fence_raw_checkpoint_predecessor(); }
+                }).and_then(|source| Self::write_inventory_only_put(
+                    &self.current_file, &self.root, to, source.header, &source.image[source.payload]))
+            } else { self.copy_raw_checkpoint_put(from, to) };
+            #[cfg(not(target_os = "linux"))]
+            let result = self.copy_raw_checkpoint_put(from, to);
+            match result {
                 Ok(copy) => installed.push(copy),
                 Err(error) => {
                     // Earlier copies and any short write occupy only free
                     // staging. There is no install witness or selector write;
                     // replan and write each complete frame on the next call.
-                    let retry = match &error {
-                        StoreError::Io { operation: "read_exact_at header" | "read_exact_at record", .. } => true,
-                        StoreError::Io { operation: "stage inventory-only record", source, .. } => {
-                            source.kind() == io::ErrorKind::WriteZero
-                        }
-                        _ => false,
-                    };
+                    let retry = Self::raw_checkpoint_copy_retry(&error);
                     if retry {
                         if let Some(attempt) = attempt {
                             self.refund_raw_checkpoint_attempt(attempt);
@@ -12390,6 +12778,8 @@ impl LocalObjectStore {
         *self.retired_raw_births.write().unwrap() = retained_retirements;
         self.raw_mirror_omissions = mirror_omissions;
         self.receipt_bound_physical_lifetimes = lifetimes;
+        #[cfg(target_os = "linux")]
+        if let Some(range) = hosted_runway { self.accept_hosted_checkpoint_runway(range); }
         Ok((checkpoint_bytes, omitted))
     }
 
@@ -12420,82 +12810,49 @@ impl LocalObjectStore {
                 })?;
             self.current_offset
         };
-        let (selected, sealed, previous) = if online {
-            active.verify_checkpoint_predecessor(&self.current_file, &self.root, self.capacity_bytes())
-                .inspect_err(|error| {
-                    // A completed but invalid observation of the selected
-                    // span, descriptor, or inventory invalidates the live
-                    // writer. An incomplete read does not prove a mismatch.
-                    if !matches!(error, StoreError::Io { .. }) {
-                        self.fence_raw_checkpoint_predecessor();
-                    }
-                })?
-        } else {
-            raw_span::Active::recover(&self.current_file, &self.root, active.identity(), self.capacity_bytes())?
-        };
-        let receipt_selection = self.raw_receipt_selection.expect("bound raw receipt selector");
-        if online {
-            self.verify_live_checkpoint_receipt_selector()?;
-        }
-        let (mut index, history, retired, sequence, end, omissions, intent_shadow) = Self::scan_block_device_for_index(
-            &self.current_file,
-            &self.root,
-            sealed,
-            selected,
-            replay_limit,
-            previous,
-            true,
-            receipt_selection.intent(),
-            false,
-            None,
-            predecessor_read,
-        ).inspect_err(|error| {
-            // A sealed stream can report corruption instead of returning a
-            // short logical replay for the exact comparison below. A failed
-            // transfer is not evidence that the cached predecessor changed.
-            if online && !matches!(error, StoreError::Io { .. }) {
-                self.fence_raw_checkpoint_predecessor();
-            }
-        })?;
-        if end != self.current_offset
-            || history != *self.history.read().unwrap()
-            || retired != *self.retired_raw_births.read().unwrap()
-            || omissions != self.raw_mirror_omissions
-            || intent_shadow != self.raw_intent_shadow
-            || sequence != self.next_sequence
-        {
-            return Err(self.raw_checkpoint_prefix_changed(online));
-        }
-        let receipt_check = if online {
-            let key = crate::pool::canonical_root_receipt_key();
-            RawReceiptLocationCheck::Expect(receipt_selection, self.index_location(&key))
-        } else {
-            RawReceiptLocationCheck::Recover(receipt_selection)
-        };
-        Self::apply_raw_receipt_selection(
-            &self.current_file, &self.root, self.capacity_bytes(),
-            receipt_check, &history, &retired, &mut index,
-        ).inspect_err(|error| {
-            // The exact selected receipt must remain valid, not just at
-            // the same location. An incomplete read proves no mismatch.
-            if online && !matches!(error, StoreError::Io { .. }) {
-                self.fence_raw_checkpoint_predecessor();
-            }
-        })?;
-        if index != *self.index.read().unwrap() {
-            return Err(self.raw_checkpoint_prefix_changed(online));
-        }
-        Ok(())
-    }
-
-    fn raw_checkpoint_prefix_changed(&mut self, online: bool) -> StoreError {
-        // Another append at the in-memory frontier may be invisible to replay.
-        if online {
+        let result = Self::verify_raw_checkpoint_image(&self.current_file, &self.root, self.capacity_bytes(),
+            active, replay_limit, (self.current_offset, self.next_sequence),
+            self.raw_receipt_selection.expect("bound raw receipt selector"), &self.index.read().unwrap(),
+            &self.history.read().unwrap(), &self.retired_raw_births.read().unwrap(),
+            &self.raw_mirror_omissions, &self.raw_intent_shadow, online);
+        if online && result.as_ref().is_err_and(|error| !matches!(error, StoreError::Io { .. })) {
             self.fence_raw_checkpoint_predecessor();
         }
-        StoreError::InvalidOptions {
-            reason: "durable raw prefix does not match checkpoint inventory",
-        }
+        result
+    }
+
+    // Both inline checkpoints and the maintenance ticket verify the same
+    // durable stream against frozen predecessor references. This has no
+    // Store cursor, mutable index, recovery repair or reopening authority.
+    fn verify_raw_checkpoint_image(
+        file: &File, path: &Path, limit: u64, active: raw_span::Active, replay_limit: u64,
+        frontier: (u64, u64), receipt: raw_receipt_selection::Selection, expected_index: &StoreIndex,
+        expected_history: &StoreHistory, expected_retired: &BTreeSet<u64>, expected_omissions: &RawMirrorOmissions,
+        expected_intent: &RawIntentShadow, online: bool,
+    ) -> Result<()> {
+        let (selected, sealed, previous) = if online {
+            let predecessor = active.verify_checkpoint_predecessor(file, path, limit)?;
+            receipt.verify_checkpoint_predecessor(file, path)?;
+            predecessor
+        } else {
+            raw_span::Active::recover(file, path, active.identity(), limit)?
+        };
+        let positioned = if online { RawPositionedIo::SingleAttempt } else { RawPositionedIo::Recovery };
+        let (mut index, history, retired, sequence, end, omissions, intent_shadow) = Self::scan_block_device_for_index(
+            file, path, sealed, selected, replay_limit, previous, true, receipt.intent(), false, None, positioned,
+        )?;
+        let changed = || StoreError::InvalidOptions { reason: "durable raw prefix does not match checkpoint inventory" };
+        if (end, sequence) != frontier || &history != expected_history || &retired != expected_retired
+            || &omissions != expected_omissions || &intent_shadow != expected_intent
+        { return Err(changed()); }
+        let receipt_check = if online {
+            RawReceiptLocationCheck::Expect(receipt, expected_index.get(&crate::pool::canonical_root_receipt_key()).copied())
+        } else {
+            RawReceiptLocationCheck::Recover(receipt)
+        };
+        Self::apply_raw_receipt_selection(file, path, limit, receipt_check, &history, &retired, &mut index)?;
+        if &index != expected_index { return Err(changed()); }
+        Ok(())
     }
 
     /// Check the live receipt selector before a Pool-level retirement uses
@@ -12553,7 +12910,7 @@ impl LocalObjectStore {
         let receipt = self.location_of(crate::pool::canonical_root_receipt_key()).ok_or_else(invalid)?;
         let root = self.raw_selected_root_location(key, current, receipt).ok_or_else(invalid)?;
         let frame = self.read_indexed_raw_frame_once(root)?;
-        Self::decode_location_payload(root, frame.payload, frame.header.compression_algorithm)
+        self.decode_location_payload(root, frame.payload, frame.header.compression_algorithm)
     }
 
     /// The immediate parent of the *selected* receipt, not any matching
@@ -12570,7 +12927,7 @@ impl LocalObjectStore {
         let current = self.location_of(key).ok_or_else(invalid)?;
         let root = self.raw_selected_root_location(key, current, receipt).ok_or_else(invalid)?;
         let frame = self.read_indexed_raw_frame_once(root)?;
-        Self::decode_location_payload(root, frame.payload, frame.header.compression_algorithm)
+        self.decode_location_payload(root, frame.payload, frame.header.compression_algorithm)
     }
 
     fn raw_selected_root_location(
@@ -12655,6 +13012,10 @@ impl LocalObjectStore {
         &self,
         inventory: &StoreHistory,
     ) -> Result<Vec<std::ops::Range<u64>>> {
+        Self::inventory_ranges(inventory, self.capacity_bytes())
+    }
+
+    fn inventory_ranges(inventory: &StoreHistory, limit: u64) -> Result<Vec<std::ops::Range<u64>>> {
         inventory
             .values()
             .flatten()
@@ -12662,7 +13023,7 @@ impl LocalObjectStore {
                 let end = record
                     .record_offset
                     .checked_add(Self::checked_record_total_len_u64(record.payload_len))
-                    .filter(|&end| end <= self.capacity_bytes())
+                    .filter(|&end| end <= limit)
                     .ok_or(StoreError::InvalidOptions {
                         reason: "held raw record leaves member geometry",
                     })?;
@@ -12676,6 +13037,8 @@ impl LocalObjectStore {
         from: ObjectLocation,
         to: ObjectLocation,
     ) -> Result<InventoryInstall> {
+        #[cfg(all(test, target_os = "linux"))]
+        INLINE_RELOCATION_READS.set(INLINE_RELOCATION_READS.get() + 1);
         let source = Self::read_raw_record_tail_with_read(
             &self.current_file,
             &self.root,
@@ -12702,9 +13065,18 @@ impl LocalObjectStore {
         file: &File,
         path: &Path,
         destination: ObjectLocation,
-        mut record: RecordHeader,
+        record: RecordHeader,
         payload: &[u8],
     ) -> Result<InventoryInstall> {
+        let (frame, witness) = Self::inventory_only_frame(destination, record, payload)?;
+        frame.write_once_at(file, destination.record_offset)
+            .map_err(|source| io_error("stage inventory-only record", path, source))?;
+        Ok(witness)
+    }
+
+    fn inventory_only_frame(destination: ObjectLocation, mut record: RecordHeader, payload: &[u8])
+        -> Result<(EncodedRecordFrame<'_>, InventoryInstall)>
+    {
         validate_location_header(destination, record)?;
         if payload.len() as u64 != record.payload_len {
             return Err(StoreError::InvalidOptions {
@@ -12714,15 +13086,12 @@ impl LocalObjectStore {
         record.format_version = RECORD_FORMAT_VERSION;
         record.raw_window_epoch = 0;
         let frame = encode_record_frame(record, payload);
-        frame.write_once_at(file, destination.record_offset)
-            .map_err(|source| io_error("stage inventory-only record", path, source))?;
-        Ok(InventoryInstall {
-            destination,
-            digest: frame.digest,
-        })
+        let witness = InventoryInstall { destination, digest: frame.digest };
+        Ok((frame, witness))
     }
 
     fn repair_raw_selectors(&mut self) -> Result<()> {
+        self.ensure_unheld_append("repair raw append selectors")?;
         if self.pending_filesystem_intent_repair_dataset().is_some() {
             return Err(StoreError::InvalidOptions {
                 reason: "raw intent selector repair requires filesystem admission",
@@ -12774,6 +13143,7 @@ impl LocalObjectStore {
         positioned: RawPositionedIo,
         attempt: Option<RawCheckpointAttempt>,
     ) -> Result<()> {
+        self.ensure_unheld_append(operation)?;
         if let Some(transition) = transition {
             if let Err(error) = transition.stage(&self.current_file, path, positioned) {
                 // Only a known short transfer to the disjoint inventory
@@ -12792,6 +13162,7 @@ impl LocalObjectStore {
                 return Err(error);
             }
             self.raw_span_transition_uncertain = true;
+            let keeps_append = transition.keeps_append;
             let result = (|| {
                 self.sync_raw_records(path, data_only, operation)?;
                 // The copies and metadata crossed the same barrier. Verify
@@ -12803,7 +13174,9 @@ impl LocalObjectStore {
             })();
             match result {
                 Ok(next) => {
-                    self.current_offset = next.start;
+                    if !keeps_append {
+                        self.current_offset = next.start;
+                    }
                     self.raw_span = Some(next);
                     self.raw_span_transition_uncertain = false;
                     return Ok(());
@@ -13082,6 +13455,9 @@ impl LocalObjectStore {
         compression_algorithm: u8,
         mode: AppendMode,
     ) -> Result<ObjectLocation> {
+        if self.raw_bodies.contains_key(key) {
+            return Err(StoreError::ImmutableKeyOccupied { key });
+        }
         match self.append_record_once(
             kind,
             key,
@@ -13127,30 +13503,10 @@ impl LocalObjectStore {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn append_record_once(
-        &mut self,
-        kind: RecordKind,
-        key: ObjectKey,
-        payload: &[u8],
-        payload_checksum: IntegrityDigest64,
-        sequence: u64,
-        compression_algorithm: u8,
-        mode: AppendMode,
-    ) -> Result<ObjectLocation> {
-        self.ensure_writable("append object record")?;
-        // Funding may skip generic repair, not the witnessed filesystem
-        // cut. No unrelated authority can publish behind an unresolved
-        // same-receipt witness, even through a funded append.
-        if self.pending_filesystem_intent_repair_dataset().is_some() {
-            return Err(StoreError::InvalidOptions {
-                reason: "raw intent selector repair requires filesystem admission",
-            });
-        }
-        if self.funded_prefix_end.is_none() {
-            self.repair_raw_selectors()?;
-        }
-        let payload_len = payload_len_u64(payload.len(), self.options.max_object_bytes())?;
-        let record = RecordHeader {
+    fn append_record_header(&self, kind: RecordKind, key: ObjectKey, payload_len: u64,
+        payload_checksum: IntegrityDigest64, sequence: u64, compression_algorithm: u8, mode: AppendMode,
+    ) -> RecordHeader {
+        RecordHeader {
             format_version: RECORD_FORMAT_VERSION,
             raw_window_epoch: self.raw_span.map_or(0, raw_span::Active::epoch),
             raw_receipt_prepared: mode == AppendMode::PreparedReceipt,
@@ -13163,7 +13519,34 @@ impl LocalObjectStore {
             payload_len,
             payload_checksum,
             compression_algorithm,
-        };
+        }
+    }
+
+    fn append_record_once(
+        &mut self,
+        kind: RecordKind,
+        key: ObjectKey,
+        payload: &[u8],
+        payload_checksum: IntegrityDigest64,
+        sequence: u64,
+        compression_algorithm: u8,
+        mode: AppendMode,
+    ) -> Result<ObjectLocation> {
+        self.ensure_writable("append object record")?;
+        self.ensure_unheld_append("append object record")?;
+        // Funding may skip generic repair, not the witnessed filesystem
+        // cut. No unrelated authority can publish behind an unresolved
+        // same-receipt witness, even through a funded append.
+        if self.pending_filesystem_intent_repair_dataset().is_some() {
+            return Err(StoreError::InvalidOptions {
+                reason: "raw intent selector repair requires filesystem admission",
+            });
+        }
+        if self.funded_prefix_end.is_none() {
+            self.repair_raw_selectors()?;
+        }
+        let payload_len = payload_len_u64(payload.len(), self.options.max_object_bytes())?;
+        let record = self.append_record_header(kind, key, payload_len, payload_checksum, sequence, compression_algorithm, mode);
         let record_len =
             checked_record_total_len(record, self.current_segment_id, self.current_offset)?;
         if let Some(end) = self.funded_prefix_end {
@@ -13198,49 +13581,59 @@ impl LocalObjectStore {
                     .ok_or(StoreError::InvalidOptions {
                         reason: "object-store record and tail length exceeds platform usize",
                     })?;
-            match self.prepublication_append_start {
-                Some(start) => {
-                    let relative =
-                        record_offset
-                            .checked_sub(start)
-                            .ok_or(StoreError::InvalidOptions {
-                                reason: "prepublication append offset moved before its batch start",
+            #[cfg(target_os = "linux")]
+            let hosted = if let Some(gather) = &mut self.host_frames {
+                gather.push(record_offset, record_len, &frame, &self.root)?;
+                self.prepublication_append_start.get_or_insert(record_offset);
+                true
+            } else { false };
+            #[cfg(not(target_os = "linux"))]
+            let hosted = false;
+            if !hosted {
+                match self.prepublication_append_start {
+                    Some(start) => {
+                        let relative =
+                            record_offset
+                                .checked_sub(start)
+                                .ok_or(StoreError::InvalidOptions {
+                                    reason: "prepublication append offset moved before its batch start",
+                                })?;
+                        let relative =
+                            usize::try_from(relative).map_err(|_| StoreError::InvalidOptions {
+                                reason: "prepublication append offset exceeds platform usize",
                             })?;
-                    let relative =
-                        usize::try_from(relative).map_err(|_| StoreError::InvalidOptions {
-                            reason: "prepublication append offset exceeds platform usize",
-                        })?;
-                    let expected_len = relative.checked_add(RECORD_HEADER_LEN).ok_or(
-                        StoreError::InvalidOptions {
-                            reason: "prepublication append length exceeds platform usize",
-                        },
-                    )?;
-                    if self.prepublication_append_bytes.len() != expected_len {
-                        return Err(StoreError::InvalidOptions {
-                            reason: "prepublication append records are not contiguous",
-                        });
+                        let expected_len = relative.checked_add(RECORD_HEADER_LEN).ok_or(
+                            StoreError::InvalidOptions {
+                                reason: "prepublication append length exceeds platform usize",
+                            },
+                        )?;
+                        if self.prepublication_append_bytes.len() != expected_len {
+                            return Err(StoreError::InvalidOptions {
+                                reason: "prepublication append records are not contiguous",
+                            });
+                        }
+                        self.prepublication_append_bytes.truncate(relative);
                     }
-                    self.prepublication_append_bytes.truncate(relative);
-                }
-                None => {
-                    if !self.prepublication_append_bytes.is_empty() {
-                        return Err(StoreError::InvalidOptions {
-                            reason: "prepublication append bytes are missing their batch start",
-                        });
+                    None => {
+                        if !self.prepublication_append_bytes.is_empty() {
+                            return Err(StoreError::InvalidOptions {
+                                reason: "prepublication append bytes are missing their batch start",
+                            });
+                        }
+                        self.prepublication_append_start = Some(record_offset);
                     }
-                    self.prepublication_append_start = Some(record_offset);
                 }
+                self.prepublication_append_bytes.reserve(encoded_len);
+                frame.append_to(&mut self.prepublication_append_bytes);
+                let tail_end = self
+                    .prepublication_append_bytes
+                    .len()
+                    .checked_add(RECORD_HEADER_LEN)
+                    .ok_or(StoreError::InvalidOptions {
+                        reason: "prepublication append tail exceeds platform usize",
+                    })?;
+                self.prepublication_append_bytes.resize(tail_end, 0);
             }
-            self.prepublication_append_bytes.reserve(encoded_len);
-            frame.append_to(&mut self.prepublication_append_bytes);
-            let tail_end = self
-                .prepublication_append_bytes
-                .len()
-                .checked_add(RECORD_HEADER_LEN)
-                .ok_or(StoreError::InvalidOptions {
-                    reason: "prepublication append tail exceeds platform usize",
-                })?;
-            self.prepublication_append_bytes.resize(tail_end, 0);
         } else {
             self.current_file
                 .seek(SeekFrom::Start(record_offset))
@@ -13266,30 +13659,24 @@ impl LocalObjectStore {
                 self.verify_block_device_tail_terminator(record_range.end_offset)?;
             }
         }
-        // Durable stores normally sync every record. A Pool-owned
-        // prepublication batch instead keeps payload and receipt records
-        // unreachable, closes their final tail at batch finish, and crosses
-        // one Pool-wide barrier before strict readback. A scoped final
-        // reclaim attachment similarly awaits its Store barrier, but writes
-        // and verifies the tail here just like an ordinary single append.
+        self.finish_store_append(ObjectLocation {
+            key, segment_id: self.current_segment_id, record_offset, payload_offset,
+            payload_len, sequence, payload_checksum,
+        }, record_range.end_offset, prepublication_batch_active, mode, &path)
+    }
+
+    fn finish_store_append(&mut self, location: ObjectLocation, end: u64, prepublication_batch_active: bool,
+        mode: AppendMode, path: &Path) -> Result<ObjectLocation> {
+        // A prepublication batch owns its later barrier, whereas an
+        // ordinary PUT completes its configured sync-on-write here.
         if self.options.sync_on_write && !prepublication_batch_active
             && mode != AppendMode::ReclaimAttachmentInFullSync
         {
-            self.current_file
-                .sync_data()
-                .map_err(|source| io_error("sync_data", &path, source))?;
+            self.current_file.sync_data().map_err(|source| io_error("sync_data", path, source))?;
         }
-        self.current_offset = record_range.end_offset;
+        self.current_offset = end;
         self.segment_write_count = self.segment_write_count.saturating_add(1);
-        Ok(ObjectLocation {
-            key,
-            segment_id: self.current_segment_id,
-            record_offset,
-            payload_offset,
-            payload_len,
-            sequence,
-            payload_checksum,
-        })
+        Ok(location)
     }
 
     fn compact_block_device_live_records(&mut self) -> Result<()> {
@@ -13684,6 +14071,7 @@ impl LocalObjectStore {
 
     fn write_block_device_tail_terminator(&mut self, offset: u64) -> Result<()> {
         debug_assert!(self.block_device_mode);
+        self.ensure_unheld_append("write raw append terminator")?;
         #[cfg(test)]
         {
             self.block_device_tail_terminator_writes += 1;
@@ -14521,6 +14909,7 @@ impl LocalObjectStore {
             .ok_or_else(invalid)?;
         if self.raw_span_transition_uncertain || self.prepublication_tail_verification_deferred
             || !self.raw_selectors_need_no_barrier_work()
+            || self.raw_bodies.ranges().any(|held| held.start < range.end && range.start < held.end)
         {
             return Err(invalid());
         }
@@ -14773,7 +15162,7 @@ impl LocalObjectStore {
         if scratch.end > limit || metadata_end > scratch.end { return Err(invalid()); }
         let metadata = scratch.start..metadata_end;
         let project = |payload| raw_inventory::ingest_reclaim_projection(&raw_span::Checkpoint {
-            device_end: limit, metadata: metadata.clone(), window: window.clone(), hold: None, payload,
+            device_end: limit, metadata: metadata.clone(), window: window.clone(), hold: None, payload, deltas: Vec::new(),
         }, id, self.next_sequence, self.next_sequence + 1).map(|(_, digest)| digest);
         let projection = project(payload)?;
         let (root, receipt) = build([landing.start, hold.start, prepared.start, window.start,
@@ -14903,8 +15292,12 @@ impl LocalObjectStore {
             transition, projected, index, retained_retirements, mirror_omissions,
             completed: Vec::new(), omitted_keys: Vec::new(), omitted: 0,
             copies: vec![(from, to)], verify_live_predecessor: true, replay_unselected_tail: false,
-            epoch: active.epoch(),
+            selector: active.selector(),
             frontier: (self.current_offset, self.next_sequence),
+            #[cfg(target_os = "linux")]
+            hosted_runway: None,
+            #[cfg(target_os = "linux")]
+            repack_source: None,
         };
         assert!(self.install_raw_checkpoint(plan, &mut Vec::new(), None).unwrap().0 > 0);
         to
@@ -15136,16 +15529,28 @@ impl LocalObjectStore {
 
     fn read_location(&self, location: ObjectLocation) -> Result<Vec<u8>> {
         let (payload, compression_algorithm) = self.read_location_stored_payload(location)?;
-        Self::decode_location_payload(location, payload, compression_algorithm)
+        self.decode_location_payload(location, payload, compression_algorithm)
+    }
+
+    /// Share admission with the owning Pool rather than opening another
+    /// host roster for content read and write paths.
+    pub fn worker_budget(&self) -> &crate::worker_budget::WorkerBudget {
+        &self.options.worker_budget
+    }
+
+    fn decode_stored_frame(&self, payload: &[u8]) -> tidefs_frame::Result<Vec<u8>> {
+        let size = tidefs_frame::read_frame_header(payload).map_or(payload.len(), |(_, n)| n);
+        crate::primitives::decode(self.worker_budget(), size, || tidefs_frame::decompress_frame(payload))
     }
 
     fn decode_location_payload(
+        &self,
         location: ObjectLocation,
         payload: Vec<u8>,
         compression_algorithm: u8,
     ) -> Result<Vec<u8>> {
         if compression_algorithm != 0 {
-            tidefs_frame::decompress_frame(&payload).map_err(|_e| StoreError::CorruptHeader {
+            self.decode_stored_frame(&payload).map_err(|_e| StoreError::CorruptHeader {
                 segment_id: location.segment_id,
                 offset: location.record_offset,
                 reason: "decompression failed",
@@ -15155,7 +15560,20 @@ impl LocalObjectStore {
         }
     }
 
-    const fn ensure_writable(&self, operation: &'static str) -> Result<()> {
+    /// An admitted provider owns this member's contiguous append frontier,
+    /// regardless of the next key or whether staging moved the in-core cursor.
+    /// Disjoint raw-body grants do not use the ordinary append stream.
+    fn ensure_unheld_append(&self, operation: &'static str) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if self.hosted_prefix_hold.is_some() || self.hosted_checkpoint_hold.is_some() {
+            self.ensure_writable(operation)?;
+            return Err(io_error(operation, &self.root, io::ErrorKind::WouldBlock.into()));
+        }
+        let _ = operation;
+        Ok(())
+    }
+
+    fn ensure_writable(&self, operation: &'static str) -> Result<()> {
         if self.read_only {
             return Err(StoreError::ReadOnly { operation });
         }
@@ -15163,6 +15581,12 @@ impl LocalObjectStore {
             return Err(StoreError::InvalidOptions {
                 reason: "raw span transition requires reopening the Pool member",
             });
+        }
+        if let Some(gate) = &self.pool_raw_mutation_allowed {
+            if gate.transition_requires_reopen() {
+                return Err(StoreError::InvalidOptions { reason: "parked raw write requires reopening the Pool member" });
+            }
+            if gate.parked() { return Err(io_error(operation, &self.root, io::ErrorKind::WouldBlock.into())); }
         }
         Ok(())
     }
@@ -15898,7 +16322,7 @@ pub(crate) fn read_up_to(file: &mut File, buf: &mut [u8]) -> io::Result<usize> {
     Ok(total)
 }
 
-struct EncodedRecordFrame<'a> {
+pub(crate) struct EncodedRecordFrame<'a> {
     header: [u8; RECORD_HEADER_LEN],
     payload: &'a [u8],
     footer: [u8; RECORD_FOOTER_LEN],
@@ -15914,19 +16338,56 @@ impl EncodedRecordFrame<'_> {
         out.extend_from_slice(&self.trailer);
     }
 
+    #[cfg(target_os = "linux")]
+    fn slices(&self) -> [io::IoSlice<'_>; 4] {
+        use io::IoSlice;
+        [IoSlice::new(&self.header), IoSlice::new(self.payload),
+            IoSlice::new(&self.footer), IoSlice::new(&self.trailer)]
+    }
+
+    #[cfg(target_os = "linux")]
+    fn relocation_metadata(&self) -> [u8; crate::host_io::RELOCATE_METADATA] {
+        const _: () = assert!(RECORD_HEADER_LEN == 96 && RECORD_HEADER_LEN + RECORD_FOOTER_LEN
+            + INTEGRITY_TRAILER_V2_LEN == crate::host_io::RELOCATE_METADATA);
+        let mut metadata = [0; crate::host_io::RELOCATE_METADATA];
+        let (header, tail) = metadata.split_at_mut(RECORD_HEADER_LEN);
+        let (footer, trailer) = tail.split_at_mut(RECORD_FOOTER_LEN);
+        header.copy_from_slice(&self.header);
+        footer.copy_from_slice(&self.footer);
+        trailer.copy_from_slice(&self.trailer);
+        metadata
+    }
+
+    // Provider validates shape, not payload authority. Do not run any
+    // additional payload digest here; the owner checks the stored record.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn relocation_slices<'a>(tags: &'a [u8; crate::host_io::RELOCATE_METADATA],
+        body: &'a [u8], offset: u64) -> io::Result<[io::IoSlice<'a>; 4]>
+    {
+        let malformed = || io::Error::other("invalid replacement frame tags");
+        let (header, tail) = tags.split_at(RECORD_HEADER_LEN);
+        let (footer, trailer) = tail.split_at(RECORD_FOOTER_LEN);
+        let record = decode_header(header.try_into().expect("fixed header"), 0, offset)
+            .map_err(|_| malformed())?;
+        if record.kind != RecordKind::Put || record.format_version != RECORD_FORMAT_VERSION
+            || record.raw_window_epoch != 0 || record.payload_len != body.len() as u64
+        { return Err(malformed()); }
+        decode_footer(footer.try_into().expect("fixed footer"), record, 0, offset)
+            .map_err(|_| malformed())?;
+        let integrity = decode_integrity_trailer_v2(trailer.try_into().expect("fixed trailer"))
+            .map_err(|_| malformed())?;
+        if integrity.format_version != record.format_version
+            || integrity.digest_suite != INTEGRITY_TRAILER_V2_DIGEST_SUITE_ID { return Err(malformed()); }
+        Ok([io::IoSlice::new(header), io::IoSlice::new(body), io::IoSlice::new(footer), io::IoSlice::new(trailer)])
+    }
+
     // Only the relocator uses this path. A partial write is confined to
     // its staging reservation and cannot produce an install witness.
     fn write_once_at(&self, file: &File, offset: u64) -> io::Result<()> {
         let len = RECORD_HEADER_LEN + self.payload.len() + RECORD_FOOTER_LEN + INTEGRITY_TRAILER_V2_LEN;
         #[cfg(target_os = "linux")]
         let written = {
-            use io::IoSlice;
-            let parts = [
-                IoSlice::new(&self.header),
-                IoSlice::new(self.payload),
-                IoSlice::new(&self.footer),
-                IoSlice::new(&self.trailer),
-            ];
+            let parts = self.slices();
             // The Linux fault case actually writes the frame header into
             // disjoint staging instead of fabricating the transfer result.
             #[cfg(test)]
@@ -16035,6 +16496,7 @@ fn read_raw_put_framing(
 /// Evidence captured from the verified source's encoded destination, not
 /// from the destination readback. The publisher must join and sync the
 /// exact write before comparing this witness with stable member bytes.
+#[derive(Clone, Copy)]
 struct InventoryInstall {
     destination: ObjectLocation,
     digest: ProductionIntegrityDigest,
@@ -20934,6 +21396,7 @@ mod block_device_open_tests {
                 window: returning.clone(),
                 hold: None,
                 payload,
+                deltas: Vec::new(),
             };
             raw_inventory::ingest_reclaim_projection(
                 &checkpoint, id, index[&root].sequence, index[&receipt].sequence,
@@ -21011,6 +21474,7 @@ mod block_device_open_tests {
                     window: returning.clone(),
                     hold: None,
                     payload: changed_checksum,
+                    deltas: Vec::new(),
                 },
                 id, index[&root].sequence, index[&receipt].sequence,
             ).unwrap();
@@ -21741,32 +22205,63 @@ mod block_device_open_tests {
 
     #[test]
     fn raw_checkpoint_moves_a_record_below_the_next_preset_budget() {
-        raw_checkpoint_relocation_case(false, false);
+        raw_checkpoint_relocation_case(false, false, None);
     }
 
     #[test]
     fn raw_checkpoint_refuses_to_select_a_damaged_staged_copy() {
-        raw_checkpoint_relocation_case(true, false);
+        raw_checkpoint_relocation_case(true, false, None);
     }
 
     #[test]
     fn raw_checkpoint_fences_a_corrupt_relocation_source() {
-        raw_checkpoint_relocation_case(false, true);
+        raw_checkpoint_relocation_case(false, true, None);
     }
 
-    fn raw_checkpoint_relocation_case(damage_copy: bool, damage_source: bool) {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn raw_checkpoint_consumes_captured_source_from_its_selected_plan() {
+        raw_checkpoint_relocation_case(false, false, Some(0));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn raw_checkpoint_refuses_captured_source_after_an_append() {
+        raw_checkpoint_relocation_case(false, false, Some(1));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn detached_repack_adopts_only_after_the_original_selection() {
+        raw_checkpoint_relocation_case(false, false, Some(2));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn detached_repack_refuses_divergent_prepared_descriptor() {
+        raw_checkpoint_relocation_case(false, false, Some(3));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn detached_repack_does_not_spend_a_pin_refusal_or_a_known_short_copy() {
+        raw_checkpoint_relocation_case(false, false, Some(4));
+        raw_checkpoint_relocation_case(false, false, Some(5));
+    }
+
+    fn raw_checkpoint_relocation_case(damage_copy: bool, damage_source: bool, captured: Option<u8>) {
         const MIB: u64 = 1 << 20;
         let dir = tempdir().unwrap();
         let mut image = dir.path().join("member.img");
         File::create(&image).unwrap().set_len(32 * MIB).unwrap();
         #[cfg(target_os = "linux")]
-        if let Some(path) = std::env::var_os(if damage_copy {
+        if let Some(path) = captured.is_none().then(|| std::env::var_os(if damage_copy {
             "TIDEFS_TEST_DAMAGED_CHECKPOINT_COPY_MEMBER"
         } else if damage_source {
             "TIDEFS_TEST_DAMAGED_CHECKPOINT_SOURCE_MEMBER"
         } else {
             "TIDEFS_TEST_RELOCATION_CEILING_MEMBER"
-        }) {
+        })).flatten() {
             use std::os::unix::fs::FileTypeExt;
             image = PathBuf::from(path);
             assert!(image.metadata().unwrap().file_type().is_block_device());
@@ -21852,7 +22347,7 @@ mod block_device_open_tests {
             assert_eq!((store.current_offset, store.next_sequence), (cursor, frontier));
         }
         #[cfg(target_os = "linux")]
-        if let Some(injection) = (!damage_source)
+        if let Some(injection) = (!damage_source && captured.is_none())
             .then(|| std::env::var("TIDEFS_TEST_CHECKPOINT_COPY_TRANSFER_ERROR").ok()).flatten()
         {
             let (operation, kind, requires_reopen) = match injection.as_str() {
@@ -21992,7 +22487,123 @@ mod block_device_open_tests {
             }
             return;
         }
-        assert!(store.checkpoint_raw_online().unwrap() > 0);
+        #[cfg(target_os = "linux")]
+        if let Some(case) = captured {
+            let plan = store.plan_raw_checkpoint(&[], true, &[], &[], None, false).unwrap().unwrap();
+            let &[(from, to)] = plan.copies.as_slice() else { panic!("expected one real relocation"); };
+            assert_eq!(from, original);
+            let mut source = store.raw_read_source().unwrap().unwrap();
+            // Supply only the transport in this Store fixture. Everything
+            // after receiving the sealed frame is the real handoff and cut.
+            source.hosted_file = Some(Arc::new(File::open(&image).unwrap()));
+            let lease = source.pin_shared().unwrap();
+            let (_, len) = lease.frame_read_bound(from);
+            let captured = PreparedRawRepack { plan, source, lease, copy: 0, len: len as usize };
+            let reads = INLINE_RELOCATION_READS.get();
+            let observed = captured.observe(|file, offset, len, _| {
+                assert_eq!(offset, original.record_offset);
+                let sealed = crate::host_io::Image::initialize(len, |bytes| {
+                    file.read_exact_at(bytes, offset)?;
+                    Ok(len)
+                }).unwrap();
+                Ok(Ok(sealed))
+            }).unwrap();
+            assert!(!store.raw_read_pins_active());
+            assert!(matches!(observed.plan.repack_source.as_ref(), Some((0, Ok(_)))));
+            if case == 1 {
+                let append = ObjectKey::from_name(b"frontier moved before captured relocation rejoin");
+                store.put_direct(append, b"accepted under the old selector").unwrap();
+                assert_ne!(store.next_sequence, frontier);
+                assert_eq!(store.raw_span.unwrap().selector(), active.selector());
+                let mut before_stage = [0; RECORD_HEADER_LEN];
+                store.current_file.read_exact_at(&mut before_stage, to.record_offset).unwrap();
+                assert!(matches!(store.install_raw_checkpoint(observed.plan, &mut Vec::new(), None),
+                    Err(StoreError::InvalidOptions { reason: "raw checkpoint plan lost its exact append frontier" })));
+                let mut after_stage = [0; RECORD_HEADER_LEN];
+                store.current_file.read_exact_at(&mut after_stage, to.record_offset).unwrap();
+                assert_eq!(after_stage, before_stage);
+                assert_eq!(store.raw_span.unwrap().selector(), active.selector());
+                assert_eq!(store.location_of(bridge), Some(original));
+                assert_eq!(INLINE_RELOCATION_READS.get(), reads);
+                return;
+            }
+            if case >= 2 {
+                // The fixture uses the same real relocation plan as the
+                // inline regression; its artificial geometry is not the
+                // mounted Idle scheduler shape. Supply only the Store gate.
+                let gate = Arc::new(RawMutationGate::new(true));
+                store.install_pool_raw_mutation_guard(Arc::clone(&gate));
+                let old_source = observed.source.clone();
+                let old_pair = store.span_slots_for_test();
+                let descriptor = observed.plan.transition.next.selector().tip.offset;
+                if case == 4 {
+                    let pin = old_source.pin_shared().unwrap();
+                    assert!(store.reserve_hosted_repack_plan(observed.plan).unwrap().is_none());
+                    assert!(!gate.host_selecting());
+                    assert!(store.raw_checkpoint_attempts().is_none_or(|attempt| !attempt.ordinary_spent));
+                    assert_eq!(store.span_slots_for_test(), old_pair);
+                    assert_eq!(pin.read_plain_frame_once(original).unwrap().unwrap(), bridge_bytes);
+                    return;
+                }
+                let mut work = store.reserve_hosted_repack_plan(observed.plan).unwrap().unwrap();
+                assert!(gate.host_selecting());
+                assert!(old_source.pin_shared().is_none());
+                let parked = store.raw_read_source().unwrap().unwrap();
+                assert!(parked.pin_shared().is_none());
+                assert!(store.put_direct(ObjectKey::from_name(b"refused during repack"), b"absent").is_err());
+                let (host, worker) = crate::host_io::relocation_test_host(case == 5);
+                work.run(&host);
+                let (wire_bytes, _peer) = worker.join().unwrap();
+                assert_eq!(wire_bytes, to.payload_len + crate::host_io::RELOCATE_METADATA as u64);
+                assert_eq!(store.span_slots_for_test(), old_pair, "off-owner staging cannot select");
+                assert_eq!(store.next_sequence, frontier);
+                assert_eq!(store.location_of(bridge), Some(original));
+                assert!(parked.pin_shared().is_none());
+                if case == 5 {
+                    assert!(matches!(store.join_hosted_idle_repack(work), Err(StoreError::Io {
+                        operation: "stage inventory-only record", source, ..
+                    }) if source.kind() == io::ErrorKind::WriteZero));
+                    assert!(!gate.host_selecting() && !gate.transition_requires_reopen());
+                    assert!(store.raw_checkpoint_attempts().is_none_or(|attempt| !attempt.ordinary_spent));
+                    assert_eq!(store.span_slots_for_test(), old_pair);
+                    assert_eq!(store.get(bridge).unwrap().unwrap(), bridge_bytes);
+                    assert!(store.raw_read_source().unwrap().unwrap().pin_shared().is_some());
+                    return;
+                }
+                if case == 3 {
+                    let mut old = [0];
+                    store.current_file.read_exact_at(&mut old, descriptor).unwrap();
+                    store.current_file.write_all_at(&[old[0] ^ 1], descriptor).unwrap();
+                    store.current_file.sync_data().unwrap();
+                    assert!(store.join_hosted_idle_repack(work).is_err());
+                    assert!(gate.transition_requires_reopen());
+                    assert_eq!(store.span_slots_for_test(), old_pair);
+                    assert_eq!(store.location_of(bridge), Some(original));
+                    drop(store);
+                    let cold = LocalObjectStore::open_block_device_read_only_existing(
+                        &image, options, id.pool_guid, id.device_guid,
+                    ).unwrap();
+                    assert_eq!(cold.location_of(bridge), Some(original));
+                    assert_eq!(cold.get(bridge).unwrap().unwrap(), bridge_bytes);
+                    return;
+                }
+                assert!(store.join_hosted_idle_repack(work).unwrap() > 0);
+                assert!(!gate.host_selecting());
+                assert!(parked.pin_shared().is_none());
+                assert!(store.raw_read_source().unwrap().unwrap().pin_shared().is_some());
+            } else {
+                assert!(store.install_raw_checkpoint(observed.plan, &mut Vec::new(), None).unwrap().0 > 0);
+            }
+            assert_eq!(store.location_of(bridge), Some(to));
+            assert_eq!(INLINE_RELOCATION_READS.get(), reads, "re-read a captured relocation source");
+        } else {
+            assert!(store.checkpoint_raw_online().unwrap() > 0);
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = captured;
+            assert!(store.checkpoint_raw_online().unwrap() > 0);
+        }
         let moved = store.location_of(bridge).unwrap();
         assert_eq!(moved.sequence, original.sequence);
         assert_ne!(moved.record_offset, original.record_offset);
@@ -22043,6 +22654,18 @@ mod block_device_open_tests {
     #[test]
     fn raw_checkpoint_ignores_a_stale_first_append_in_an_empty_window() {
         raw_checkpoint_untouched_window_case(UntouchedWindow::FirstFrame { current_epoch: false });
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn hosted_empty_stop_initializes_stale_bytes_without_selecting_a_new_span() {
+        raw_checkpoint_untouched_window_case(UntouchedWindow::HostedEmptyStop { current_epoch: false });
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn hosted_empty_stop_does_not_replace_a_current_replay_record() {
+        raw_checkpoint_untouched_window_case(UntouchedWindow::HostedEmptyStop { current_epoch: true });
     }
 
     #[test]
@@ -22517,6 +23140,7 @@ mod block_device_open_tests {
         id: BlockStoreIdentity,
         guards: &[ObjectKey],
         current_epoch: bool,
+        #[cfg(target_os = "linux")] hosted: bool,
     ) {
         let active = owner.raw_span.unwrap();
         let frontier = (owner.current_offset, owner.next_sequence);
@@ -22546,6 +23170,28 @@ mod block_device_open_tests {
         ).unwrap();
         let expected = current_epoch.then_some(&payload[..]);
         assert_eq!(open_cold().get(key).unwrap().as_deref(), expected);
+        #[cfg(target_os = "linux")]
+        if hosted {
+            let selector = active.selector_bytes();
+            assert_eq!(owner.host_prefix_offset(RECORD_HEADER_LEN_U64), None);
+            assert_eq!(owner.prepare_hosted_empty_stop().unwrap(), !current_epoch);
+            assert_eq!((owner.current_offset, owner.next_sequence), frontier);
+            assert!(gate.allows_mutation());
+            let mut observed = [0; RECORD_HEADER_LEN];
+            disk.read_exact_at(&mut observed, frontier.0).unwrap();
+            assert_eq!(observed == [0; RECORD_HEADER_LEN], !current_epoch);
+            for offset in [raw_span::SELECTOR, raw_span::SELECTOR + raw_span::ALIGN] {
+                let mut observed = selector;
+                disk.read_exact_at(&mut observed, offset).unwrap();
+                assert_eq!(observed, selector);
+            }
+            let cold = open_cold();
+            assert_eq!(cold.get(key).unwrap().as_deref(), expected);
+            for (i, &guard) in guards.iter().enumerate() {
+                assert_eq!(cold.get(guard).unwrap().unwrap(), [i as u8; 321]);
+            }
+            return;
+        }
         let installed = owner.checkpoint_raw_online();
         if current_epoch {
             assert!(matches!(installed, Err(StoreError::InvalidOptions {
@@ -22588,6 +23234,8 @@ mod block_device_open_tests {
         ShortInventory(&'static str),
         ChangedSelector,
         FirstFrame { current_epoch: bool },
+        #[cfg(target_os = "linux")]
+        HostedEmptyStop { current_epoch: bool },
     }
 
     fn raw_checkpoint_untouched_window_case(case: UntouchedWindow) {
@@ -22631,7 +23279,15 @@ mod block_device_open_tests {
         assert!(selected.has_empty_checkpoint(store.current_offset));
         assert!(selected.end - selected.start < 32 * MIB as u64);
         if let UntouchedWindow::FirstFrame { current_epoch } = case {
+            #[cfg(target_os = "linux")]
+            check_empty_window_first_frame(store, &image, id, &guard_keys, current_epoch, false);
+            #[cfg(not(target_os = "linux"))]
             check_empty_window_first_frame(store, &image, id, &guard_keys, current_epoch);
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if let UntouchedWindow::HostedEmptyStop { current_epoch } = case {
+            check_empty_window_first_frame(store, &image, id, &guard_keys, current_epoch, true);
             return;
         }
         if matches!(case, UntouchedWindow::ChangedSelector) {
@@ -23616,8 +24272,6 @@ mod block_device_open_tests {
 
     #[test]
     fn checksum_readback_width_tracks_splittable_record_groups() {
-        use crate::worker_budget::WorkerBudget;
-
         let half_mib = 512 * 1024;
         assert_eq!(checksum_readback_demand(32, half_mib - 1, 4), 0);
         assert_eq!(checksum_readback_demand(15, half_mib, 4), 0);
@@ -23625,115 +24279,63 @@ mod block_device_open_tests {
         assert_eq!(checksum_readback_demand(31, half_mib, 4), 2);
         assert_eq!(checksum_readback_demand(32, half_mib, 4), 4);
         assert_eq!(checksum_readback_demand(32, half_mib, 3), 3);
+    }
 
-        let workers = ChecksumReadbackWorkers { pool: Mutex::new(None) };
-        let budget = WorkerBudget::new(Some(4));
-        let records = [(); 32];
-        let caller = std::thread::current().id();
-        for (len, width) in [(15, 0), (16, 2), (32, 4), (16, 2)] {
-            let verify = |_: &()| {
-                if width == 0 {
-                    assert_eq!(std::thread::current().id(), caller);
-                } else {
-                    assert_eq!(rayon::current_num_threads(), width);
-                    assert!(budget.try_reserve(5 - width).is_none());
-                }
-                Ok(())
-            };
-            verify_readback_records(
-                &records[..len],
-                verify,
-                &workers,
-                &budget,
-                checksum_readback_demand(len, half_mib, 4),
-            ).unwrap();
-            assert!(budget.try_reserve(4).is_some());
+    fn readback_fixture_record(&offset: &u64) -> Result<()> {
+        if [37, 55].contains(&offset) {
+            return Err(StoreError::ChecksumMismatch {
+                segment_id: 0,
+                offset,
+                expected: checksum64(b"right"),
+                actual: checksum64(b"wrong"),
+            });
         }
+        Ok(())
     }
 
     #[test]
-    fn checksum_readback_uses_spare_pool_slots_then_restores_full_width() {
-        use crate::worker_budget::WorkerBudget;
-
-        let workers = ChecksumReadbackWorkers { pool: Mutex::new(None) };
-        let budget = WorkerBudget::new(Some(4));
-        let records = [(); 64];
-        let caller = std::thread::current().id();
-        for (occupied, expected) in [(2, 2), (1, 3), (3, 0), (0, 4)] {
-            let other = budget.try_reserve(occupied).unwrap();
-            verify_readback_records(&records, |_| {
-                if expected == 0 {
-                    assert_eq!(std::thread::current().id(), caller);
-                } else {
-                    assert_eq!(rayon::current_num_threads(), expected);
-                    assert!(budget.try_reserve(1).is_none());
-                }
-                Ok(())
-            }, &workers, &budget, 4).unwrap();
-            assert!(budget.try_reserve(4 - occupied).is_some());
-            drop(other);
-            assert!(budget.try_reserve(4).is_some());
-        }
-    }
-
-    #[test]
-    fn dedicated_checksum_lane_preserves_first_record_failure() {
-        use crate::worker_budget::WorkerBudget;
-
-        let workers = ChecksumReadbackWorkers {
-            pool: Mutex::new(None),
-        };
-        let budget = WorkerBudget::new(Some(4));
-        let _occupied = budget.try_reserve(2).unwrap();
+    fn checksum_readback_uses_ordinary_order_without_a_host_roster() {
+        let budget = crate::worker_budget::WorkerBudget::new(Some(4));
         let records: Vec<_> = (0..72).collect();
-        let verify = |&offset: &u64| {
-            if [37, 55].contains(&offset) {
-                return Err(StoreError::ChecksumMismatch {
-                    segment_id: 0,
-                    offset,
-                    expected: checksum64(b"right"),
-                    actual: checksum64(b"wrong"),
-                });
-            }
-            Ok(())
-        };
-        let refusal = verify_readback_records(&records, verify, &workers, &budget, 4);
-        assert!(matches!(
-            refusal,
-            Err(StoreError::ChecksumMismatch { offset: 37, .. })
-        ));
-        verify_readback_records(
-            &records[..37],
-            |_| {
-                assert!(std::thread::current()
-                    .name()
-                    .is_some_and(|name| name.starts_with("tidefs-csum-")));
-                assert_eq!(rayon::current_num_threads(), 2);
-                assert!(budget.try_reserve(1).is_none());
-                Ok(())
-            },
-            &workers,
-            &budget,
-            4,
-        )
-        .unwrap();
-
-        let _busy = workers.pool.lock().unwrap();
         let caller = std::thread::current().id();
-        let refusal = verify_readback_records(
-            &records,
-            |record| {
-                assert_eq!(std::thread::current().id(), caller);
-                verify(record)
-            },
-            &workers,
-            &budget,
-            4,
-        );
-        assert!(matches!(
-            refusal,
-            Err(StoreError::ChecksumMismatch { offset: 37, .. })
-        ));
+        let error = verify_readback_records(&records, |record| {
+            assert_eq!(std::thread::current().id(), caller);
+            assert!(*record <= 37, "inline path read beyond the first error");
+            readback_fixture_record(record)
+        }, &budget, 4);
+        assert!(matches!(error, Err(StoreError::ChecksumMismatch { offset: 37, .. })));
+        assert!(budget.try_reserve(4).is_some());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires root to create a trusted Linux host-slot policy"]
+    fn checksum_readback_shared_lane_and_refusal_report_the_same_first_error() {
+        let roster = tempdir().unwrap();
+        fs::write(roster.path().join("limit"), "5").unwrap();
+        for index in 0..5 {
+            File::create(roster.path().join(format!("slot-{index}"))).unwrap();
+        }
+        let budget = crate::worker_budget::WorkerBudget::new(Some(5))
+            .with_node_slots(roster.path()).unwrap();
+        let records: Vec<_> = (0..72).collect();
+        let caller = std::thread::current().id();
+        {
+            // Four and three cannot preserve the foreground floor; two can.
+            let _regular = budget.try_reserve(2).unwrap();
+            let error = verify_readback_records(&records, |record| {
+                assert_ne!(std::thread::current().id(), caller);
+                assert_eq!(rayon::current_num_threads(), 2);
+                readback_fixture_record(record)
+            }, &budget, 4);
+            assert!(matches!(error, Err(StoreError::ChecksumMismatch { offset: 37, .. })));
+        }
+        let _regular = budget.try_reserve(3).unwrap();
+        let error = verify_readback_records(&records, |record| {
+            assert_eq!(std::thread::current().id(), caller);
+            readback_fixture_record(record)
+        }, &budget, 4);
+        assert!(matches!(error, Err(StoreError::ChecksumMismatch { offset: 37, .. })));
     }
 
     #[test]

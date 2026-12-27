@@ -22,7 +22,7 @@ pub(super) const CHECKPOINT_PREDECESSOR_CHANGED: &str = "raw checkpoint predeces
 pub(super) use super::raw_span_wire::{MAX_CHECKPOINT_BYTES, TARGET};
 use super::raw_span_wire::{
     descriptor_parent, inventory_end, select_pair, successor, valid_window, Chain, Selector, Step, DESCRIPTOR_LEN,
-    SELECTOR_LEN,
+    SELECTOR_LEN, MAX_DELTAS,
 };
 
 #[cfg(test)]
@@ -88,7 +88,7 @@ pub(super) fn observe_reclaim_span(
     let mut bytes = [0; DESCRIPTOR_LEN];
     read.read_at(file, &mut bytes, offset)
         .map_err(|source| io_error("read raw span descriptor", path, source))?;
-    let Step::Inventory { start, end, metadata_end, len, digest } =
+    let Step::Inventory { start, end, metadata_end, len, digest, .. } =
         chain.step_reclaim(&bytes).map_err(invalid)?
     else {
         return Err(invalid("ingest reclaim requires a marked checkpoint"));
@@ -104,7 +104,7 @@ pub(super) fn observe_reclaim_span(
         None if decoded[0] == decoded[1] => IngestReclaimSpan::Settled,
         None => IngestReclaimSpan::InvalidMate,
     };
-    Ok((ObservedReclaimSpan { copies, state }, Checkpoint { device_end: limit, metadata, window, hold: None, payload }))
+    Ok((ObservedReclaimSpan { copies, state }, Checkpoint { device_end: limit, metadata, window, hold: None, payload, deltas: Vec::new() }))
 }
 
 fn read_checkpoint_payload(
@@ -124,6 +124,25 @@ fn read_checkpoint_payload(
     Ok(payload)
 }
 
+fn decode_detached_delta(
+    inventory: &super::raw_inventory_wire::Inventory<'_>, limit: u64,
+    metadata: Range<u64>, window: Range<u64>,
+) -> Result<(u64, [Option<super::raw_inventory_wire::Row>; super::raw_span_wire::MAX_DELTA_ROWS])> {
+    let root = crate::pool::Pool::canonical_root_key().as_bytes32();
+    let receipt = crate::pool::canonical_root_receipt_key().as_bytes32();
+    let overhead = crate::record_wire::record_overhead_for_format(crate::RECORD_FORMAT_VERSION);
+    // The full base's exclusive birth ceiling is checked when applying the
+    // decoded rows; every individual range is already bounded here.
+    inventory.delta_rows(limit, metadata, window, root, receipt, overhead,
+        crate::pool_keys_wire::placement_receipt_key).map_err(invalid)
+}
+
+fn credit_delta_recovery(previous: u64, charge: u64) -> Result<u64> {
+    previous.checked_add(charge)
+        .filter(|&bytes| bytes <= super::raw_span_wire::MAX_DELTA_RECOVERY_BYTES)
+        .ok_or_else(|| invalid("detached inventory exceeds selected recovery budget"))
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Active {
     id: BlockStoreIdentity,
@@ -131,9 +150,17 @@ pub(super) struct Active {
     pub start: u64,
     pub end: u64,
     checkpoint_metadata_end: Option<u64>,
+    checkpoint_offset: u64,
+    checkpoint_epoch: u64,
+    // Every delta occupies a descriptor sector plus one row sector. Keep
+    // only its offset, in physical order, in the live copyable span.
+    delta_offsets: [u64; MAX_DELTAS],
+    delta_count: usize,
+    delta_recovery_bytes: u64,
     held_checkpoint_parent: Option<[u8; 32]>,
     hold: Option<(u64, u64)>,
     repair_copy: Option<u64>,
+    repair_observed: Option<[u8; SELECTOR_LEN]>,
 }
 
 #[derive(Clone, Copy)]
@@ -197,11 +224,13 @@ impl Active {
         };
         let mut copies = [None; 2];
         let mut read_error = None;
+        let mut images = [None; 2];
         let mut selection_differs = false;
         for (i, offset) in [SELECTOR, SELECTOR + ALIGN].into_iter().enumerate() {
             let mut bytes = [0; SELECTOR_LEN];
             match read.read_at(file, &mut bytes, offset) {
                 Ok(()) => {
+                    images[i] = Some(bytes);
                     copies[i] = Selector::decode(&bytes, id);
                     selection_differs |= expected.is_some_and(|span| copies[i] != Some(span.selection));
                 }
@@ -236,6 +265,12 @@ impl Active {
         let mut chain = Chain::new(id, selection, predecessor, limit);
         let mut checkpoint = None;
         let mut checkpoint_metadata_end = None;
+        let mut checkpoint_offset = 0;
+        let mut checkpoint_epoch = 0;
+        let mut deltas = Vec::new();
+        let mut delta_offsets = [0; MAX_DELTAS];
+        let mut delta_count = 0;
+        let mut delta_recovery_bytes = 0u64;
         let mut held_checkpoint_parent = None;
         let mut hold = None;
         let mut active_end = limit;
@@ -253,22 +288,49 @@ impl Active {
                     }
                     ranges.push(start..end);
                 }
-                Step::Inventory { start, end, metadata_end, len, digest } => {
+                Step::Delta { start, end, metadata_end, len, digest } => {
+                    let metadata = offset..metadata_end;
+                    let payload = read_checkpoint_payload(file, path, read, offset, len, digest)?;
+                    let inventory = super::raw_inventory_wire::Inventory::decode(&payload).map_err(invalid)?;
+                    let (charge, rows) = decode_detached_delta(&inventory, limit, metadata.clone(), start..end)?;
+                    delta_recovery_bytes = credit_delta_recovery(delta_recovery_bytes, charge)?;
+                    delta_offsets[delta_count] = offset;
+                    delta_count += 1;
+                    deltas.push(Delta {
+                        occupied: metadata.end - charge..metadata.end,
+                        ceiling: inventory.next,
+                        rows,
+                    });
+                }
+                Step::Inventory { start, end, metadata_end, len, digest, epoch } => {
                     let payload = read_checkpoint_payload(file, path, read, offset, len, digest)?;
                     hold = super::raw_inventory::decode_hold(&payload, offset..metadata_end, start..end, limit)?;
+                    if (hold.is_some() && delta_count != 0)
+                        || deltas.iter().any(|delta| offset < delta.occupied.end && delta.occupied.start < metadata_end)
+                    {
+                        return Err(invalid("detached inventory overlaps base metadata or workspace"));
+                    }
                     if hold.is_some() && selection.generation > 2 {
                         let parent = Selector { generation: selection.generation - 1, tip: descriptor_parent(&bytes) };
                         held_checkpoint_parent = selector_seal(parent, id);
                     }
+                    deltas.sort_unstable_by_key(|delta| delta.occupied.start);
+                    if deltas.windows(2).any(|p| p[0].occupied.end > p[1].occupied.start) {
+                        return Err(invalid("overlapping detached inventories"));
+                    }
+                    delta_offsets[..delta_count].sort_unstable();
                     active_start = start;
                     active_end = end;
                     checkpoint_metadata_end = Some(metadata_end);
+                    checkpoint_offset = offset;
+                    checkpoint_epoch = epoch;
                     checkpoint = Some(Checkpoint {
                         device_end: limit,
                         metadata: offset..metadata_end,
                         window: start..end,
                         hold: hold.map(|(start, end)| start..end),
                         payload,
+                        deltas: std::mem::take(&mut deltas),
                     });
                 }
             }
@@ -282,10 +344,16 @@ impl Active {
             span.start != active_start
                 || span.end != active_end
                 || span.checkpoint_metadata_end != checkpoint_metadata_end
+                || span.checkpoint_offset != checkpoint_offset
+                || span.checkpoint_epoch != checkpoint_epoch
+                || span.delta_count != delta_count
+                || span.delta_offsets[..delta_count] != delta_offsets[..delta_count]
+                || span.delta_recovery_bytes != delta_recovery_bytes
         }) {
             return Err(invalid(CHECKPOINT_PREDECESSOR_CHANGED));
         }
         ranges.reverse();
+        let mate = copies.iter().position(|copy| *copy != Some(selection));
         Ok((
             Self {
                 id,
@@ -293,12 +361,15 @@ impl Active {
                 start: active_start,
                 end: active_end,
                 checkpoint_metadata_end,
+                checkpoint_offset,
+                checkpoint_epoch,
+                delta_offsets,
+                delta_count,
+                delta_recovery_bytes,
                 held_checkpoint_parent,
                 hold,
-                repair_copy: copies
-                    .iter()
-                    .position(|copy| *copy != Some(selection))
-                    .map(|index| SELECTOR + index as u64 * ALIGN),
+                repair_copy: mate.map(|index| SELECTOR + index as u64 * ALIGN),
+                repair_observed: mate.and_then(|index| images[index]),
             },
             ranges,
             checkpoint,
@@ -338,15 +409,22 @@ impl Active {
     }
 
     pub(super) fn matches_checkpoint_geometry(self, metadata: &Range<u64>, window: &Range<u64>) -> bool {
-        self.selection.tip.offset == metadata.start && self.checkpoint_metadata_end == Some(metadata.end)
+        self.delta_count == 0 && self.checkpoint_offset == metadata.start && self.checkpoint_metadata_end == Some(metadata.end)
             && self.start == window.start && self.end == window.end
     }
 
     pub(super) fn excludes_checkpoint_range(self, range: &Range<u64>, limit: u64) -> bool {
-        let Some(metadata_end) = self.checkpoint_metadata_end else { return false; };
-        !self.needs_repair() && valid_window(range.start, range.end, limit)
+        self.checkpoint_metadata_end.is_some()
+            && !self.needs_repair() && valid_window(range.start, range.end, limit)
             && (range.end <= self.start || self.end <= range.start)
-            && (range.end <= self.selection.tip.offset || metadata_end <= range.start)
+            && self.checkpoint_metadata_end.is_some_and(|end| {
+                range.end <= self.checkpoint_offset || end <= range.start
+            })
+            && {
+                let offsets = &self.delta_offsets[..self.delta_count];
+                let n = offsets.partition_point(|&offset| offset + 2 * ALIGN <= range.start);
+                offsets.get(n).is_none_or(|&offset| range.end <= offset)
+            }
     }
 
     // The owner already verified and loaded the descriptor and inventory.
@@ -379,18 +457,24 @@ impl Active {
             if observed != expected {
                 return Err(invalid(CHECKPOINT_PREDECESSOR_CHANGED));
             }
+            RawPositionedIo::SingleAttempt
+                .read_at(file, &mut observed, offset)
+                .map_err(|source| io_error("read raw span repair mate", path, source))?;
+            if self.repair_observed != Some(observed) {
+                return Err(invalid(CHECKPOINT_PREDECESSOR_CHANGED));
+            }
             write_selector(file, path, self.selection, self.id, offset, RawPositionedIo::Recovery)?;
             // The repair sync can expose loss of the original witness.
             // Do not admit appends until both copies verify after that sync.
             verify_written_selector(file, path, survivor, &expected, RawPositionedIo::SingleAttempt)?;
             self.repair_copy = None;
+            self.repair_observed = None;
         }
         Ok(())
     }
 
     pub(super) fn epoch(self) -> u64 {
-        self.checkpoint_metadata_end
-            .map_or(0, |_| self.selection.generation)
+        self.checkpoint_epoch
     }
 
     pub(super) fn has_empty_checkpoint(self, cursor: u64) -> bool {
@@ -449,8 +533,8 @@ impl Active {
             .checked_add(RECORD_HEADER_LEN_U64)
             .filter(|&stop| self.start <= cursor && stop <= self.end)
             .ok_or_else(|| invalid("raw predecessor has no valid stop header address"))?;
-        if let Some(metadata_end) = self.checkpoint_metadata_end {
-            held.push(self.selection.tip.offset..metadata_end);
+        if self.checkpoint_metadata_end.is_some() {
+            held.extend(self.metadata_ranges());
             held.push(self.start..stop);
         } else {
             held.push(DATA_START..stop);
@@ -471,6 +555,58 @@ impl Active {
         inventory_end(0, payload_len)
     }
 
+    fn metadata_ranges(&self) -> impl Iterator<Item = Range<u64>> + '_ {
+        self.checkpoint_metadata_end.map(|end| self.checkpoint_offset..end).into_iter()
+            .chain(self.delta_offsets[..self.delta_count].iter().map(|&start| start..start + 2 * ALIGN))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn delta_count(&self) -> usize {
+        self.delta_count
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn delta_recovery_bytes(&self) -> u64 {
+        self.delta_recovery_bytes
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn delta_transition(self, at: u64, payload: Vec<u8>, limit: u64) -> Result<Transition> {
+        let end = inventory_end(at, payload.len() as u64).ok_or_else(|| invalid("raw delta metadata overflow"))?;
+        if self.delta_count >= MAX_DELTAS || self.checkpoint_epoch == 0 || self.hold.is_some()
+            || !self.excludes_checkpoint_range(&(at..end), limit)
+        {
+            return Err(invalid("raw delta metadata is not outside the active span"));
+        }
+        let (selection, bytes) = self.selection.following_delta(self.id, at, self.start, self.end, &payload)
+            .ok_or_else(|| invalid("invalid detached inventory delta or exhausted selection generation"))?;
+        let inventory = super::raw_inventory_wire::Inventory::decode(&payload).map_err(invalid)?;
+        let (charge, _) = decode_detached_delta(&inventory, limit, at..end, self.start..self.end)?;
+        let mut next = self;
+        next.selection = selection;
+        let insert = next.delta_offsets[..next.delta_count].partition_point(|&offset| offset < at);
+        next.delta_offsets.copy_within(insert..next.delta_count, insert + 1);
+        next.delta_offsets[insert] = at;
+        next.delta_count += 1;
+        next.delta_recovery_bytes = credit_delta_recovery(self.delta_recovery_bytes, charge)?;
+        Ok(Transition { predecessor: self.selection, next, bytes, payload, keeps_append: true })
+    }
+
+    /// In a retaining fold every old record remains occupied. Sort that
+    /// inventory once, then mask only the small predecessor metadata set
+    /// and replay prefix for staging. The successor may reuse those spans
+    /// only after both choices are durable and checked.
+    #[cfg(target_os = "linux")]
+    pub(super) fn plan_retaining_checkpoint(self, cursor: u64, limit: u64,
+        payload_len: u64, occupied: Vec<Range<u64>>,
+    ) -> Result<Option<(u64, Range<u64>)>> {
+        let Some(metadata) = Self::checkpoint_metadata_bytes(payload_len) else { return Ok(None); };
+        let predecessor = self.checkpoint_staging_gaps(cursor, limit, Vec::new())?;
+        let successor = free_gaps(limit, occupied);
+        let common = shared_gaps(&predecessor, &successor);
+        Ok(direct_checkpoint_placement(common, &successor, metadata))
+    }
+
     pub(super) fn plan_direct_checkpoint(
         limit: u64,
         payload_len: u64,
@@ -478,7 +614,7 @@ impl Active {
         retained: Vec<Range<u64>>,
     ) -> Option<(u64, Range<u64>)> {
         let metadata = Self::checkpoint_metadata_bytes(payload_len)?;
-        direct_checkpoint_placement(staging, &free_gaps(limit, retained), metadata)
+        direct_checkpoint_placement(staging.iter().cloned(), &free_gaps(limit, retained), metadata)
     }
 
     pub(super) fn checkpoint_window(
@@ -567,12 +703,19 @@ impl Active {
                 start: window.start,
                 end: window.end,
                 checkpoint_metadata_end,
+                checkpoint_offset: if checkpoint_metadata_end.is_some() { offset } else { 0 },
+                checkpoint_epoch: if checkpoint_metadata_end.is_some() { selection.generation } else { 0 },
+                delta_offsets: [0; MAX_DELTAS],
+                delta_count: 0,
+                delta_recovery_bytes: 0,
                 held_checkpoint_parent: hold.and_then(|_| selector_seal(self.selection, self.id)),
                 hold,
                 repair_copy: None,
+                repair_observed: None,
             },
             payload,
             bytes,
+            keeps_append: false,
         })
     }
 }
@@ -604,12 +747,28 @@ fn window_score(range: &Range<u64>) -> (u64, std::cmp::Reverse<u64>) {
     (range.end - range.start, std::cmp::Reverse(range.start))
 }
 
+// Both lists are sorted, disjoint, sector-aligned gaps. A strict
+// intersection therefore always contains at least one full sector.
+#[cfg(any(test, target_os = "linux"))]
+fn shared_gaps<'a>(mut left: &'a [Range<u64>], mut right: &'a [Range<u64>])
+    -> impl Iterator<Item = Range<u64>> + 'a
+{
+    std::iter::from_fn(move || loop {
+        let (a, b) = (left.first()?, right.first()?);
+        let start = a.start.max(b.start);
+        let end = a.end.min(b.end);
+        if a.end == end { left = &left[1..]; }
+        if b.end == end { right = &right[1..]; }
+        if start < end { return Some(start..end); }
+    })
+}
+
 /// The staging gaps exclude the predecessor; the successor gaps exclude
 /// only retained records. Both lists are sorted and sector aligned. Place
 /// metadata at either edge of a staging gap: an interior position cannot
 /// leave a larger contiguous window. Only the occupied gap is split.
 fn direct_checkpoint_placement(
-    staging: &[Range<u64>],
+    staging: impl Iterator<Item = Range<u64>>,
     successor: &[Range<u64>],
     metadata: u64,
 ) -> Option<(u64, Range<u64>)> {
@@ -984,6 +1143,13 @@ pub(super) struct Checkpoint {
     pub window: Range<u64>,
     pub hold: Option<Range<u64>>,
     pub payload: Vec<u8>,
+    pub deltas: Vec<Delta>,
+}
+
+pub(super) struct Delta {
+    pub occupied: Range<u64>,
+    pub ceiling: u64,
+    pub rows: [Option<super::raw_inventory_wire::Row>; super::raw_span_wire::MAX_DELTA_ROWS],
 }
 
 const WRITE_INVENTORY: &str = "write raw checkpoint";
@@ -999,9 +1165,14 @@ pub(super) struct Transition {
     pub next: Active,
     bytes: [u8; DESCRIPTOR_LEN],
     payload: Vec<u8>,
+    pub keeps_append: bool,
 }
 
 impl Transition {
+    pub(super) fn avoids(&self, range: &Range<u64>) -> bool {
+        self.next.excludes_checkpoint_range(range, u64::MAX)
+    }
+
     pub(super) fn checkpoint_bytes(&self) -> u64 {
         self.payload.len() as u64
     }
@@ -1020,7 +1191,7 @@ impl Transition {
             .map_err(|source| io_error(WRITE_DESCRIPTOR, path, source))
     }
 
-    pub(super) fn publish(self, file: &File, path: &Path, positioned: RawPositionedIo) -> Result<Active> {
+    pub(super) fn verify_prepared(&self, file: &File, path: &Path, positioned: RawPositionedIo) -> Result<()> {
         if !self.payload.is_empty() {
             let mut observed = vec![0; self.payload.len()];
             positioned.read_at(file, &mut observed, self.next.selection.tip.offset + ALIGN)
@@ -1037,6 +1208,10 @@ impl Transition {
                 return Err(invalid("raw span successor was not empty after sync"));
             }
         }
+        self.verify_prepared_controls(file, path, positioned)
+    }
+
+    fn verify_prepared_controls(&self, file: &File, path: &Path, positioned: RawPositionedIo) -> Result<()> {
         let mut observed = [0; DESCRIPTOR_LEN];
         positioned.read_at(file, &mut observed, self.next.selection.tip.offset)
             .map_err(|source| io_error("verify raw span descriptor", path, source))?;
@@ -1059,8 +1234,67 @@ impl Transition {
                 return Err(invalid(CHECKPOINT_PREDECESSOR_CHANGED));
             }
         }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn prepare_barrier(&self, receipt: super::raw_receipt_selection::Selection,
+        path: &Path) -> Result<crate::host_io::Barrier>
+    {
+        if self.payload.is_empty() { return Err(invalid("raw body inventory has no payload")); }
+        let parent = self.predecessor.encode(self.next.id);
+        let receipt = receipt.hosted_predecessor();
+        let [a, b, c] = super::raw_receipt_wire::OFFSETS;
+        let tip = self.next.selection.tip.offset;
+        crate::host_io::Barrier::new(
+            &[(SELECTOR, &parent), (SELECTOR + ALIGN, &parent), (a, &receipt), (b, &receipt), (c, &receipt)],
+            &[(tip + ALIGN, &self.payload), (tip, &self.bytes)],
+            &[(SELECTOR, &parent), (SELECTOR + ALIGN, &parent)],
+        ).map_err(|error| io_error("prepare hosted span barrier", path, error))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn choice_barrier(&self, second: bool, path: &Path) -> Result<crate::host_io::Barrier> {
+        let old = self.predecessor.encode(self.next.id);
+        let new = self.next.selection.encode(self.next.id);
+        let first = self.choice_offset(false);
+        let mate = self.choice_offset(true);
+        let plan = if second {
+            crate::host_io::Barrier::new(&[(first, &new), (mate, &old)], &[(mate, &new)], &[(first, &new)])
+        } else {
+            crate::host_io::Barrier::new(&[(first, &old), (mate, &old)], &[(first, &new)], &[])
+        };
+        plan.map_err(|error| io_error("prepare hosted span choice", path, error))
+    }
+
+    fn choice_offset(&self, second: bool) -> u64 {
         let first = self.next.selection.first_copy_offset();
-        let second = SELECTOR + ((first - SELECTOR) ^ ALIGN);
+        if second { SELECTOR + ((first - SELECTOR) ^ ALIGN) } else { first }
+    }
+
+    pub(super) fn publish(self, file: &File, path: &Path, positioned: RawPositionedIo) -> Result<Active> {
+        self.publish_checked(file, path, positioned, || Ok(()))
+    }
+
+    pub(super) fn publish_checked(self, file: &File, path: &Path, positioned: RawPositionedIo,
+        still_authorized: impl FnOnce() -> Result<()>) -> Result<Active>
+    {
+        self.verify_prepared(file, path, positioned)?;
+        still_authorized()?;
+        self.select(file, path, positioned)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn publish_staged(self, file: &File, path: &Path, positioned: RawPositionedIo) -> Result<Active> {
+        // The exclusive repack already verified the full prepared image
+        // and every copy without releasing either writer or raw read gate.
+        self.verify_prepared_controls(file, path, positioned)?;
+        self.select(file, path, positioned)
+    }
+
+    fn select(self, file: &File, path: &Path, positioned: RawPositionedIo) -> Result<Active> {
+        let first = self.choice_offset(false);
+        let second = self.choice_offset(true);
         // Do not admit successor appends until both copies name it. A torn
         // first copy can leave the old choice, but once successor writes can
         // be acknowledged, losing one sector cannot select the predecessor.
@@ -1196,6 +1430,8 @@ mod checkpoint_activation_tests {
             let staging = gaps(predecessor);
             for retained in (0..64_u8).filter(|r| r & predecessor == *r) {
                 let successor = gaps(retained);
+                let other = gaps(predecessor & !retained);
+                assert_eq!(shared_gaps(&other, &successor).collect::<Vec<_>>(), staging);
                 for n in 1..=6 {
                     let metadata = n * ALIGN;
                     let expected = (0..=6 - n).filter_map(|i| {
@@ -1210,7 +1446,7 @@ mod checkpoint_activation_tests {
                             .chain([offset..end]).collect()))?;
                         Some(window_score(&window))
                     }).max();
-                    let actual = direct_checkpoint_placement(&staging, &successor, metadata);
+                    let actual = direct_checkpoint_placement(shared_gaps(&other, &successor), &successor, metadata);
                     if let Some((offset, window)) = &actual {
                         assert!(staging.iter().any(|r| r.start <= *offset && offset + metadata <= r.end));
                         assert!(successor.iter().any(|r| r.start <= window.start && window.end <= r.end));

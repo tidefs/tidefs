@@ -1064,3 +1064,8 @@ verifies both copies off-lock. On that build, repeat with `--short-mirror-map`
 to shorten the peer leaf read, and run the `deepest` split without the
 short read. The sibling sync must complete before the primary replies.
 After reopen, check both volumes and the holes next to the edited range.
+
+The checkpoint witnesses distinguish a full inventory (with or without held
+workspace) from a selected delta. Advancing to a delta does not satisfy a
+checkpoint assertion. Unchanged-selector assertions still compare the
+settled selection; cold reads still establish the data outcome.

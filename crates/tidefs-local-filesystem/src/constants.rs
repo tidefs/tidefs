@@ -35,9 +35,11 @@ pub const DEFAULT_FILESYSTEM_CONTENT_CHUNK_SIZE: u32 = 131_072;
 
 static CONTENT_CHUNK_SIZE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
 
+pub(crate) const MIN_CONTENT_CHUNK_SIZE: u32 = 512;
+
 /// Returns true if `chunk_size` is a power of two in [512, 1048576].
 pub(crate) fn is_valid_content_chunk_size(chunk_size: u32) -> bool {
-    (512..=1_048_576).contains(&chunk_size) && chunk_size.is_power_of_two()
+    (MIN_CONTENT_CHUNK_SIZE..=1_048_576).contains(&chunk_size) && chunk_size.is_power_of_two()
 }
 
 /// Returns the current content chunk size.

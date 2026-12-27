@@ -25,7 +25,7 @@
 //! at the object granularity regardless of replication topology.
 
 use chacha20poly1305::{
-    aead::{Aead, KeyInit, OsRng},
+    aead::{Aead, AeadInPlace, KeyInit, OsRng},
     ChaCha20Poly1305, Nonce,
 };
 use rand::RngCore;
@@ -111,39 +111,61 @@ impl EncryptionConfig {
 /// Returns the framed ciphertext: `[nonce: 12 bytes][ciphertext || tag]`.
 /// Total output length = `plaintext.len() + ENCRYPTION_OVERHEAD`.
 pub fn encrypt_object(key: &StoreEncryptionKey, plaintext: &[u8]) -> Vec<u8> {
+    encrypt_with_budget(&crate::worker_budget::WorkerBudget::unlimited(), key, plaintext)
+}
+
+/// The caller constructs the cipher and chooses the nonce. Only a scoped
+/// borrow of that operation's cipher and buffer reaches the encrypt lane.
+pub fn encrypt_with_budget(
+    budget: &crate::worker_budget::WorkerBudget,
+    key: &StoreEncryptionKey,
+    plaintext: &[u8],
+) -> Vec<u8> {
     let cipher = ChaCha20Poly1305::new_from_slice(key.as_bytes())
         .expect("KEY_LEN is correct for ChaCha20Poly1305");
-
     let mut nonce_bytes = [0u8; NONCE_LEN];
     OsRng.fill_bytes(&mut nonce_bytes);
     let nonce = *Nonce::from_slice(&nonce_bytes);
-
-    let ciphertext = cipher
-        .encrypt(&nonce, plaintext)
-        .expect("ChaCha20Poly1305 encrypt should not fail for valid nonce");
-
-    let mut framed = Vec::with_capacity(NONCE_LEN + ciphertext.len());
+    let mut framed = Vec::with_capacity(ENCRYPTION_OVERHEAD + plaintext.len());
     framed.extend_from_slice(&nonce_bytes);
-    framed.extend_from_slice(&ciphertext);
+    framed.extend_from_slice(plaintext);
+    let mut seal = || cipher.encrypt_in_place_detached(&nonce, b"", &mut framed[NONCE_LEN..]);
+    let tag = match budget.primitives() {
+        Some(pools) if plaintext.len() >= crate::primitives::MIN_BYTES => {
+            pools.encrypt.run(budget, "encrypt", seal)
+        }
+        _ => seal(),
+    }.expect("ChaCha20Poly1305 encrypt should not fail for valid nonce");
+    framed.extend_from_slice(&tag);
     framed
 }
 
 /// Decrypt a framed ciphertext produced by [`encrypt_object`].
-///
-/// Returns `None` if the ciphertext is too short, or if AEAD decryption
-/// fails (wrong key, corruption, or tampering).
+/// Returns `None` for invalid framing or failed authentication.
 pub fn decrypt_object(key: &StoreEncryptionKey, framed: &[u8]) -> Option<Vec<u8>> {
+    decrypt_with_budget(&crate::worker_budget::WorkerBudget::unlimited(), key, framed)
+}
+
+/// Authenticate before returning any plaintext to the caller.
+pub fn decrypt_with_budget(
+    budget: &crate::worker_budget::WorkerBudget,
+    key: &StoreEncryptionKey,
+    framed: &[u8],
+) -> Option<Vec<u8>> {
     if framed.len() < NONCE_LEN + TAG_LEN {
         return None;
     }
-
     let cipher = ChaCha20Poly1305::new_from_slice(key.as_bytes())
         .expect("KEY_LEN is correct for ChaCha20Poly1305");
-
     let nonce = *Nonce::from_slice(&framed[..NONCE_LEN]);
     let ciphertext = &framed[NONCE_LEN..];
-
-    cipher.decrypt(&nonce, ciphertext).ok()
+    let open = || cipher.decrypt(&nonce, ciphertext).ok();
+    match budget.primitives() {
+        Some(pools) if framed.len() >= crate::primitives::MIN_BYTES => {
+            pools.decrypt.run(budget, "decrypt", open)
+        }
+        _ => open(),
+    }
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────

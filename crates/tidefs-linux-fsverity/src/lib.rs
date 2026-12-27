@@ -94,6 +94,7 @@ pub fn project_identity(file: &File) -> io::Result<(u32, bool)> {
     Ok((attrs.project, attrs.flags & PROJECT_INHERIT != 0))
 }
 
+pub mod host_buffer;
 pub mod pack_move;
 pub mod quota;
 pub mod pool_control;

@@ -4,7 +4,6 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
-use rayon::prelude::*;
 
 use tidefs_dataset_lifecycle::{DatasetId, DatasetType};
 use tidefs_local_object_store::{
@@ -558,6 +557,7 @@ pub(crate) fn recover_canonical_committed_state_for_dataset(
                     None,
                     false,
                     crate::persistence::CheckpointPurpose::Ordinary,
+                    None,
                 )?
             } else {
                 persist_state_with_runtime_at_vacant_successor(runtime, &state, transaction_id, root_authentication_key)?
@@ -1962,6 +1962,11 @@ impl CanonicalReclaimWalk {
         let walk = Self { root, keyspace, entries: Vec::new().into_iter(), paged: Some(paged) };
         walk.protect_envelope(keys);
         Ok(walk)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn inline_source(bytes: &[u8]) -> bool {
+        bytes.starts_with(&TRANSACTION_MANIFEST_MAGIC)
     }
 
     pub(crate) fn from_inline_envelope(
@@ -4657,27 +4662,12 @@ fn read_pool_transaction_candidate_objects_with_metadata(
             entry, root, keyspace, |key, reason| strict_read(read, key)?.ok_or(FileSystemError::CorruptState { reason }),
         ),
     };
-    let mut accept = |key, bytes| {
-        // Manifest decode has already rejected repeated keys.
-        objects.insert(key, bytes);
-    };
-    let parallel = match metadata {
-        None => transaction_metadata_read_workers(pool, manifest.entries.len())
-            .and_then(|workers| Some((workers, pool.singleton_metadata_read_probe()?))),
-        Some(_) => None,
-    };
-    if let Some(((workers, _permit), probe)) = parallel {
-        let checked = |entry: &TransactionManifestEntry| {
-            validate_pool_transaction_metadata_entry_with(entry, root, keyspace, |key, reason| {
-                probe(key).ok_or(FileSystemError::CorruptState { reason })
-            })
-        };
-        read_transaction_metadata_windows(&workers, &manifest.entries, checked, read, accept)?;
-    } else {
-        for entry in &manifest.entries {
-            if let Some(bytes) = read(entry)? {
-                accept(entry.object_key, bytes);
-            }
+    // Use the ordinary receipt-aware reader once per ordered row. No
+    // background probe, suffix read after failure, or fallback reread.
+    for entry in &manifest.entries {
+        if let Some(bytes) = read(entry)? {
+            // Manifest decode has already rejected repeated keys.
+            objects.insert(entry.object_key, bytes);
         }
     }
 
@@ -4687,53 +4677,6 @@ fn read_pool_transaction_candidate_objects_with_metadata(
         manifest_page_keys,
         objects,
     })
-}
-
-const TRANSACTION_METADATA_READ_WINDOW: usize = 64;
-
-fn transaction_metadata_read_workers(
-    pool: &Pool,
-    entry_count: usize,
-) -> Option<(rayon::ThreadPool, tidefs_local_object_store::worker_budget::WorkerPermit)> {
-    if entry_count < 2 * TRANSACTION_METADATA_READ_WINDOW
-        || !pool.has_single_raw_checkpoint_inventory()
-    {
-        return None;
-    }
-    let budget = pool.worker_budget();
-    let count = budget.limit(std::thread::available_parallelism().ok()?.get().min(4));
-    if count < 2 {
-        return None;
-    }
-    let permit = budget.try_reserve(count)?;
-    let workers = rayon::ThreadPoolBuilder::new()
-        .num_threads(count)
-        .thread_name(|id| format!("tidefs-cold-meta-{id}"))
-        .build()
-        .ok()?;
-    Some((workers, permit))
-}
-
-fn read_transaction_metadata_windows(
-    workers: &rayon::ThreadPool,
-    entries: &[TransactionManifestEntry],
-    read: impl Fn(&TransactionManifestEntry) -> Result<Option<Vec<u8>>> + Sync,
-    fallback: impl Fn(&TransactionManifestEntry) -> Result<Option<Vec<u8>>>,
-    mut accept: impl FnMut(ObjectKey, Vec<u8>),
-) -> Result<()> {
-    // Indexed parallel iteration retains the authenticated row order. Join
-    // before accepting any result so a later refusal cannot mask the first.
-    let mut checked = Vec::new();
-    for window in entries.chunks(TRANSACTION_METADATA_READ_WINDOW) {
-        workers.install(|| window.par_iter().map(&read).collect_into_vec(&mut checked));
-        for (entry, result) in window.iter().zip(checked.drain(..)) {
-            let checked = result.or_else(|_| fallback(entry))?;
-            if let Some(bytes) = checked {
-                accept(entry.object_key, bytes);
-            }
-        }
-    }
-    Ok(())
 }
 
 fn validate_pool_transaction_metadata_entry(
@@ -5310,7 +5253,6 @@ fn validate_transaction_manifest_matches_loaded_state_pool(
     keyspace: FilesystemObjectKeyspace,
     chunks: RecoveredChunkRead,
 ) -> Result<()> {
-    let workers = crate::content::ContentVerificationWorkers::new(pool.worker_budget().clone());
     validate_transaction_manifest_matches_loaded_state_with_content(
         MetadataSource::Candidate(candidate_objects),
         root,
@@ -5319,7 +5261,7 @@ fn validate_transaction_manifest_matches_loaded_state_pool(
         superblock_bytes,
         |inode| {
             transaction_manifest_entries_for_pool_content_in_keyspace(
-                pool, inode, keyspace, &workers, chunks,
+                pool, inode, keyspace, chunks,
             )
         },
         keyspace,
@@ -7333,7 +7275,7 @@ mod receipt_validation_tests {
     }
 
     #[test]
-    fn cold_metadata_windows_refuse_the_first_invalid_manifest_row() {
+    fn cold_metadata_recovery_refuses_the_first_invalid_manifest_row() {
         let dir = tempfile::tempdir().unwrap();
         let member = dir.path().join("member.img");
         std::fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
@@ -7343,7 +7285,8 @@ mod receipt_validation_tests {
         ).unwrap();
         fs.stop_background_scheduler();
         fs.set_auto_commit(false).unwrap();
-        for i in 0..(2 * TRANSACTION_METADATA_READ_WINDOW) {
+        const DIRECTORIES: usize = 128;
+        for i in 0..DIRECTORIES {
             fs.create_dir(format!("/dir-{i:04}"), 0o750).unwrap();
         }
         fs.sync_all().unwrap();
@@ -7353,7 +7296,7 @@ mod receipt_validation_tests {
         let (_, manifest, _) = read_pool_authenticated_transaction_manifest(
             pool, &root, auth, keyspace,
         ).unwrap();
-        assert!(manifest.entries.len() > 2 * TRANSACTION_METADATA_READ_WINDOW);
+        assert!(manifest.entries.len() > DIRECTORIES);
         let mut inodes = manifest.entries.iter().filter(|entry| {
             entry.role == TransactionManifestObjectRole::TransactionInode
         });
@@ -7361,9 +7304,8 @@ mod receipt_validation_tests {
         let second = inodes.next().unwrap();
         let good = pool.get_requiring_placement_receipt(DeviceIoClass::Metadata, first.object_key)
             .unwrap().unwrap();
-        assert_eq!(pool.singleton_metadata_read_probe().unwrap()(first.object_key).as_deref(), Some(good.as_slice()));
         assert_eq!(load_canonical_committed_state(&fs.store, auth).unwrap().0.inodes.len(),
-            2 * TRANSACTION_METADATA_READ_WINDOW + 1);
+            DIRECTORIES + 1);
         let mut candidate = read_pool_transaction_candidate_objects(pool, &root, auth, keyspace).unwrap();
         let superblock = decode_candidate_superblock(&root, &candidate.superblock_bytes).unwrap();
         let omitted = candidate.objects.remove(&first.object_key).unwrap();
@@ -7386,21 +7328,11 @@ mod receipt_validation_tests {
         pool.put(DeviceIoClass::Metadata, first.object_key, b"other receipted bytes").unwrap();
         pool.raw_primary_store_mut().retire_raw_objects([second.object_key]).unwrap();
         let pool = fs.store.pool();
-        assert!(pool.singleton_metadata_read_probe().unwrap()(second.object_key).is_none());
-        let workers = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
-        let probe = pool.singleton_metadata_read_probe().unwrap();
-        let checked = |entry: &TransactionManifestEntry| {
-            validate_pool_transaction_metadata_entry_with(entry, &root, keyspace, |key, reason| {
-                probe(key).ok_or(FileSystemError::CorruptState { reason })
+        assert!(matches!(validate_pool_transaction_metadata_entry(pool, second, &root, keyspace),
+            Err(FileSystemError::CorruptState {
+                reason: "canonical manifest metadata object has no Pool placement receipt",
             })
-        };
-        let owner = |entry: &TransactionManifestEntry| {
-            validate_pool_transaction_metadata_entry(pool, entry, &root, keyspace)
-        };
-        let result = read_transaction_metadata_windows(&workers, &manifest.entries, checked, owner, |_, _| {});
-        assert!(matches!(result, Err(FileSystemError::CorruptState {
-            reason: "canonical manifest metadata object checksum mismatch",
-        })));
+        ));
         assert!(matches!(load_canonical_committed_state(&fs.store, auth), Err(FileSystemError::CorruptState {
             reason: "canonical manifest metadata object checksum mismatch",
         })));

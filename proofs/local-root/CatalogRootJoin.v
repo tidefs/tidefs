@@ -216,3 +216,60 @@ Print Assumptions fresh_walk.
 Print Assumptions enough_steps.
 Print Assumptions shared_snapshot.
 End Ancestry.
+
+(* Fixed bytes and the identity projection belong to one immutable input.
+   A fork can share them, but an edit detaches before changing its rows.
+   Neither cached result supplies a decision about a new root table. *)
+Section Projection.
+Context {byte : Type}.
+Variable serialize : catalog -> list byte.
+Definition image (rows : catalog) := (rows, serialize rows).
+Definition use_image (same : bool) (old current : catalog) :=
+  if same then image old else image current.
+
+Theorem projection_is_exact same old current :
+  (same = true -> old = current) -> use_image same old current = image current.
+Proof. destruct same; cbn; auto. intros H. now rewrite (H eq_refl). Qed.
+
+Theorem each_new_table_still_requires_a_complete_join same old current roots :
+  (same = true -> old = current) -> NoDup (keys roots) ->
+  let index := fst (use_image same old current) in
+  (NoDup (ids index) /\ Forall (exact_binding index) roots /\
+   length index = length roots) <-> complete current roots.
+Proof.
+  intros Same Unique. rewrite (projection_is_exact same old current Same).
+  cbn [image]. apply complete_join_exact; [apply Permutation_refl|assumption].
+Qed.
+
+(* The generation, live reference values and exact frontiers are issued
+   only once. The preview needs widths, never provisional encoded values. *)
+Fixpoint fixed_rows (rows : list (list byte)) :=
+  match rows with [] => [] | row :: rest => row ++ fixed_rows rest end.
+
+Lemma equal_width_rows n rows :
+  Forall (fun row => length row = n) rows ->
+  length (fixed_rows rows) = length rows * n.
+Proof.
+  intros H. induction H as [|r rows Width Rest IH]; cbn; [reflexivity|].
+  now rewrite app_length, Width, IH.
+Qed.
+
+Theorem quoted_sections_cover_exact_transcript (header catalog_bytes props trailer : list byte)
+    (datasets cursors members indexes : list (list byte)) :
+  Forall (fun row => length row = 97) datasets ->
+  Forall (fun row => length row = 80) cursors ->
+  Forall (fun row => length row = 24) members ->
+  Forall (fun row => length row = 48) indexes ->
+  length (header ++ catalog_bytes ++ props ++ fixed_rows datasets ++
+          fixed_rows cursors ++ fixed_rows members ++ fixed_rows indexes ++ trailer) =
+  length header + length catalog_bytes + length props + length datasets * 97 +
+  length cursors * 80 + length members * 24 + length indexes * 48 + length trailer.
+Proof.
+  intros D C M I. rewrite !app_length, (equal_width_rows _ _ D),
+    (equal_width_rows _ _ C), (equal_width_rows _ _ M), (equal_width_rows _ _ I).
+  now rewrite !Nat.add_assoc.
+Qed.
+End Projection.
+Print Assumptions projection_is_exact.
+Print Assumptions each_new_table_still_requires_a_complete_join.
+Print Assumptions quoted_sections_cover_exact_transcript.

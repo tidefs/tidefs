@@ -862,9 +862,9 @@ impl SingleDevice {
     }
 }
 
-impl DeviceImpl for SingleDevice {
-    fn put(&mut self, key: ObjectKey, payload: &[u8]) -> Result<StoredObject> {
-        match self.store.put(key, payload) {
+impl SingleDevice {
+    fn account_public_put(&mut self, result: Result<StoredObject>) -> Result<StoredObject> {
+        match result {
             Ok(obj) => {
                 self.write_ops = self.write_ops.saturating_add(1);
                 Ok(obj)
@@ -880,6 +880,13 @@ impl DeviceImpl for SingleDevice {
                 Err(e)
             }
         }
+    }
+}
+
+impl DeviceImpl for SingleDevice {
+    fn put(&mut self, key: ObjectKey, payload: &[u8]) -> Result<StoredObject> {
+        let result = self.store.put(key, payload);
+        self.account_public_put(result)
     }
 
     fn put_prepublication(&mut self, key: ObjectKey, payload: &[u8]) -> Result<StoredObject> {
@@ -3551,6 +3558,43 @@ fn parity_pool_internal_candidates(
         }
     }
     Ok(candidates)
+}
+
+#[cfg(target_os = "linux")]
+#[must_use = "join the exact mounted repair write or fence its import"]
+pub(crate) struct ReservedRepairWrite(crate::store::ReservedRepairBody);
+
+#[cfg(target_os = "linux")]
+impl ReservedRepairWrite {
+    pub(crate) fn run(&mut self) { self.0.run(); }
+}
+
+#[cfg(target_os = "linux")]
+impl Device {
+    pub(crate) fn reserve_repair_write(&mut self, host: &crate::host_io::HostIo, key: ObjectKey, payload: &[u8])
+        -> Result<Option<ReservedRepairWrite>>
+    {
+        let Self::Single(device) = self else { return Ok(None); };
+        if device.status.state != DeviceState::Online { return Ok(None); }
+        match device.store.reserve_repair_body(host, key, payload) {
+            Ok(result) => Ok(result.map(ReservedRepairWrite)),
+            Err(error) if crate::store::repair_body_is_backpressure(&error) => Err(error),
+            Err(error) => device.account_public_put(Err(error)).map(Some),
+        }
+    }
+
+    pub(crate) fn join_repair_write(&mut self, work: ReservedRepairWrite, payload: &[u8]) -> Result<StoredObject> {
+        let Self::Single(device) = self else {
+            return Err(StoreError::InvalidOptions { reason: "raw repair lost its single device" });
+        };
+        let result = device.store.join_repair_body(work.0, payload);
+        if result.as_ref().is_err_and(crate::store::repair_body_is_backpressure) {
+            // Nothing was sent to the member. Lane pressure is not a
+            // device write error; the repair state still owns its retry.
+            return result;
+        }
+        device.account_public_put(result)
+    }
 }
 
 impl Device {

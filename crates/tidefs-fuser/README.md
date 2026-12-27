@@ -43,3 +43,27 @@ Changes in this directory should preserve the vendored provenance and license
 boundary above. Documentation that describes TideFS capabilities must pass the
 repo authority and claims checks selected by the owning issue or pull request
 before it is treated as TideFS product authority.
+
+
+### Local native ingress patch (MIT)
+
+The Linux session has an opt-in `Filesystem::defer_mutations` hook. A busy
+publisher can hold complete native requests before filesystem callbacks;
+independent adapter-sequenced ingress still uses the original serial dispatch.
+`src/session.rs`, `src/channel.rs`, `src/request.rs` and `src/lib.rs` carry
+this local change under the package's existing MIT terms. It adds no thread,
+transport or guest protocol. No upstream endorsement is implied.
+
+A Linux native `READ` on an existing nonzero file handle can pass a deferred
+regular-file `FSYNC` on both receive and replay when every older frame has a
+known, different inode and does not name the read's handle. This can keep a
+disjoint read moving while an earlier `OPEN` or `SETATTR` waits. A ready head
+still has replay priority, and the read needs its usual adapter slot. No edit
+gains a bypass; the native frame and receiver limits still apply.
+
+Directory and filesystem-wide barriers, unknown scopes, and requests such as
+rename and copy-range retain their order on this path. Rename parents do not
+identify a moved or overwritten inode. A same-inode operation or a release
+of the same handle also blocks the read. Dispatch does not guarantee that an
+adapter can service every cold read while publication is active: a read that
+requires guarded fallback still follows the adapter's own admission rules.

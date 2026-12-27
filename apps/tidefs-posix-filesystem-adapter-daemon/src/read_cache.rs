@@ -14,6 +14,11 @@ use std::sync::{Arc, Mutex, Weak};
 use std::{collections::{hash_map::RandomState, VecDeque}, fmt};
 use tidefs_cache_core::{BudgetCategory, BudgetPartitionKey, Governor};
 
+#[cfg(target_os = "linux")]
+mod hosted;
+#[cfg(target_os = "linux")]
+pub(crate) use hosted::HostedRead;
+
 /// Default byte limit for the FUSE read cache (64 MiB).
 ///
 /// The byte limit bounds total cached data independently of the entry-count
@@ -491,6 +496,15 @@ impl<C: Borrow<Mutex<ReadCache>>> FillTicket<C> {
         let Some(slot) = self.slot.take() else { return };
         let Ok(mut cache) = self.cache.borrow().lock() else { return };
         if let Some(pending) = cache.pending_fills[slot].take().filter(|pending| !pending.revoked) {
+            #[cfg(target_os = "linux")]
+            if cache.hosted.is_some() {
+                // Only retain the demand window; do not copy lookahead or
+                // form an unchargeable packed shape.
+                if let Some(window) = data.get(..PAGE_BYTES) {
+                    cache.fill_shape(pending.inode, FillShape::Window(page), window, LIVE_HISTORY_TAG);
+                }
+                return;
+            }
             let shape = FillShape::Window(page);
             let len = cache.try_insert_forward(pending.inode, page, data, prepare);
             let stats = &mut cache.stats;
@@ -548,8 +562,21 @@ impl<C: Borrow<Mutex<ReadCache>>> Drop for FillTicket<C> {
     }
 }
 
-/// Live optional work, not a payload fill. The worker drops this before
-/// sending the result; dropping an unused reply also clears the gauge.
+/// Reason a read uses the ordinary inline path instead of a worker.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum FixedReadRefusal {
+    /// The request, view, or executor cannot use pinned worker dispatch.
+    Unavailable,
+    /// The Pool or host has no usable optional worker configuration.
+    WorkerUnconfigured,
+    /// The Pool's optional worker credit was unavailable.
+    PoolWorkerCredit,
+    /// The host could not admit the optional worker.
+    HostWorkerCredit,
+}
+
+/// Pending completions, not retained payload fills. An interrupted read
+/// holds this gauge until its terminal record or teardown.
 pub(super) struct PendingFixedRead(Arc<Mutex<ReadCache>>);
 
 impl PendingFixedRead {
@@ -587,6 +614,8 @@ impl Drop for PendingFixedRead {
 /// truth.  Cache entries only accelerate repeated reads.
 #[derive(Debug)]
 pub struct ReadCache {
+    #[cfg(target_os = "linux")]
+    hosted: Option<Box<hosted::Hosted>>,
     pending_fills: [Option<PendingFill>; FILL_TICKET_CAPACITY],
     fixed_reads_pending: u8,
     fixed_page_hit: Option<std::time::Instant>,
@@ -1837,6 +1866,8 @@ impl ReadCache {
     /// Create a new read cache with the given entry-count bound and byte limit.
     pub fn with_byte_limit(bound: usize, max_bytes: usize) -> Self {
         Self {
+            #[cfg(target_os = "linux")]
+            hosted: None,
             pending_fills: [None; FILL_TICKET_CAPACITY],
             fixed_reads_pending: 0,
             fixed_page_hit: None,
@@ -1858,6 +1889,20 @@ impl ReadCache {
             budget: None,
             stats: ReadCacheStats::default(),
         }
+    }
+
+    /// Select sealed storage only on a native mounted owner with a live
+    /// hosted READ carrier. Never promote existing heap rows by copying.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn enable_hosted(&mut self) -> bool {
+        if self.hosted.is_some() { return true; }
+        if self.stats.fills != 0 || !self.data.is_empty()
+            || self.pending_fills.iter().any(Option::is_some)
+        {
+            return false;
+        }
+        self.hosted = Some(Box::new(hosted::Hosted::new()));
+        true
     }
 
     pub(crate) fn mounted() -> Self {
@@ -1939,8 +1984,7 @@ impl ReadCache {
         self.stats.fixed_reads_inline_busy = self.stats.fixed_reads_inline_busy.saturating_add(1);
     }
 
-    pub(super) fn record_fixed_read_refusal(&mut self, refusal: tidefs_vfs_engine::FixedReadRefusal) {
-        use tidefs_vfs_engine::FixedReadRefusal;
+    pub(super) fn record_fixed_read_refusal(&mut self, refusal: FixedReadRefusal) {
         let stats = &mut self.stats;
         stats.fixed_reads_inline_unavailable = stats.fixed_reads_inline_unavailable.saturating_add(1);
         let count = match refusal {
@@ -2029,6 +2073,8 @@ impl ReadCache {
                 _ => residency.two_chance_bytes += bytes,
             }
         }
+        #[cfg(target_os = "linux")]
+        if let Some(hosted) = &self.hosted { hosted.residency(&mut residency); }
         let mut history = ReadCacheHistory {
             pending_fills: self.pending_fills.iter().flatten().count() as u64,
             fixed_reads_pending: u64::from(self.fixed_reads_pending),
@@ -2101,6 +2147,8 @@ impl ReadCache {
     /// Total bytes currently stored in the cache.
     #[allow(dead_code)]
     pub fn used_bytes(&self) -> usize {
+        #[cfg(target_os = "linux")]
+        if let Some(hosted) = &self.hosted { return hosted.charged(); }
         self.current_bytes
     }
 
@@ -2376,6 +2424,25 @@ impl ReadCache {
     }
 
     fn fill_shape(&mut self, ino: u64, shape: FillShape, data: &[u8], generation: u64) {
+        #[cfg(target_os = "linux")]
+        if let Some(hosted) = &mut self.hosted {
+            let inserted = match shape {
+                FillShape::Complete | FillShape::Window(_) => hosted.retain(
+                    ino, shape.page(), data, generation, self.bound, self.max_bytes, self.budget.as_ref(),
+                ).is_some(),
+                // Do not assume a short partial window proves EOF.
+                FillShape::Forward(_) | FillShape::EofTail(_) => false,
+            };
+            if inserted {
+                self.record_fill(ino, shape, data.len(), FillFunding::Local);
+            } else {
+                self.stats.refused_fills = self.stats.refused_fills.saturating_add(1);
+                if shape.page().is_some() {
+                    self.stats.window_refused_fills = self.stats.window_refused_fills.saturating_add(1);
+                }
+            }
+            return;
+        }
         let window = shape.page();
         if let Some(funding) = self.try_insert(ino, shape, data, generation, Self::prepare_payload) {
             self.record_fill(ino, shape, data.len(), funding);
@@ -3197,6 +3264,36 @@ impl ReadCache {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    fn get_hosted_with_end(&mut self, ino: u64, offset: u64, size: u32,
+                           minimum_generation: u64, through_eof: bool) -> Option<HostedRead> {
+        let reply = self.hosted.as_mut()?.lookup(ino, offset, size, minimum_generation, through_eof);
+        if let Some(hit) = &reply {
+            let n = hit.range().len() as u64;
+            self.stats.hits = self.stats.hits.saturating_add(1);
+            self.stats.hit_bytes = self.stats.hit_bytes.saturating_add(n);
+            if hit.is_window() {
+                self.stats.window_hits = self.stats.window_hits.saturating_add(1);
+                self.stats.window_hit_bytes = self.stats.window_hit_bytes.saturating_add(n);
+            }
+        } else {
+            self.stats.misses = self.stats.misses.saturating_add(1);
+            self.stats.miss_requested_bytes = self.stats.miss_requested_bytes.saturating_add(u64::from(size));
+        }
+        reply
+    }
+
+    /// The caller authorizes this exact generation by the normal inode
+    /// coherence rule before probing, and drops the lock before submission.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn probe_hosted(
+        cache: &Mutex<Self>, ino: u64, offset: u64, size: u32, through_eof: bool,
+        sample: impl FnOnce() -> (std::time::Duration, Option<std::time::Instant>),
+    ) -> Option<ReadProbe<'_, HostedRead>> {
+        Self::probe_with(cache, ino, offset, size, through_eof,
+            |state| state.get_hosted_with_end(ino, offset, size, LIVE_HISTORY_TAG, through_eof), sample)
+    }
+
     pub(super) fn probe<T: AsRef<[u8]>>(
         cache: &Mutex<Self>,
         ino: u64,
@@ -3206,9 +3303,22 @@ impl ReadCache {
         copy_hit: impl FnOnce(&[u8]) -> T,
         sample: impl FnOnce() -> (std::time::Duration, Option<std::time::Instant>),
     ) -> Option<ReadProbe<'_, T>> {
+        Self::probe_with(cache, ino, offset, size, through_eof,
+            |state| state.get_with_end(ino, offset, size, LIVE_HISTORY_TAG, through_eof, copy_hit), sample)
+    }
+
+    fn probe_with<T: AsRef<[u8]>>(
+        cache: &Mutex<Self>,
+        ino: u64,
+        offset: u64,
+        size: u32,
+        through_eof: bool,
+        lookup: impl FnOnce(&mut Self) -> Option<T>,
+        sample: impl FnOnce() -> (std::time::Duration, Option<std::time::Instant>),
+    ) -> Option<ReadProbe<'_, T>> {
         let (slot, window, recent_fixed_demand) = {
             let mut state = cache.lock().ok()?;
-            if let Some(data) = state.get_with_end(ino, offset, size, LIVE_HISTORY_TAG, through_eof, copy_hit) {
+            if let Some(data) = lookup(&mut state) {
                 let (spent, page_start) = sample();
                 if let Some(start) = page_start.filter(|_| !data.as_ref().is_empty()) {
                     state.fixed_page_hit = Some(start);
@@ -3267,6 +3377,11 @@ impl ReadCache {
     /// At the ordinary write publication point, reconcile the resident
     /// complete or packed copy with the full accepted payload, or evict it.
     pub(super) fn publish_overwrite(&mut self, ino: u64, start: u64, data: &[u8]) {
+        #[cfg(target_os = "linux")]
+        if self.hosted.is_some() {
+            self.invalidate(ino);
+            return;
+        }
         self.revoke_fills(Some(ino));
         let refreshed = self.data.get_mut(&ino).and_then(|entry| {
             match entry.layout {
@@ -3299,6 +3414,11 @@ impl ReadCache {
 
     /// Publish an engine-accepted, bounded keep-size punch, or evict the copy.
     pub(super) fn publish_punch(&mut self, ino: u64, start: u64, len: u64, eof: u64) {
+        #[cfg(target_os = "linux")]
+        if self.hosted.is_some() {
+            self.invalidate(ino);
+            return;
+        }
         self.revoke_fills(Some(ino));
         let refreshed = self.data.get_mut(&ino).is_some_and(|entry| {
             if entry.layout != CopyLayout::Complete || entry.bytes.len() as u64 != eof
@@ -3334,6 +3454,14 @@ impl ReadCache {
     /// close without KEEP_CACHE can evict a copy while another handle reads.
     pub(super) fn evict_inode(&mut self, ino: u64) {
         self.forget_inode_demand(ino);
+        #[cfg(target_os = "linux")]
+        if let Some(hosted) = &mut self.hosted {
+            if let Some(bytes) = hosted.remove(ino) {
+                self.stats.invalidations = self.stats.invalidations.saturating_add(1);
+                self.stats.invalidated_bytes = self.stats.invalidated_bytes.saturating_add(bytes as u64);
+            }
+            return;
+        }
         if let Some(bytes) = self.discard(ino) {
             self.stats.invalidations = self.stats.invalidations.saturating_add(1);
             self.stats.invalidated_bytes = self.stats.invalidated_bytes.saturating_add(bytes as u64);
@@ -3370,6 +3498,12 @@ impl ReadCache {
     /// Remove every derived read entry after a dataset generation
     /// replacement such as snapshot rollback.
     pub fn clear(&mut self) {
+        #[cfg(target_os = "linux")]
+        if let Some(hosted) = &mut self.hosted {
+            let (count, bytes) = hosted.clear();
+            self.stats.invalidations = self.stats.invalidations.saturating_add(count);
+            self.stats.invalidated_bytes = self.stats.invalidated_bytes.saturating_add(bytes);
+        }
         self.revoke_fills(None);
         self.fixed_page_hit = None;
         self.fixed_metadata_reply = None;
@@ -3405,6 +3539,8 @@ impl ReadCache {
     /// Return the inode ids represented by the current derived cache.
     #[must_use]
     pub fn inode_ids(&self) -> Vec<u64> {
+        #[cfg(target_os = "linux")]
+        if let Some(hosted) = &self.hosted { return hosted.inode_ids().collect(); }
         self.data.keys().copied().collect()
     }
 }
@@ -3439,7 +3575,6 @@ mod tests {
         let cache = Arc::new(Mutex::new(ReadCache::new(4)));
         let pending = PendingFixedRead::start(Arc::clone(&cache), true);
         let mut state = cache.lock().unwrap();
-        use tidefs_vfs_engine::FixedReadRefusal;
         state.record_fixed_read_busy();
         for reason in [FixedReadRefusal::PoolWorkerCredit, FixedReadRefusal::HostWorkerCredit,
                        FixedReadRefusal::WorkerUnconfigured, FixedReadRefusal::Unavailable] {

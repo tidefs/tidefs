@@ -218,6 +218,58 @@ Theorem one_bad_hosted_range_prevents_reply prefix suffix :
 Proof. unfold all_hosted_ranges_exact. rewrite forallb_app. simpl. now rewrite andb_false_r. Qed.
 Print Assumptions one_bad_hosted_range_prevents_reply.
 
+(* A compressed chunk names its decoded length, not its stored length.
+   A shorter raw payload is a candidate only. Bind the actual member pair,
+   receipt and frame before decoding; bound output by the manifest. *)
+Definition within_chunk_envelope (header stored logical : nat) :=
+  (header <? stored) && (stored <=? header + logical).
+
+Definition hosted_chunk (pair receipt frame current : bool)
+    (header stored logical : nat) (supported charged exact : bool) :=
+  if pair && receipt && frame && within_chunk_envelope header stored logical then
+    if supported then
+      if charged then if exact then if current then Some true else None
+                       else Some false
+      else None
+    else None
+  else Some false.
+
+Theorem hosted_chunk_reply_needs_exact_evidence pair receipt frame current
+    header stored logical supported charged exact :
+  hosted_chunk pair receipt frame current header stored logical supported charged exact = Some true ->
+  pair = true /\ receipt = true /\ frame = true /\ current = true /\
+  header < stored /\ stored <= header + logical /\
+  supported = true /\ charged = true /\ exact = true.
+Proof.
+  unfold hosted_chunk, within_chunk_envelope. intro H.
+  destruct (header <? stored) eqn:L, (stored <=? header + logical) eqn:U;
+    destruct pair, receipt, frame, current, supported, charged, exact;
+    cbn in H; try discriminate.
+  apply Nat.ltb_lt in L. apply Nat.leb_le in U.
+  repeat split; assumption.
+Qed.
+
+Theorem bad_chunk_cannot_be_replanned current header stored logical supported charged exact :
+  hosted_chunk true true false current header stored logical supported charged exact = Some false.
+Proof. reflexivity. Qed.
+
+Theorem no_workspace_no_decode current header stored logical exact :
+  within_chunk_envelope header stored logical = true ->
+  hosted_chunk true true true current header stored logical true false exact = None.
+Proof. intros H. unfold hosted_chunk. cbn. now rewrite H. Qed.
+
+(* A cache hit at OPEN does not require the inode in the materialized
+   state table. Capture and reply use the same resident projection. *)
+Definition resident_identity (cache state : option nat) :=
+  match cache with Some id => Some id | None => state end.
+Theorem cache_only_transient_identity id :
+  resident_identity (Some id) None = Some id.
+Proof. reflexivity. Qed.
+Print Assumptions hosted_chunk_reply_needs_exact_evidence.
+Print Assumptions bad_chunk_cannot_be_replanned.
+Print Assumptions no_workspace_no_decode.
+Print Assumptions cache_only_transient_identity.
+
 Definition may_reuse_hosted_append_span (reserved terminal fenced : bool) :=
   negb fenced && (negb reserved || terminal).
 

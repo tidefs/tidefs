@@ -288,6 +288,26 @@ pub mod capacity_authority;
 mod commit_group;
 mod constants;
 mod content;
+#[cfg(target_os = "linux")]
+mod hosted_reads;
+#[cfg(target_os = "linux")]
+mod hosted_close;
+#[cfg(target_os = "linux")]
+pub use hosted_close::{HostedClose, HostedClosePoll, HostedClosePost};
+#[cfg(target_os = "linux")]
+mod hosted_sync;
+#[cfg(target_os = "linux")]
+mod rename_undo;
+#[cfg(all(test, target_os = "linux"))]
+mod hosted_retirement_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod hosted_sibling_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod hosted_rename_tests;
+#[cfg(target_os = "linux")]
+pub use hosted_sync::{HostedAccess, HostedStep, HostedSync};
+#[cfg(target_os = "linux")]
+pub use hosted_reads::{HostedOverlay, HostedRead, HostedReadData, HostedReadPoll, HostedReadPost};
 pub mod crash_hooks;
 #[cfg(test)]
 mod crash_recovery;
@@ -401,7 +421,7 @@ use tidefs_dataset_properties::{
     resolve_access_readonly_for_mount_authority, resolve_space_quota_for_capacity_authority,
     PropertySet,
 };
-use tidefs_extent_map::ExtentAllocator;
+use tidefs_extent_map::{allocator::ExtentAllocatorUndo, ExtentAllocator};
 use tidefs_local_object_store::worker_budget::WorkerBudget;
 use tidefs_local_object_store::{
     device_layout::DeviceMediaClass, CompressionConfig, CrashInjectionPoint, DeviceBacking,
@@ -625,31 +645,21 @@ fn canonical_reclaim_evidence_enabled(pool: &Pool) -> bool {
 
 // These independently decoded filesystem tables have no new state to
 // publish when the currently receipted object already contains these bytes.
-fn persist_latest_filesystem_table(pool: &mut Pool, key: ObjectKey, bytes: &[u8]) -> Result<()> {
-    if pool.has_single_raw_checkpoint_inventory()
-        && pool
-            .get_with_current_receipt(DeviceIoClass::Data, key)?
-            .is_some_and(|(current, _)| current == bytes)
-    {
-        return Ok(());
-    }
+fn current_filesystem_table(pool: &Pool, key: ObjectKey, bytes: &[u8]) -> Result<bool> {
+    let single = pool.has_single_raw_checkpoint_inventory();
     // A cached shape or one good copy is not enough: the current receipt
     // must verify both targets at this topology before we skip the write.
-    if matches!(
-        pool.raw_protection_identity(DeviceIoClass::Data, key),
-        Some(tidefs_local_object_store::pool::RawProtectionIdentity::Mirror(_))
-    )
-        && pool
-            .get_with_current_receipt(DeviceIoClass::Data, key)?
-            .is_some_and(|(current, receipt)| {
-                current == bytes
-                    && receipt.epoch == pool.placement_epoch()
-                    && receipt.policy == PoolRedundancyPolicy::replicated(2)
-            })
-    {
-        return Ok(());
-    }
-    pool.put(DeviceIoClass::Data, key, bytes)?;
+    if !single && !matches!(pool.raw_protection_identity(DeviceIoClass::Data, key),
+        Some(tidefs_local_object_store::pool::RawProtectionIdentity::Mirror(_)))
+    { return Ok(false); }
+    Ok(pool.get_with_current_receipt(DeviceIoClass::Data, key)?.is_some_and(|(current, receipt)| {
+        current == bytes && (single || (receipt.epoch == pool.placement_epoch()
+            && receipt.policy == PoolRedundancyPolicy::replicated(2)))
+    }))
+}
+
+fn persist_latest_filesystem_table(pool: &mut Pool, key: ObjectKey, bytes: &[u8]) -> Result<()> {
+    if !current_filesystem_table(pool, key, bytes)? { pool.put(DeviceIoClass::Data, key, bytes)?; }
     Ok(())
 }
 
@@ -794,6 +804,7 @@ use crate::intent_log::*;
 pub use crate::object_keys::*;
 use crate::page_cache::{CachedPage, DirtyPageTracker, PageCache, PageKey};
 use crate::write_buffer::{PinnedWriteExtents, WriteBuffer, WriteBufferConfig};
+use tidefs_vfs_engine::WriteInput;
 use crate::writeback::DirtySet;
 
 pub(crate) use crate::persistence::*;
@@ -1338,7 +1349,16 @@ pub fn plan_root_retention_with_root_authentication_key(
 /// each modified object to its pre-mutation state instead of restoring
 /// an entire FileSystemState clone (O(dirty) instead of O(all metadata)).
 struct MutationDelta {
+    // Proposed by a retaining native rename. Do not let the background
+    // orphan walker observe a name edit before the root is selected.
+    rename_orphan: Option<InodeId>,
+    // The victim has left the candidate namespace. Live allocator and
+    // writeback state are disposed of only after the cut has joined.
+    rename_release: Option<InodeId>,
+    #[cfg(target_os = "linux")]
+    hosted_successor: bool,
     old_inodes: BTreeMap<InodeId, InodeRecord>,
+    removed_bindings: BTreeMap<InodeId, RemovedMetadataBinding>,
     old_directories: BTreeMap<InodeId, DirectoryTable>,
     old_snapshots: BTreeMap<Vec<u8>, SnapshotRecord>,
     old_lifecycle: DatasetLifecycle,
@@ -1355,11 +1375,50 @@ struct MutationDelta {
     #[cfg(feature = "policy-observation")]
     old_obligation_ledger: Box<ObligationLedger>,
     old_dirty_pages: BTreeMap<InodeId, Vec<DirtyRange>>,
-    old_extent_allocator: Arc<ExtentAllocator>,
+    old_extent_allocator: ExtentAllocatorUndo,
     old_direct_replacement_maps: BTreeMap<InodeId, (bool, Option<tidefs_extent_map::ExtentMap>)>,
-    old_reclaim_queue: BPlusTreeReclaimQueue,
-    old_deferred_rewrite_trims: Vec<(ObjectKey, ObjectKey)>,
+    // Absent only while a younger buffered write is behind a posted cut.
+    // It cannot seal content or change reclaim debt before that cut joins.
+    old_reclaim: Option<ReclaimUndo>,
     intent_log_seq_at_begin: u64,
+}
+
+struct ReclaimUndo {
+    queue: BPlusTreeReclaimQueue,
+    trims: Vec<(ObjectKey, ObjectKey)>,
+}
+
+impl FilesystemDatasetEngine {
+    fn edit_extents(&mut self, inode: InodeId) -> &mut ExtentAllocator {
+        match &mut self.mutation_delta {
+            Some(delta) => delta.old_extent_allocator.edit_inode(&mut self.extent_allocator, inode.get()),
+            None => Arc::make_mut(&mut self.extent_allocator),
+        }
+    }
+
+    // The intent fold can change several maps outside the normal edit
+    // gateways. A snapshot rollback replaces the allocator altogether.
+    fn retain_allocator_for_whole_edit(&mut self) {
+        if let Some(delta) = &mut self.mutation_delta {
+            delta.old_extent_allocator.retain_whole(&self.extent_allocator);
+        }
+    }
+
+    fn reclaim_undo(&self) -> ReclaimUndo {
+        ReclaimUndo {
+            queue: self.reclaim_queue.lock().unwrap().clone(),
+            trims: self.deferred_rewrite_trims.clone(),
+        }
+    }
+}
+
+/// A last-link rename removes live indexes before publication. Keep the
+/// exact predecessor names through staging and restore them on rollback.
+struct RemovedMetadataBinding {
+    inode: ObjectKey,
+    directory: Option<ObjectKey>,
+    extent_birth: Option<u64>,
+    extent: Option<tidefs_extent_map::ExtentMap>,
 }
 
 fn dirty_patch_batch_allocation_bytes(
@@ -2503,13 +2562,40 @@ pub struct PoolDatasetOwner {
     buffered_read_manifest: RefCell<content::BufferedReadManifest>,
     dataset_space_scratch: Vec<(DatasetId, (u64, u64))>,
     idle_reclaim: bool,
-    write_chunk_workers: content::WriteChunkWorkers,
-    scrub_workers: content::ContentVerificationWorkers,
+    #[cfg(target_os = "linux")]
+    member_service: Option<tidefs_local_object_store::host_io::HostIo>,
+    #[cfg(target_os = "linux")]
+    cold_file_scan: Option<ColdFileScan>,
+    #[cfg(target_os = "linux")]
+    preparing_file: Option<([u8; 16], tidefs_local_object_store::pool::PreparingFile)>,
+    #[cfg(target_os = "linux")]
+    selecting: Option<hosted_sync::Selecting>,
+    write_chunk_workers: content::WriteChunkLimits,
     worker_budget: WorkerBudget,
 }
 
-// Lives in one exclusive owner turn. The preparation can change live state;
-// do not drop the undo on an early return or let another mutator run first.
+// Exclusive through preparation and selection. When the member barriers
+// are parked, the sealed group retains its rollback and completion state.
+#[cfg(target_os = "linux")]
+enum HostedTail {
+    Quiet,
+    Orphan(ObjectKey, u64),
+}
+
+// This value is created only after the actual typed Pool readback.
+struct VerifiedFilesystemRoot(persistence::FilesystemStatePublication);
+
+enum MountedIssue {
+    Complete,
+    #[cfg(target_os = "linux")]
+    Pending(Box<persistence::PostedState>),
+}
+
+struct SmallFileGroup {
+    files: Vec<PreparedSmallFile>,
+    old_layouts: Vec<MountedPatchPredecessor>,
+}
+
 struct MountedCommitAttempt {
     prior_schedule: (
         CommitGroupPhase,
@@ -2530,10 +2616,16 @@ struct PreparedMountedCommit {
 
 struct PreparedMountedCheckpoint {
     transaction_id: u64,
+    metadata_edits: Option<PreparedMetadataEdits>,
     intent_fold: Option<intent_log::FoldedRawIntentPrefix>,
     accounting: SpaceAccounting,
     queue_with_root: bool,
     checkpoint_retirement: bool,
+}
+
+struct PreparedMetadataEdits {
+    predecessor: crate::types::RootAuthenticationCode,
+    old_extent_maps: BTreeMap<InodeId, Option<tidefs_extent_map::ExtentMap>>,
 }
 
 /// Membership through a set of exact, immutable, canonical roots. Never
@@ -2563,12 +2655,39 @@ struct IdleReclaimEnvelope {
     read: PreparedMemberMetadata<2>,
 }
 
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug)]
+struct ColdFileScan {
+    cutoff: u64,
+    after: Option<ObjectKey>,
+}
+
+#[cfg(target_os = "linux")]
+fn cold_file_payload_matches(scope: FilesystemObjectKeyspace, key: ObjectKey, bytes: &[u8]) -> Result<bool> {
+    if bytes.starts_with(&CONTENT_CHUNK_MAGIC) {
+        let chunk = encoding::decode_content_chunk_frame(bytes)?;
+        return Ok(chunk.data_version != 0 && chunk.algorithm == ContentCompressionAlgorithm::None
+            && !chunk.payload.is_empty()
+            && scope.content_chunk(chunk.inode_id, chunk.data_version, chunk.chunk_index) == key);
+    }
+    if bytes.starts_with(&CONTENT_MANIFEST_SPARSE_MAGIC) || bytes.starts_with(&CONTENT_MANIFEST_MAGIC) {
+        let manifest = encoding::decode_content_manifest(bytes)?;
+        return Ok(manifest.data_version != 0 && manifest.chunk_size != 0 && !manifest.chunks.is_empty()
+            && scope.content(manifest.inode_id, manifest.data_version) == key);
+    }
+    Ok(false)
+}
+
 /// Worker-owned reclaim rotation and at most one authenticated, pin-free
 /// envelope awaiting adoption. Dropping the cursor loses no selected debt.
 #[derive(Default)]
 pub struct MountedIdleReclaimCursor {
     after: Option<[u8; 16]>,
     pending: Option<VerifiedIdleReclaimEnvelope>,
+    #[cfg(target_os = "linux")]
+    next_hosted_refill: Option<Instant>,
+    #[cfg(target_os = "linux")]
+    yield_after_cold_file: bool,
 }
 
 struct VerifiedIdleReclaimEnvelope {
@@ -2650,6 +2769,10 @@ pub struct FilesystemDatasetEngine {
     dedup_enabled: bool,
     inode_cache: RefCell<InodeCache>,
     auto_commit: bool,
+    // A materialized close can outlive its request. Only selection of
+    // this dataset's exact group pays a forced publication obligation.
+    #[cfg(target_os = "linux")]
+    forced_group: Option<u64>,
     uncommitted_mutation_count: u64,
     max_uncommitted_mutations: u64,
     in_transaction: bool,
@@ -2673,6 +2796,9 @@ pub struct FilesystemDatasetEngine {
     // INTENT: kept for planned architecture; callers in test modules or pending wiring into FUSE dispatch
     state_before_transaction: Option<FileSystemState>,
     mutation_delta: Option<MutationDelta>,
+    // Installed root whose remaining changes are covered by the active
+    // mutation's before-images. Consumed before projecting extent changes.
+    metadata_base: Option<crate::types::RootAuthenticationCode>,
     mutation_recorded_commit_group_write: bool,
     domain_registry: SpaceDomainRegistry,
     /// Runtime write-admission state with hard dirty-byte/op/age caps.
@@ -2830,6 +2956,24 @@ fn read_prepared_inode_reservation(pool: &Pool, keyspace: FilesystemObjectKeyspa
 }
 
 impl FilesystemDatasetEngine {
+    /// Recovery has already authenticated the selected transaction and
+    /// loaded its inode, directory and extent bindings. Keep the exact
+    /// root identity, never an inferred generation, for the first edit.
+    fn seed_recovered_metadata(&mut self, root: &RootCommitRecord) {
+        if !cfg!(feature = "data-policy")
+            && self.recovery_policy.allows_any_mutation()
+            && self.state.generation == root.generation
+            && self.state.inodes.len() as u64 == root.inode_count
+            && self.state.next_inode_id_raw() == root.next_inode_id
+            && self.state.dirty_inodes.is_empty()
+            && self.state.dirty_dirs.is_empty()
+            && self.state.dirty_content.is_empty()
+            && self.state.dirty_extent_maps.is_empty()
+        {
+            self.metadata_base = root.root_authentication.as_ref().map(|a| a.authentication_code);
+        }
+    }
+
     fn project_statfs(&self, pool_total: u64, pool_available: u64) -> FileSystemStatfs {
         let capacity = &self.dataset_capacity;
         let mut accounting = self.state.space_accounting.clone();
@@ -2941,6 +3085,10 @@ struct OpenFileRead {
     file: FileContentIdentity,
     source: Arc<tidefs_local_object_store::pool::DetachedMemberSource>,
     manifest: Mutex<Option<CachedDirectManifest>>,
+    #[cfg(target_os = "linux")]
+    hosted_cache: Mutex<hosted_reads::ReadCache>,
+    #[cfg(target_os = "linux")]
+    hosted_recent: AtomicBool,
     charge: OpenFileReadCharge,
 }
 
@@ -3045,7 +3193,12 @@ struct OpenReadView {
 
 const ATTACHED_READ_VIEWS: usize = 3;
 const OPEN_READ_VIEWS_PER_DATASET: usize = 2;
-const OPEN_READ_VIEWS: usize = ATTACHED_READ_VIEWS + OPEN_READ_VIEWS_PER_DATASET;
+#[cfg(target_os = "linux")]
+const HOSTED_READ_VIEWS_PER_TIER: usize = 32;
+#[cfg(not(target_os = "linux"))]
+const HOSTED_READ_VIEWS_PER_TIER: usize = 0;
+const OPEN_READ_VIEWS: usize = ATTACHED_READ_VIEWS + OPEN_READ_VIEWS_PER_DATASET
+    + 2 * HOSTED_READ_VIEWS_PER_TIER;
 type OpenReadViews = [Option<OpenReadView>; OPEN_READ_VIEWS];
 
 // This view is not admission authority. Readers never enter the writer's
@@ -3163,6 +3316,11 @@ impl SharedPoolOwnerGuard<'_> {
     /// clean. Do not scan or lock every attached queue to decide whether to
     /// poll: the next turn inspects at most one attachment.
     pub fn has_pool_idle_reclaim_work(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.owner.idle_reclaim && self.owner.member_service.is_some()
+            && self.owner.store.host_body_refill_due() { return true; }
+        #[cfg(target_os = "linux")]
+        if self.owner.cold_file_scan_due() { return true; }
         self.owner.has_reclaim_work_for(IdleReclaimTrigger::MountedScheduler)
             || self.poll_attached_idle_reclaim()
     }
@@ -3476,6 +3634,7 @@ struct DetachedFileImage {
     base_size: u64,
     record: InodeRecord,
     extents: PinnedWriteExtents,
+    workers: content::WriteChunkLimits,
     policy: ContentCompressionPolicy,
     predecessors: Option<CapturedChunkPredecessors>,
     replacement_manifest: Option<RetainedPatchManifest>,
@@ -3485,21 +3644,25 @@ impl DetachedFileImage {
     fn encode(&mut self) -> Result<Option<PreparedFileChunks>> {
         if let Some(predecessors) = self.predecessors.take() {
             let Some((first, right, retained_manifest)) = predecessors.resolve(self.record.inode_id)? else { return Ok(None); };
-            let prepared = if let Some(right) = right {
-                PreparedFileChunks::encode_pair(&self.record, self.base_size, first, right, self.extents.segments(), &self.policy)?
-            } else {
-                PreparedFileChunks::encode(&self.record, self.extents.segments(), Some(first), &self.policy, true)?
-            };
-            return Ok(prepared.map(|mut prepared| {
-                prepared.retained_manifest = retained_manifest.or_else(|| self.replacement_manifest.take());
-                prepared
-            }));
+            return self.encode_with_seeds(Some(first), right, retained_manifest);
         }
-        Ok(PreparedFileChunks::encode(&self.record, self.extents.segments(), None, &self.policy, self.base_size != 0)?
-            .map(|mut prepared| {
-                prepared.retained_manifest = self.replacement_manifest.take();
-                prepared
-            }))
+        self.encode_with_seeds(None, None, None)
+    }
+
+    fn encode_with_seeds(&mut self, left: Option<content::CapturedChunkPredecessor>,
+        right: Option<content::CapturedChunkPredecessor>, retained_manifest: Option<RetainedPatchManifest>,
+    ) -> Result<Option<PreparedFileChunks>> {
+        let prepared = match (left, right) {
+            (Some(first), Some(right)) => PreparedFileChunks::encode_pair(&self.record, self.base_size, first, right,
+                self.extents.segments(), &self.policy, &self.workers)?,
+            (first, None) => PreparedFileChunks::encode(&self.record, self.extents.segments(), first, &self.policy,
+                self.base_size != 0, &self.workers)?,
+            (None, Some(_)) => return Ok(None),
+        };
+        Ok(prepared.map(|mut prepared| {
+            prepared.retained_manifest = retained_manifest.or_else(|| self.replacement_manifest.take());
+            prepared
+        }))
     }
 }
 
@@ -3570,13 +3733,18 @@ impl Drop for PreparationPermit<'_> {
 #[derive(Clone)]
 pub struct SharedPoolDatasetOwner {
     owner: Arc<Mutex<PoolDatasetOwner>>,
+    #[cfg(target_os = "linux")]
+    host_io: Arc<std::sync::OnceLock<tidefs_local_object_store::host_io::HostIo>>,
+    // Per attachment, shared by clones. Only a hint: the selected engine's
+    // exact group under the owner determines the obligation.
+    #[cfg(target_os = "linux")]
+    recheck_close: Arc<AtomicBool>,
     read_wake: MountedReadWake,
     published_dataset_space: Arc<RwLock<PublishedDatasetSpace>>,
     missing_member_reads: Arc<RwLock<Option<Arc<vfs_engine_impl::MountedMissingMemberReads>>>>,
     missing_member_wake: Arc<MissingMemberReadWake>,
     dataset: [u8; 16],
     read_cache_budget: tidefs_cache_core::Governor,
-    member_read_workers: Arc<std::sync::OnceLock<Option<rayon::ThreadPool>>>,
     worker_budget: WorkerBudget,
     open_file_reads: Arc<Mutex<OpenReadViews>>,
     direct_manifest_stats: Arc<Mutex<DirectManifestCacheReport>>,
@@ -3622,6 +3790,10 @@ impl SharedPoolDatasetOwner {
         }));
         owner.publish_dataset_space(&published_dataset_space);
         Self {
+            #[cfg(target_os = "linux")]
+            host_io: Arc::default(),
+            #[cfg(target_os = "linux")]
+            recheck_close: Arc::new(AtomicBool::new(owner.filesystem.forced_group.is_some())),
             worker_budget: owner.worker_budget.clone(),
             published_dataset_space,
             missing_member_reads: Arc::default(),
@@ -3629,8 +3801,7 @@ impl SharedPoolDatasetOwner {
             read_wake: owner.store.mounted_read_wake(),
             owner: Arc::new(Mutex::new(owner)),
             read_cache_budget,
-            member_read_workers: Arc::new(std::sync::OnceLock::new()),
-            open_file_reads: Arc::default(),
+            open_file_reads: Arc::new(Mutex::new(std::array::from_fn(|_| None))),
             direct_manifest_stats: Arc::new(Mutex::new(DirectManifestCacheReport {
                 pool: DirectManifestCacheStats::default(),
                 datasets: BTreeMap::from([(dataset, DirectManifestCacheStats::default())]),
@@ -3640,6 +3811,49 @@ impl SharedPoolDatasetOwner {
             attached: false,
             dataset,
         }
+    }
+
+    /// Join once before publishing the root carrier. All sibling adapters,
+    /// including mounts attached later, borrow the same reservations.
+    #[cfg(target_os = "linux")]
+    pub fn join_host_io(&self, fence: std::fs::File, cap: Option<u8>, writable: bool) -> std::io::Result<()> {
+        let host = tidefs_local_object_store::host_io::HostIo::join(fence, cap, self.worker_budget.clone())?;
+        let mut owner = self.borrow_mut();
+        if self.host_io.get().is_some() { return Err(std::io::Error::other("duplicate host registration")); }
+        if writable {
+            owner.ensure_mutation_allowed("open hosted Pool writer").map_err(std::io::Error::other)?;
+            // Capture before warm can reserve an entirely new hosted birth
+            // tranche. Work posted by this mount is never a cold candidate.
+            if owner.mounted_dataset_id() == ROOT_DATASET_ID && owner.dataset_catalog().len() == 1
+                && owner.store.has_quiescent_raw_singleton_without_file_grants()
+            {
+                owner.cold_file_scan = owner.store.pool().raw_member_next_records().into_values().next()
+                    .map(|cutoff| ColdFileScan { cutoff, after: None });
+            }
+            owner.store.warm_host_body().map_err(std::io::Error::other)?;
+        }
+        owner.member_service = Some(host.clone());
+        self.host_io.set(host).map_err(|_| std::io::Error::other("duplicate host registration"))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn host_io(&self) -> Option<&tidefs_local_object_store::host_io::HostIo> {
+        self.host_io.get()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn hosted_scrub_observations(&self) -> Option<usize> {
+        self.host_io()?;
+        self.worker_budget.hosted_scrub_observations()
+    }
+
+    /// Pool-scoped primitive activations since import; siblings share totals.
+    pub fn primitive_dispatches(&self) -> Option<[u64; 6]> {
+        self.worker_budget.primitive_dispatches()
+    }
+
+    pub fn parity_dispatches(&self) -> Option<[u64; 2]> {
+        self.worker_budget.parity_dispatches()
     }
 
     /// Admission for derived clean read payloads and inode records.
@@ -3693,8 +3907,20 @@ impl SharedPoolDatasetOwner {
     }
 
     fn open_read_slots(&self) -> std::ops::Range<usize> {
-        if self.attached { 0..ATTACHED_READ_VIEWS }
-        else { ATTACHED_READ_VIEWS..OPEN_READ_VIEWS }
+        let split = ATTACHED_READ_VIEWS + HOSTED_READ_VIEWS_PER_TIER;
+        if self.attached { 0..split }
+        else { split..OPEN_READ_VIEWS }
+    }
+
+    fn legacy_open_read_slots(&self) -> std::ops::Range<usize> {
+        let start = self.open_read_slots().start;
+        let count = if self.attached { ATTACHED_READ_VIEWS } else { OPEN_READ_VIEWS_PER_DATASET };
+        start..start + count
+    }
+
+    #[cfg(target_os = "linux")]
+    fn hosted_open_read_slots(&self) -> std::ops::Range<usize> {
+        self.legacy_open_read_slots().end..self.open_read_slots().end
     }
 
     // Remember distinct inodes, never a byte range, chunk location or
@@ -3718,7 +3944,7 @@ impl SharedPoolDatasetOwner {
         }
         {
             let mut views = self.open_file_reads.lock().unwrap();
-            let slots = &mut views[self.open_read_slots()];
+            let slots = &mut views[self.legacy_open_read_slots()];
             if let Some(view) = slots.iter_mut().flatten().find(|view| {
                 view.dataset == self.dataset && view.read.file.inode == inode
             }) {
@@ -3744,23 +3970,40 @@ impl SharedPoolDatasetOwner {
         };
         // The Pool owner excludes another publisher; releases can only free slots.
         let mut views = self.open_file_reads.lock().unwrap();
-        let slot = views[self.open_read_slots()].iter_mut()
+        let slot = views[self.legacy_open_read_slots()].iter_mut()
             .find(|view| view.is_none()).expect("reserved read view capacity");
         *slot = Some(OpenReadView { dataset: self.dataset, bindings: [Some(binding), None], read });
         OpenReadRegistration::Shared
     }
 
     fn charge_clean_open_read(&self, owner: &PoolDatasetOwner, inode: InodeId) -> Option<Arc<OpenFileRead>> {
+        let (file, source) = Self::clean_open_read_candidate(owner, inode, false)?;
+        self.charge_open_read_candidate(file, source)
+    }
+
+    fn clean_open_read_candidate(
+        owner: &PoolDatasetOwner, inode: InodeId, hosted: bool,
+    ) -> Option<(FileContentIdentity, tidefs_local_object_store::pool::DetachedMemberSource)> {
         // A later file sync can fold pending work for other inodes. Park
         // only a clean view; subsequent ingress withdraws it before editing.
         if owner.has_buffered_file_state(inode) || owner.inode_has_pending_sync_work(inode) {
             return None;
         }
         let file = owner.with_stored_inode(inode, |record| {
-            (record.size >= MemberReadPlan::MIN_DETACHED_BYTES as u64
+            ((hosted || record.size >= MemberReadPlan::MIN_DETACHED_BYTES as u64)
                 && Self::plain_member_file(owner, record)).then(|| FileContentIdentity::from(record))
         }).ok()??;
+        #[cfg(target_os = "linux")]
+        let source = (if hosted { owner.store.pool().hosted_member_source() }
+            else { owner.store.pool().detached_member_source() }).ok()??;
+        #[cfg(not(target_os = "linux"))]
         let source = owner.store.pool().detached_member_source().ok()??;
+        Some((file, source))
+    }
+
+    fn charge_open_read_candidate(
+        &self, file: FileContentIdentity, source: tidefs_local_object_store::pool::DetachedMemberSource,
+    ) -> Option<Arc<OpenFileRead>> {
         // Charge the view, source and file allocations and the owned pathname.
         // The fixed slot table and shared owner index are not duplicated.
         let weight = (std::mem::size_of::<OpenFileRead>() + std::mem::size_of_val(&source)
@@ -3770,6 +4013,10 @@ impl SharedPoolDatasetOwner {
         let credit = governor.admit_for_partition(dataset, tidefs_cache_core::BudgetCategory::InodeState, weight).ok()?;
         Some(Arc::new(OpenFileRead {
             file, source: Arc::new(source), manifest: Mutex::default(),
+            #[cfg(target_os = "linux")]
+            hosted_cache: Mutex::default(),
+            #[cfg(target_os = "linux")]
+            hosted_recent: AtomicBool::new(false),
             charge: OpenFileReadCharge { governor, credit },
         }))
     }
@@ -3777,7 +4024,7 @@ impl SharedPoolDatasetOwner {
     fn discard_open_read(&self, handle: u64) {
         if self.supports_open_read() {
             let mut views = self.open_file_reads.lock().unwrap();
-            for slot in &mut views[self.open_read_slots()] {
+            for slot in &mut views[self.legacy_open_read_slots()] {
                 let Some(view) = slot.as_mut().filter(|view| view.dataset == self.dataset) else { continue; };
                 if let Some(binding) = view.bindings.iter_mut().find(|binding| binding.is_some_and(|(id, _)| id == handle)) {
                     *binding = None;
@@ -3797,7 +4044,7 @@ impl SharedPoolDatasetOwner {
             return None;
         }
         let views = self.open_file_reads.lock().unwrap();
-        let view = views[self.open_read_slots()].iter().flatten().find(|view| {
+        let view = views[self.legacy_open_read_slots()].iter().flatten().find(|view| {
             view.dataset == self.dataset && view.read.file.inode == inode
                 && view.bindings.contains(&Some((handle, generation)))
         })?;
@@ -3829,97 +4076,7 @@ impl SharedPoolDatasetOwner {
         bytes
     }
 
-    // The FUSE carrier checks its noatime standalone host mode. A
-    // read-only VFS wrapper alone does not make the backing store fixed.
-    fn prepare_fixed_open_read(
-        &self, inode: InodeId, binding: (u64, u64), offset: u64, len: usize, read_only: bool,
-        buffered: bool, repeated_page_fill: bool,
-    ) -> std::result::Result<tidefs_vfs_engine::FixedRead, tidefs_vfs_engine::FixedReadRefusal> {
-        use tidefs_local_object_store::worker_budget::OptionalWorkerRefusal;
-        use tidefs_vfs_engine::{FixedReadData, FixedReadRefusal};
-        // A read-only child mount does not fix a writable Pool's view.
-        if !self.supports_open_read() || (self.attached && read_only) || (buffered && !read_only) {
-            return Err(FixedReadRefusal::Unavailable);
-        }
-        let permit = self.worker_budget.reserve_optional().map_err(|refusal| match refusal {
-            OptionalWorkerRefusal::Unconfigured => FixedReadRefusal::WorkerUnconfigured,
-            OptionalWorkerRefusal::PoolCredit => FixedReadRefusal::PoolWorkerCredit,
-            OptionalWorkerRefusal::HostCredit => FixedReadRefusal::HostWorkerCredit,
-        })?;
-        let selected = self.borrow();
-        if selected.store.pool().is_read_only() != read_only || selected.store.publication_requires_reopen() {
-            return Err(FixedReadRefusal::Unavailable);
-        }
-        if buffered && selected.has_read_only_projection(inode) {
-            return Err(FixedReadRefusal::Unavailable);
-        }
-        let pin = || self.pin_open_range(inode, binding.0, binding.1)
-            .map(|(view, reader)| (view, reader, true));
-        let (view, reader, retained) = pin().or_else(|| {
-            if read_only && !buffered {
-                return None;
-            }
-            // Buffered handles admit their exact clean view on the first
-            // eligible miss. Mutable direct handles may need to repin.
-            match self.publish_open_read_selected(&selected, inode, binding) {
-                OpenReadRegistration::Shared => pin(),
-                OpenReadRegistration::Full if buffered => {
-                    // The fixed import and exact handle were checked above.
-                    // This view never enters the retained registry.
-                    let view = self.charge_clean_open_read(&selected, inode)?;
-                    let reader = view.source.pin()?;
-                    Some((view, reader, false))
-                }
-                OpenReadRegistration::Full | OpenReadRegistration::Unavailable => None,
-            }
-        }).ok_or(FixedReadRefusal::Unavailable)?;
-        if MemberReadPlan::fixed_buffered_page(offset, len, buffered)
-            && view.file.size.saturating_sub(offset) < MemberReadPlan::MIN_FIXED_PAGE_REPLY as u64
-        {
-            return Err(FixedReadRefusal::Unavailable);
-        }
-        drop(selected);
-        self.member_read_worker_pool().ok_or(FixedReadRefusal::Unavailable)?;
-        let owner = self.clone();
-        let workers = Arc::clone(&self.member_read_workers);
-        Ok(Box::new(move |reply| {
-            workers.get().and_then(Option::as_ref).expect("admitted read workers").spawn(move || {
-                let keyspace = FilesystemObjectKeyspace::new(DatasetId::from_bytes(owner.dataset));
-                let plan = MemberReadPlan::prepare_for_open(
-                    reader, keyspace, &view, retained.then_some(&owner.direct_manifest_stats),
-                    offset, len, buffered, repeated_page_fill,
-                );
-                let read = plan.and_then(|plan| match plan {
-                    Some(plan) => plan.read(None),
-                    None => Ok(None),
-                });
-                let data = if buffered {
-                    read.and_then(|bytes| match bytes {
-                        Some(bytes) => Ok(FixedReadData {
-                            reply_len: bytes.len().min(len), bytes, visible_size: Some(view.file.size),
-                        }),
-                        None => owner.borrow().read_buffered_with_retained_manifest(
-                            &owner.read_cache_budget, inode, offset, len,
-                        ).map(|(bytes, size)| FixedReadData::exact(bytes, Some(size))),
-                    })
-                } else if read_only {
-                    read.and_then(|bytes| match bytes {
-                        Some(bytes) => Ok(bytes),
-                        None => owner.direct_member_read(inode, offset, len),
-                    }).map(|bytes| FixedReadData::exact(bytes, None))
-                } else {
-                    owner.complete_mutable_open_read(&view, binding, offset, len, read)
-                        .map(|bytes| FixedReadData::exact(bytes, None))
-                };
-                drop(view);
-                let result = data.map_err(|error| vfs_engine_impl::map_errno(&error));
-                drop(owner);
-                drop(permit);
-                reply(result);
-            });
-        }))
-    }
-
+    #[cfg(test)]
     fn complete_mutable_open_read(
         &self, view: &Arc<OpenFileRead>, binding: (u64, u64), offset: u64, len: usize,
         read: Result<Option<Vec<u8>>>,
@@ -3928,7 +4085,7 @@ impl SharedPoolDatasetOwner {
         // for the adapter engine, another worker, or another worker credit.
         let owner = self.borrow();
         let current = !owner.store.publication_requires_reopen()
-            && self.open_file_reads.lock().unwrap()[self.open_read_slots()].iter().flatten().any(|entry| {
+            && self.open_file_reads.lock().unwrap()[self.legacy_open_read_slots()].iter().flatten().any(|entry| {
                 entry.dataset == self.dataset && Arc::ptr_eq(&entry.read, view)
                     && entry.bindings.contains(&Some(binding))
             });
@@ -3985,6 +4142,7 @@ impl SharedPoolDatasetOwner {
         result
     }
 
+    #[cfg(test)]
     fn write_open_handle(
         &self,
         inode: InodeId,
@@ -3993,7 +4151,19 @@ impl SharedPoolDatasetOwner {
         bytes: &[u8],
         timestamp: tidefs_inode_attributes::timestamp::TimestampPolicy,
     ) -> Result<()> {
+        self.write_handle_input(inode, offset, append, WriteInput::Borrowed(bytes), timestamp)
+    }
+
+    fn write_handle_input(
+        &self,
+        inode: InodeId,
+        offset: &mut u64,
+        append: bool,
+        input: WriteInput<'_>,
+        timestamp: tidefs_inode_attributes::timestamp::TimestampPolicy,
+    ) -> Result<()> {
         use tidefs_inode_attributes::timestamp::TimestampUpdate;
+        let bytes = input.bytes();
         enum MirrorAdmission {
             Overwrite,
             BufferedOverwrite,
@@ -4008,7 +4178,17 @@ impl SharedPoolDatasetOwner {
             owner: self.lock_selected(),
             open_reads: &self.open_file_reads,
         };
-        if !bytes.is_empty() {
+        // A selecting checkpoint can hide raw receipts. Do not start a
+        // speculative manifest read or a maintenance turn in that window.
+        #[cfg(target_os = "linux")]
+        if owner.store.hosted_exclusive_writer() || owner.current_group_owes_close() {
+            return Err(FileSystemError::DirtyAdmissionDeferred);
+        }
+        #[cfg(target_os = "linux")]
+        let selecting = owner.selecting.is_some();
+        #[cfg(not(target_os = "linux"))]
+        let selecting = false;
+        if !selecting && !bytes.is_empty() {
             owner.prepare_first_raw_file_write(inode)?;
         }
         let small = bytes.len() < 4096;
@@ -4024,7 +4204,7 @@ impl SharedPoolDatasetOwner {
             eof.checked_add(len).is_some() && (used == 0 || len <= grain + (grain - used))
         };
         let prepared = (|| {
-            if !self.supports_open_read() || !(2048..=128 * 1024).contains(&bytes.len()) {
+            if selecting || !self.supports_open_read() || !(2048..=128 * 1024).contains(&bytes.len()) {
                 return None;
             }
             let record = owner.inode(inode).ok()?;
@@ -4145,6 +4325,12 @@ impl SharedPoolDatasetOwner {
             None
         };
         self.scoped_file_change_locked(owner.owner, Some(inode), false, false, |owner| {
+            #[cfg(target_os = "linux")]
+            if owner.selecting.is_some() && (append || !matches!(input, WriteInput::Shared(_))
+                || !owner.successor_overwrite(inode, *offset, append, bytes.len() as u64)?)
+            {
+                return Err(FileSystemError::DirtyAdmissionDeferred);
+            }
             // Select EOF and admit the write under the same owner guard.
             if append {
                 *offset = owner
@@ -4152,15 +4338,22 @@ impl SharedPoolDatasetOwner {
                     .ok_or_else(|| FileSystemError::NotFound { path: format!("inode:{}", inode.get()) })?
                     .size;
             }
-            if let Some(retained) = retained {
-                owner.write_file_by_inode_with_manifest(inode, *offset, bytes, Some(retained))?;
-            } else {
-                owner.write_file_by_inode(inode, *offset, bytes)?;
+            #[cfg(target_os = "linux")]
+            if let Some(cut) = &mut owner.selecting {
+                cut.admitting = true;
             }
-            if !bytes.is_empty() {
+            let result = owner.write_file_by_inode_with_manifest(inode, *offset, input, retained);
+            if result.is_ok() && !bytes.is_empty() {
                 let _ = owner.apply_deferred_timestamp_update(inode, TimestampUpdate::Write, timestamp);
             }
-            Ok(())
+            #[cfg(target_os = "linux")]
+            if let Some(cut) = &mut owner.selecting {
+                cut.admitting = false;
+                if result.is_ok() && !bytes.is_empty() {
+                    cut.admitted_writes = cut.admitted_writes.saturating_add(1);
+                }
+            }
+            result.map(drop)
         })
     }
 
@@ -4479,21 +4672,7 @@ impl SharedPoolDatasetOwner {
         let withdraw = || self.open_file_reads.lock().unwrap().fill(None);
         owner
             .sync_directory_with_withdrawal(
-                |owner| {
-                    if !owner.inode_id_is_allocated(inode) {
-                        return Err(FileSystemError::NotFound {
-                            path: format!("dir-inode:{}", inode.get()),
-                        });
-                    }
-                    let is_directory =
-                        owner.with_stored_inode(inode, |record| record.kind() == NodeKind::Dir)?;
-                    if !is_directory {
-                        return Err(FileSystemError::CorruptState {
-                            reason: "open directory handle does not reference a directory",
-                        });
-                    }
-                    Ok(inode)
-                },
+                |owner| owner.resolve_open_directory_sync(inode),
                 &withdraw,
             )
             .inspect_err(|_| withdraw())
@@ -4501,6 +4680,19 @@ impl SharedPoolDatasetOwner {
 
     fn flush_open_handle(&self, inode: InodeId) -> Result<bool> {
         let mut owner = self.lock_selected();
+        #[cfg(target_os = "linux")]
+        if owner.filesystem.forced_group.is_some() {
+            // Selection parks the dirty indices. An empty table is not
+            // evidence that this file has no outstanding obligation.
+            if owner.selecting.is_some() || owner.installing_member_batch() || owner.store.hosted_exclusive_writer() {
+                return Err(FileSystemError::DirtyAdmissionDeferred);
+            }
+            if owner.inode_has_pending_sync_work(inode) {
+                self.open_file_reads.lock().unwrap().fill(None);
+                owner.commit_with_cleanup()?;
+                return Ok(true);
+            }
+        }
         if owner.detached_file_image_size(inode).is_none() {
             let preserve_view = !owner.has_buffered_file_state(inode);
             return self.scoped_file_change_locked(owner, Some(inode), false, preserve_view, |owner| {
@@ -4574,27 +4766,10 @@ impl SharedPoolDatasetOwner {
         })
     }
 
-    fn member_read_worker_pool(&self) -> Option<&rayon::ThreadPool> {
-        self.member_read_workers.get_or_init(|| {
-            let count = std::thread::available_parallelism().ok()?.get().min(2);
-            if count < 2 {
-                return None;
-            }
-            rayon::ThreadPoolBuilder::new()
-                .num_threads(count)
-                .thread_name(|id| format!("tidefs-read-{id}"))
-                .build().ok()
-        }).as_ref()
-    }
-
+    // A non-FUSE reader may own a synchronous pinned view. It must not
+    // create a second executor behind the host's read admission.
     fn read_admitted_member_plan(&self, plan: MemberReadPlan) -> Result<Option<Vec<u8>>> {
-        if !plan.has_parallel_payloads() {
-            return plan.read(None);
-        }
-        let Some(_permit) = self.worker_budget.try_reserve(2) else {
-            return plan.read(None);
-        };
-        plan.read(self.member_read_worker_pool())
+        plan.read(None)
     }
 
     pub(crate) fn direct_member_read(
@@ -4697,7 +4872,14 @@ impl SharedPoolDatasetOwner {
         &self, volume: &mut tidefs_pool_runtime::PoolVolume, idle: bool,
     ) -> Result<()> {
         if volume.take_mounted_writeback_turn(idle) && self.borrow().pool_runtime().mounted_volume_writeback_due() {
-            self.flush_mounted_volume(volume)?;
+            let result = self.flush_mounted_volume_until(volume, Instant::now());
+            // A background turn can yield to another publisher; an explicit
+            // FLUSH must report the same refusal and keep its dirty image.
+            #[cfg(target_os = "linux")]
+            if matches!(&result, Err(FileSystemError::PoolRuntime(error)) if error.is_volume_selector_busy()) {
+                return Ok(());
+            }
+            result?;
         }
         Ok(())
     }
@@ -4705,7 +4887,44 @@ impl SharedPoolDatasetOwner {
     /// Publish a mounted ublk flush under the selected authority. Eligible
     /// flushes wait for a preparation credit without holding the Pool owner.
     pub fn flush_mounted_volume(&self, volume: &mut tidefs_pool_runtime::PoolVolume) -> Result<()> {
+        self.flush_mounted_volume_until(volume, Instant::now() + Duration::from_secs(1))
+    }
+
+    // Rejoin only before publication. Keep the same borrowed export, map
+    // and preparation permit. A posted body has its own collector below;
+    // never replay a barrier, including after a deadline or an uncertain I/O.
+    fn mounted_flush_owner(&self, until: Instant) -> Result<PoolOwnerTurn<'_>> {
+        #[cfg(not(target_os = "linux"))]
+        { let _ = until; Ok(self.lock_selected()) }
+        #[cfg(target_os = "linux")]
+        loop {
+            self.ensure_volume_host_live()?;
+            let mut owner = self.lock_selected();
+            match owner.volume_runtime_mut("flush Pool volume") {
+                Ok(runtime) if !runtime.pool().host_selector_busy()
+                    && !self.host_io().is_some_and(|host| host.checkpoint_active()) => return Ok(owner),
+                Ok(_) => (),
+                Err(FileSystemError::PoolRuntime(error)) if error.is_volume_selector_busy() => (),
+                Err(error) => return Err(error),
+            }
+            drop(owner);
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() { return Err(tidefs_pool_runtime::PoolRuntimeError::volume_selector_busy().into()); }
+            std::thread::sleep(left.min(Duration::from_millis(1)));
+        }
+    }
+
+    fn flush_mounted_volume_until(
+        &self, volume: &mut tidefs_pool_runtime::PoolVolume, until: Instant,
+    ) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        self.ensure_volume_host_live()?;
         let mut withdraw = || self.open_file_reads.lock().unwrap().fill(None);
+        let on_owner_error = |error: &FileSystemError| {
+            #[cfg(target_os = "linux")]
+            if matches!(error, FileSystemError::PoolRuntime(error) if error.is_volume_selector_busy()) { return; }
+            self.open_file_reads.lock().unwrap().fill(None);
+        };
         if volume.can_prepare_local_flush() {
             let credits = &self.volume_preparation;
             let (ticket, permit) = credits.reserve();
@@ -4715,22 +4934,44 @@ impl SharedPoolDatasetOwner {
             let needs_map = can_capture || volume.can_pin_two_path_flush_map();
             let mut prepared = volume.prepare_local_flush().expect("unchanged flush image");
             if needs_map {
-                let mut owner = self.lock_selected();
-                let runtime = owner.volume_runtime_mut("flush Pool volume").inspect_err(|_| withdraw())?;
+                let mut owner = self.mounted_flush_owner(until).inspect_err(on_owner_error)?;
+                let runtime = owner.volume_runtime_mut("flush Pool volume").inspect_err(on_owner_error)?;
                 let pinned = prepared.pin_map(runtime)
                     .inspect_err(|_| withdraw()).map_err(FileSystemError::PoolRuntime)?;
+                #[cfg(target_os = "linux")]
+                let hosted = self.host_io().filter(|_| runtime.pool().has_single_raw_checkpoint_inventory());
                 let (owner, read) = if let Some(pinned) = pinned {
                     drop(owner);
-                    (None, pinned.read())
+                    #[cfg(target_os = "linux")]
+                    let read = if let Some(host) = hosted {
+                        let read = pinned.read_hosted(host);
+                        self.ensure_volume_host_live()?;
+                        Some(read.inspect_err(|_| withdraw()).map_err(FileSystemError::PoolRuntime)?)
+                    } else {
+                        pinned.read()
+                    };
+                    #[cfg(not(target_os = "linux"))]
+                    let read = pinned.read();
+                    (None, read)
                 } else {
+                    #[cfg(target_os = "linux")]
+                    if hosted.is_some() {
+                        return Err(FileSystemError::Unsupported {
+                            operation: "flush Pool volume",
+                            reason: "hosted volume map pin unavailable",
+                        });
+                    }
                     (Some(owner), None)
                 };
                 if let Some(read) = read {
                     prepared = prepared.with_read_map(read)
                         .inspect_err(|_| withdraw()).map_err(FileSystemError::PoolRuntime)?;
                 } else if can_capture {
-                    let mut owner = owner.unwrap_or_else(|| self.lock_selected());
-                    let runtime = owner.volume_runtime_mut("flush Pool volume").inspect_err(|_| withdraw())?;
+                    let mut owner = match owner {
+                        Some(owner) => owner,
+                        None => self.mounted_flush_owner(until).inspect_err(on_owner_error)?,
+                    };
+                    let runtime = owner.volume_runtime_mut("flush Pool volume").inspect_err(on_owner_error)?;
                     let captured = prepared.capture_map(runtime)
                         .inspect_err(|_| withdraw()).map_err(FileSystemError::PoolRuntime)?;
                     drop(owner);
@@ -4738,19 +4979,193 @@ impl SharedPoolDatasetOwner {
                         .inspect_err(|_| withdraw()).map_err(FileSystemError::PoolRuntime)?;
                 }
             }
-            let mut owner = self.lock_selected();
+            let mut owner = self.mounted_flush_owner(until).inspect_err(on_owner_error)?;
             let inventory_retirement_active = owner.mounted_mirror_owns_predecessors();
-            let runtime = owner.volume_runtime_mut("flush Pool volume").inspect_err(|_| withdraw())?;
+            let runtime = owner.volume_runtime_mut("flush Pool volume").inspect_err(on_owner_error)?;
+            #[cfg(target_os = "linux")]
+            if let Some(host) = self.host_io() {
+                use tidefs_pool_runtime::HostVolumeTurn;
+                match prepared.post_volume_install(runtime, host, inventory_retirement_active).inspect_err(|error| {
+                    if !error.is_volume_selector_busy() { withdraw(); }
+                })
+                    .map_err(FileSystemError::PoolRuntime)? {
+                    HostVolumeTurn::Guarded(guarded) => prepared = guarded,
+                    HostVolumeTurn::Posted(pending) => {
+                        drop(owner);
+                        return self.finish_hosted_volume_install(pending, &mut withdraw);
+                    }
+                }
+            }
+            #[cfg(target_os = "linux")]
+            let _turn = self.volume_checkpoint_turn(runtime)?;
             // A verified singleton append changes only this volume's binding.
             // The read generation still fences physical reuse independently.
             return prepared.flush_with_withdrawal(runtime, inventory_retirement_active, &mut withdraw)
                 .map_err(FileSystemError::PoolRuntime);
         }
-        let mut owner = self.lock_selected();
+        let mut owner = self.mounted_flush_owner(until).inspect_err(on_owner_error)?;
         let inventory_retirement_active = owner.mounted_mirror_owns_predecessors();
-        let runtime = owner.volume_runtime_mut("flush Pool volume").inspect_err(|_| withdraw())?;
+        let runtime = owner.volume_runtime_mut("flush Pool volume").inspect_err(on_owner_error)?;
+        #[cfg(target_os = "linux")]
+        let _turn = self.volume_checkpoint_turn(runtime)?;
         volume.flush_local_with_withdrawal(runtime, inventory_retirement_active, &mut withdraw)
             .map_err(FileSystemError::PoolRuntime)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn volume_checkpoint_turn(&self, runtime: &PoolRuntime)
+        -> Result<Option<tidefs_local_object_store::host_io::CheckpointTurn>>
+    {
+        use tidefs_pool_runtime::PoolRuntimeError;
+        if runtime.pool().host_selector_busy() { return Err(PoolRuntimeError::volume_selector_busy().into()); }
+        let Some(host) = self.host_io() else { return Ok(None); };
+        if host.lost() { return Err(PoolRuntimeError::PublicationRequiresReopen.into()); }
+        host.try_checkpoint().map(Some).ok_or_else(|| PoolRuntimeError::volume_selector_busy().into())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn finish_hosted_volume_install(
+        &self, mut pending: tidefs_pool_runtime::PendingVolumeInstall<'_>, withdraw: &mut dyn FnMut(),
+    ) -> Result<()> {
+        use tidefs_pool_runtime::PoolRuntimeError;
+        use tidefs_types_vfs_core::Errno;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let progress = (|| -> Result<bool> {
+            while Instant::now() < deadline {
+                // Keep the original volume and payment, never the Pool
+                // owner, across worker readiness or sibling contention.
+                if let Some(fd) = pending.checkpoint_readiness() {
+                    use rustix::event::{poll, PollFd, PollFlags, Timespec};
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    let timeout = Timespec { tv_sec: left.as_secs() as _, tv_nsec: left.subsec_nanos() as _ };
+                    let mut sockets = [PollFd::new(&fd, PollFlags::IN)];
+                    match poll(&mut sockets, Some(&timeout)) {
+                        Err(rustix::io::Errno::INTR) | Ok(0) => continue,
+                        Err(error) => return Err(PoolRuntimeError::Io {
+                            operation: "wait for hosted volume checkpoint",
+                            path: std::path::PathBuf::from("Pool volume"), source: error.into(),
+                        }.into()),
+                        Ok(_) => (),
+                    }
+                } else {
+                    match pending.wait_ready(deadline) {
+                        Ok(()) => {},
+                        Err(PoolRuntimeError::Io { source, .. }) if source.kind() == std::io::ErrorKind::TimedOut => return Ok(false),
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+                if Instant::now() >= deadline { break; }
+                let mut owner = match self.try_borrow_checked() {
+                    Ok(guard) => guard.owner,
+                    Err(Errno::EBUSY) => {
+                        std::thread::sleep(deadline.saturating_duration_since(Instant::now()).min(Duration::from_millis(1)));
+                        continue;
+                    }
+                    Err(_) => return Err(PoolRuntimeError::PublicationRequiresReopen.into()),
+                };
+                // This is the one collector allowed through its own cut.
+                // A competing file selector can park a paid prefix, but
+                // must not cause another publication or a premature error.
+                owner.ensure_mounted_fence("join hosted volume install")?;
+                if pending.collect(&mut owner.store, withdraw)? { return Ok(true); }
+            }
+            Ok(false)
+        })();
+        // A paid graph has no provider custody to abandon. If a transfer
+        // is outstanding, drain only a known terminal install; its Drop
+        // otherwise fences the same physical import before credit returns.
+        let result = match progress {
+            Ok(false) => Err(pending.cancel_at_deadline().into()),
+            other => { drop(pending); other.map(|_| ()) }
+        };
+        if result.as_ref().is_err_and(|error| {
+            !matches!(error, FileSystemError::PoolRuntime(error) if error.is_volume_selector_busy())
+        }) {
+            withdraw();
+            // Lower custody loss is already sticky. Do not wait again on
+            // the owner just to mirror that fence into filesystem state.
+            if let Some(mut owner) = self.try_borrow_mut() {
+                if owner.store.publication_requires_reopen() || self.host_io().is_some_and(|host| host.lost()) {
+                    owner.arm_mutation_reopen_fence();
+                }
+            }
+        }
+        result
+    }
+
+    /// The host has not proved that every lent member description was
+    /// returned. Stop this import, not just the exporting volume.
+    #[cfg(target_os = "linux")]
+    pub fn ensure_volume_host_live(&self) -> Result<()> {
+        if self.host_io().is_some_and(|host| host.lost()) {
+            let mut owner = self.borrow_mut();
+            owner.arm_mutation_reopen_fence();
+            return Err(FileSystemError::MutationRequiresReopen { operation: "hosted volume I/O" });
+        }
+        Ok(())
+    }
+
+    /// Reprice on registration, on low-water wakes and on the management
+    /// clock even if FUSE never goes idle. False owes one bounded retry:
+    /// no new successful placement is required for it to run.
+    #[cfg(target_os = "linux")]
+    pub fn service_host_body_pressure(&self) -> Result<bool> {
+        let Some(host) = self.host_io() else { return Ok(true); };
+        let mut owner = match self.try_borrow_checked() {
+            Ok(owner) => owner,
+            // Contention on a quiet periodic probe alone cannot create a
+            // preference. An outstanding edge stays visible through retry.
+            Err(tidefs_types_vfs_core::Errno::EBUSY) => return Ok(!host.refill_notified()),
+            Err(_) => return Err(FileSystemError::MutationRequiresReopen { operation: "host body pressure" }),
+        };
+        if host.lost() {
+            owner.arm_mutation_reopen_fence();
+            return Err(FileSystemError::MutationRequiresReopen { operation: "host body pressure" });
+        }
+        if !owner.idle_reclaim { return Ok(true); }
+        // Do not advance the publication ticket on a quiet poll. A
+        // request, including an expired preference, always gets repriced.
+        if !host.refill_notified() && !owner.store.host_body_pressure() { return Ok(true); }
+        let Some(turn) = host.try_refill() else { return Ok(false); };
+        if owner.selecting.is_some() || owner.store.hosted_exclusive_writer() { return Ok(false); }
+        let owner = self.refill_physical_workspace(owner, &turn)?;
+        // Clear only when satisfied or the unchanged quote is impossible.
+        // This catches both early pins and the later read-generation CAS.
+        Ok(!owner.store.host_body_pressure())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn refill_physical_workspace<'a>(&'a self, mut owner: SharedPoolOwnerGuard<'a>,
+        turn: &tidefs_local_object_store::host_io::CheckpointTurn,
+    ) -> Result<SharedPoolOwnerGuard<'a>> {
+        if owner.store.host_body_refill_due() {
+            owner.ensure_mounted_fence("refill hosted workspace")?;
+            // The calling maintenance loop runs the retaining fold. It has
+            // no authority to open a second Pool, submit an unrelated
+            // checkpoint or release the original ticket across this gap.
+            if let Some(mut work) = owner.store.prepare_hosted_refill(turn)? {
+                drop(owner);
+                let result = work.run();
+                owner = self.borrow_mut();
+                if let Err(error) = result {
+                    owner.abandon_hosted_checkpoint();
+                    return Err(error.into());
+                }
+                owner.store.join_hosted_refill(work)?;
+            }
+            // Steady state, pair and exact refusal can all owe a marker.
+            // This call is never allowed to start another retaining fold.
+            owner.store.service_hosted_markers(turn)?;
+        }
+        Ok(owner)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn watch_host_body_pressure(&self, wake: tidefs_local_object_store::host_io::RefillWake)
+        -> Option<tidefs_local_object_store::host_io::RefillWatch>
+    {
+        if !self.borrow().idle_reclaim { return None; }
+        self.host_io()?.watch_refills(wake)
     }
 
     /// One scheduler turn in the existing Pool rotation. Reading an
@@ -4759,6 +5174,10 @@ impl SharedPoolDatasetOwner {
         &self, cursor: &mut MountedIdleReclaimCursor, max_items: usize, max_checks: usize, max_check_time: Duration,
     ) -> Result<Option<(IdleReclaimSlice, bool)>> {
         let Some(mut owner) = self.try_borrow_mut() else { return Ok(None); };
+        // Even a previously verified envelope cannot adopt a new cursor
+        // while the hosted cut owns the original queue.
+        #[cfg(target_os = "linux")]
+        if owner.selecting.is_some() || owner.store.hosted_exclusive_writer() { return Ok(None); }
         let preparing = IdleReclaimSlice { preparing: true, ..IdleReclaimSlice::default() };
         if max_items != 0 {
             if let Some(verified) = cursor.pending.take() {
@@ -4769,8 +5188,110 @@ impl SharedPoolDatasetOwner {
         }
         let next = owner.next_idle_reclaim_dataset(cursor.after);
         let dataset = next.unwrap_or(self.dataset);
+        #[cfg(target_os = "linux")]
+        if let Some(host) = self.host_io().filter(|_| max_items != 0) {
+            if host.lost() {
+                owner.arm_mutation_reopen_fence();
+                return Err(FileSystemError::MutationRequiresReopen { operation: "maintenance read" });
+            }
+            // Dirty buffers and reclaim debt are not a physical writer.
+            // Buy runway above their live claims only at a quiescent cut.
+            if owner.idle_reclaim && cursor.next_hosted_refill.is_none_or(|at| Instant::now() >= at)
+                && owner.store.host_body_refill_due()
+            {
+                if let Some(turn) = host.try_checkpoint() {
+                    owner = self.refill_physical_workspace(owner, &turn)?;
+                    // Bound expensive attempts even when small ordinary
+                    // appends keep changing the failed quote's frontier.
+                    cursor.next_hosted_refill = Some(Instant::now() + Duration::from_millis(500));
+                    // We may have dropped the lock. Do not apply a dataset
+                    // rotation chosen before the inventory was selected.
+                    return Ok(Some((IdleReclaimSlice::default(), owner.has_pool_idle_reclaim_work())));
+                }
+            }
+            if !std::mem::take(&mut cursor.yield_after_cold_file) && owner.cold_file_scan_due()
+                && max_checks >= SOFT_RECLAIM_STRICT_CHECKS && !max_check_time.is_zero()
+            {
+                if let Some(_turn) = host.try_checkpoint() {
+                    let views_clear = self.open_file_reads.try_lock().is_ok_and(|views| views.iter().all(Option::is_none));
+                    if views_clear {
+                        if let Some(slice) = owner.owner.cold_file_retirement_slice(max_items, || {
+                            self.open_file_reads.try_lock().is_ok_and(|views| views.iter().all(Option::is_none))
+                        })? {
+                            cursor.yield_after_cold_file = true;
+                            return Ok(Some((slice, owner.has_pool_idle_reclaim_work())));
+                        }
+                    }
+                }
+            }
+            // Only the primary's empty-queue turn can move the Pool
+            // window. A secondary turn services its own nonempty queue.
+            let can_move = |fs: &PoolDatasetOwner| {
+                dataset == fs.mounted_dataset_id() && fs.has_idle_reclaim_work()
+                    && fs.reclaim_queue_depth() == 0 && !fs.store.has_idle_named_volume_retirement_work()
+                    && !fs.store.has_mounted_volume_reclaim_work() && !has_raw_filesystem_root_slots(fs.store.pool())
+                    && !fs.store.publication_requires_reopen() && !fs.store.hosted_exclusive_writer()
+                    && fs.selecting.is_none()
+            };
+            let source = if can_move(&owner) { owner.store.prepare_consolidate_raw_idle_window()? } else { None };
+            if let Some(plan) = source {
+                let generation = owner.store.generation();
+                let space = owner.object_keyspace();
+                drop(owner);
+                let read = plan.read(host);
+                self.ensure_volume_host_live()?;
+                cursor.after = next;
+                let Ok(observed) = read else { return Ok(Some((preparing, true))); };
+                let Some(mut current) = self.try_borrow_mut() else { return Ok(None); };
+                if !can_move(&current) || current.store.generation() != generation || current.object_keyspace() != space {
+                    return Ok(Some((preparing, current.has_pool_idle_reclaim_work())));
+                }
+                let Some(turn) = host.try_checkpoint() else { return Ok(Some((preparing, true))); };
+                current.ensure_mutation_allowed("consolidate mounted raw member")?;
+                // Taking mutable access to the Store withdraws open views.
+                // After the reservation, a busy owner cannot cancel join.
+                let result = match current.store.reserve_consolidate_raw_idle_window(observed, turn) {
+                    Ok(None) => return Ok(Some((preparing, current.has_pool_idle_reclaim_work()))),
+                    Err(error) => Err(error),
+                    Ok(Some(mut work)) => {
+                        drop(current);
+                        work.run();
+                        current = self.borrow_mut();
+                        if current.mounted_dataset_id() != dataset || current.object_keyspace() != space {
+                            current.abandon_hosted_checkpoint();
+                            return Err(FileSystemError::MutationRequiresReopen { operation: "join mounted relocation" });
+                        }
+                        current.store.finish_consolidate_raw_idle_window(work)
+                    }
+                };
+                let fs = &mut current.owner.owner;
+                let slice = match result {
+                    Ok(checkpoint_bytes) => {
+                        fs.filesystem.checkpoint_retries = 0;
+                        fs.filesystem.idle_reclaim_turn_owed = false;
+                        IdleReclaimSlice { checkpoint_bytes, ..IdleReclaimSlice::default() }
+                    }
+                    Err(error) if fs.filesystem.checkpoint_retries < 3 && fs.store.raw_retirement_retryable(&error) => {
+                        fs.filesystem.checkpoint_retries += 1;
+                        IdleReclaimSlice::default()
+                    }
+                    Err(error) => {
+                        fs.filesystem.idle_reclaim_error = Some(error.into());
+                        fs.arm_mutation_reopen_fence();
+                        return Err(FileSystemError::MutationRequiresReopen { operation: "checkpoint mounted raw member" });
+                    }
+                };
+                return Ok(Some((slice, current.has_pool_idle_reclaim_work())));
+            }
+        }
         let plan = if max_items != 0 {
-            owner.with_idle_reclaim_dataset(dataset, |owner| owner.owner.owner.capture_idle_reclaim_envelope()).flatten()
+            owner.with_idle_reclaim_dataset(dataset, |owner| {
+                owner.owner.owner.capture_idle_reclaim_envelope().filter(|plan| {
+                    // The detached constructor only supplies inline walks.
+                    // Do not fetch a paged head before the strict reader.
+                    !persistence::manifest_requires_pages(plan.root.manifest_entry_count)
+                })
+            }).flatten()
         } else {
             None
         };
@@ -4779,7 +5300,28 @@ impl SharedPoolDatasetOwner {
             return Ok(Some((slice, owner.has_pool_idle_reclaim_work())));
         };
         drop(owner);
-        let walk = read.read_pair().ok().flatten().and_then(|bytes| {
+        // A busy maintenance port defers this turn, not an instruction to
+        // compete with foreground reads or to perform the walk under lock.
+        #[cfg(target_os = "linux")]
+        let bytes = if let Some(host) = self.host_io() {
+            let observed = read.read_reclaim_envelope(host);
+            self.ensure_volume_host_live()?;
+            match observed {
+                Ok(Some(bytes)) => Some(bytes),
+                // No evidence, no cursor advancement and no release. Keep the
+                // rotation fair even when this particular member is busy.
+                Err(_) => {
+                    cursor.after = next;
+                    return Ok(Some((preparing, true)));
+                }
+                Ok(None) => None,
+            }
+        } else {
+            read.read_pair().ok().flatten()
+        };
+        #[cfg(not(target_os = "linux"))]
+        let bytes = read.read_pair().ok().flatten();
+        let walk = bytes.and_then(|bytes| {
             recovery::CanonicalReclaimWalk::from_inline_envelope(&root, keyspace, key, bytes)
         });
         cursor.after = next;
@@ -4893,13 +5435,16 @@ impl SharedPoolDatasetOwner {
         self.direct_manifest_stats.lock().unwrap().datasets.insert(dataset, DirectManifestCacheStats::default());
         Ok(Self {
             owner: Arc::clone(&self.owner),
+            #[cfg(target_os = "linux")]
+            host_io: Arc::clone(&self.host_io),
+            #[cfg(target_os = "linux")]
+            recheck_close: Arc::default(),
             read_wake: self.read_wake.clone(),
             published_dataset_space: Arc::clone(&self.published_dataset_space),
             missing_member_reads: Arc::clone(&self.missing_member_reads),
             missing_member_wake: Arc::clone(&self.missing_member_wake),
             worker_budget: self.worker_budget.clone(),
             read_cache_budget: self.read_cache_budget.clone(),
-            member_read_workers: Arc::clone(&self.member_read_workers),
             open_file_reads: Arc::clone(&self.open_file_reads),
             direct_manifest_stats: Arc::clone(&self.direct_manifest_stats),
             file_preparation: Arc::clone(&self.file_preparation),
@@ -5907,7 +6452,7 @@ impl PoolDatasetOwner {
         let key = self.filesystem.root_authentication_key;
         let allocator_policy = self.filesystem.allocator_policy;
         let pool_path = self.store.pool().root_path().to_path_buf();
-        let (state, _) = recovery::recover_canonical_committed_state_for_dataset(
+        let (state, root) = recovery::recover_canonical_committed_state_for_dataset(
             &mut self.store,
             dataset,
             key,
@@ -5928,6 +6473,7 @@ impl PoolDatasetOwner {
         )?;
         engine.feature_flags = feature_flags;
         engine.feature_read_only = feature_read_only;
+        engine.seed_recovered_metadata(&root);
         let id = *dataset.as_bytes();
         engine.inode_cache.borrow_mut().set_governor(read_cache_budget.clone(), id.into());
         engine.authenticated_content_allocation_cache
@@ -6362,6 +6908,7 @@ impl PoolDatasetOwner {
     /// ordinary mutations and checked the exact successor receipts.
     fn republish_filesystem_root_for_device_reconciliation(&mut self) -> Result<RootCommitRecord> {
         self.ensure_mutation_allowed("republish reconciled filesystem root")?;
+        self.filesystem.metadata_base = None;
         let current_root = self.selected_committed_root_summary()?;
         let transaction_id =
             next_mounted_commit_transaction_id(self.filesystem.state.generation, &current_root)?;
@@ -6733,11 +7280,19 @@ impl PoolDatasetOwner {
     /// Apply the mounted reopen fence before staging a sibling volume edit.
     pub fn pool_volume_staging_runtime(&self) -> Result<&PoolRuntime> {
         self.ensure_mounted_fence("stage mounted volume edit")?;
+        #[cfg(target_os = "linux")]
+        if self.selecting.is_some() || self.store.hosted_exclusive_writer() {
+            return Err(PoolRuntimeError::volume_selector_busy().into());
+        }
         Ok(&self.store)
     }
 
     fn volume_runtime_mut(&mut self, operation: &'static str) -> Result<&mut PoolRuntime> {
         self.ensure_mounted_fence(operation)?;
+        #[cfg(target_os = "linux")]
+        if self.selecting.is_some() || self.store.hosted_exclusive_writer() {
+            return Err(PoolRuntimeError::volume_selector_busy().into());
+        }
         Ok(&mut self.store)
     }
 
@@ -7035,7 +7590,7 @@ impl PoolDatasetOwner {
     pub fn check_write_admission(&self, byte_count: u64) -> std::result::Result<(), StoreError> {
         self.store
             .pool()
-            .check_write_admission(tidefs_local_object_store::DeviceIoClass::Data, byte_count)
+            .check_buffered_admission(tidefs_local_object_store::DeviceIoClass::Data, byte_count)
     }
 
     /// Set the pool free-space low-watermark threshold in bytes.
@@ -8212,7 +8767,7 @@ impl PoolDatasetOwner {
         check_crash_hook(CrashInjectionPoint::RecoveryBeforeRootSelect);
         let unpublished = store.is_unpublished();
         let missing_root = dataset_path == "root" && !store.dataset_catalog().contains("root");
-        let (state, mounted_dataset_id, pending_replicated_repair_reconciliations,
+        let (state, recovered_root, mounted_dataset_id, pending_replicated_repair_reconciliations,
             feature_flags, feature_read_only) = if unpublished || missing_root {
             if admitted_dataset_id.is_some() {
                 return Err(FileSystemError::CorruptState {
@@ -8245,7 +8800,7 @@ impl PoolDatasetOwner {
                 SyncGuarantee::default(),
                 root_authentication_key,
             )?;
-            (state, tidefs_pool_runtime::ROOT_DATASET_ID, Vec::new(), FeatureFlags::new(), false)
+            (state, None, tidefs_pool_runtime::ROOT_DATASET_ID, Vec::new(), FeatureFlags::new(), false)
         } else {
             let dataset_id = mounted_filesystem_id(store.dataset_catalog(), dataset_path)?;
             if admitted_dataset_id.is_some_and(|id| id != *dataset_id.as_bytes()) {
@@ -8278,14 +8833,14 @@ impl PoolDatasetOwner {
                     reason: "unknown ro_compat features require a read-only filesystem",
                 });
             }
-            let (state, _root, pending_repair) =
+            let (state, root, pending_repair) =
                 recover_canonical_committed_state_for_dataset_admitting_pending_replicated_repair(
                     &mut store,
                     dataset_id,
                     root_authentication_key,
                     recovery_policy,
                 )?;
-            (state, dataset_id, pending_repair, feature_flags, feature_read_only)
+            (state, Some(root), dataset_id, pending_repair, feature_flags, feature_read_only)
         };
         let (mut filesystem, recovered_generation, pending_device_removal_recovery) =
             Self::assemble_filesystem_engine(
@@ -8303,6 +8858,11 @@ impl PoolDatasetOwner {
             )?;
         filesystem.feature_flags = feature_flags;
         filesystem.feature_read_only = feature_read_only;
+        if pending_replicated_repair_reconciliations.is_empty() && !pending_device_removal_recovery {
+            if let Some(root) = recovered_root.as_ref() {
+                filesystem.seed_recovered_metadata(root);
+            }
+        }
         let mut fs = Self {
             store,
             filesystem: Box::new(filesystem),
@@ -8310,8 +8870,15 @@ impl PoolDatasetOwner {
             retired_inode_activity: InodeArcActivity::default(),
             buffered_read_manifest: RefCell::default(),
             dataset_space_scratch: Vec::new(),
-            write_chunk_workers: content::WriteChunkWorkers::with_budget(options.worker_budget.clone()),
-            scrub_workers: content::ContentVerificationWorkers::new(options.worker_budget.clone()),
+            #[cfg(target_os = "linux")]
+            member_service: None,
+            #[cfg(target_os = "linux")]
+            cold_file_scan: None,
+            #[cfg(target_os = "linux")]
+            preparing_file: None,
+            #[cfg(target_os = "linux")]
+            selecting: None,
+            write_chunk_workers: content::WriteChunkLimits::with_budget(options.worker_budget.clone()),
             worker_budget: options.worker_budget.clone(),
             idle_reclaim: false,
         };
@@ -8808,6 +9375,8 @@ impl PoolDatasetOwner {
             dedup_enabled: false,
             inode_cache: RefCell::new(InodeCache::new(InodeCachePolicy::default())),
             auto_commit: true,
+            #[cfg(target_os = "linux")]
+            forced_group: None,
             uncommitted_mutation_count: 0,
             max_uncommitted_mutations: DEFAULT_MAX_UNCOMMITTED_MUTATIONS,
             in_transaction: false,
@@ -8817,6 +9386,7 @@ impl PoolDatasetOwner {
             replicated_repair_retry_only: false,
             pending_snapshot_root_rewrites: BTreeMap::new(),
             mutation_delta: None,
+            metadata_base: None,
             mutation_recorded_commit_group_write: false,
             domain_registry: SpaceDomainRegistry::new(),
             state_before_transaction: None,
@@ -9119,11 +9689,10 @@ impl PoolDatasetOwner {
     /// not schedule repair work, mutate the suspect log, or write replacement
     /// content.
     pub(crate) fn scrub_mounted_content(&self) -> Result<crate::scrub::ScrubReport> {
-        crate::scrub::scrub_inodes_on_worker_lane(
+        crate::scrub::scrub_current_inodes(
             self.store.pool(),
             &self.filesystem.state.inodes,
             self.object_keyspace(),
-            Some(&self.scrub_workers),
         )
     }
 
@@ -9339,43 +9908,27 @@ impl PoolDatasetOwner {
     ///
     /// For full-inode deletion (nlink reaches 0), also inserts per-chunk
     /// keys via `content_chunk_object_key_for_version()`.
-    fn record_reclaim_delta(&mut self, inode_id: InodeId, _freed_bytes: u64) {
-        let record = self.filesystem.state.inodes.get(&inode_id).cloned();
-        if record
-            .as_ref()
-            .is_some_and(|record| record.nlink == 0 && record.size == 0)
-        {
-            return;
-        }
-        let Some(record) = record else {
-            return;
-        };
-        let include_chunks = record.nlink == 0;
-        let entries = match inode_content_reclaim_entries(
-            self.store.pool(),
-            &record,
-            include_chunks,
-            self.object_keyspace(),
-        ) {
+    fn inode_release_nominations(&self, record: &InodeRecord, include_chunks: bool) -> Vec<ReclaimQueueEntry> {
+        let inode_id = record.inode_id;
+        match inode_content_reclaim_entries(self.store.pool(), record, include_chunks, self.object_keyspace()) {
             Ok(entries) => entries,
             Err(error) => {
                 eprintln!(
                     "reclaim: inode {} chunk authority is uncertain; retaining unprovable chunk work: {error}",
                     inode_id.get()
                 );
-                [record.data_version, 0]
-                    .into_iter()
-                    .map(|version| {
-                        let key = self.object_keyspace().content(inode_id, version);
-                        ReclaimQueueEntry::new(
-                            ReclaimObjectKey(*key.as_bytes()),
-                            -1,
-                            ReclaimQueueFamily::Extent,
-                        )
-                    })
-                    .collect()
+                [record.data_version, 0].into_iter().map(|version| {
+                    let key = self.object_keyspace().content(inode_id, version);
+                    ReclaimQueueEntry::new(ReclaimObjectKey(*key.as_bytes()), -1, ReclaimQueueFamily::Extent)
+                }).collect()
             }
-        };
+        }
+    }
+
+    fn record_reclaim_delta(&mut self, inode_id: InodeId, _freed_bytes: u64) {
+        let Some(record) = self.filesystem.state.inodes.get(&inode_id) else { return; };
+        if record.size == 0 { return; }
+        let entries = self.inode_release_nominations(record, record.nlink == 0);
         let mut rq = self.filesystem.reclaim_queue.lock().unwrap();
         for entry in entries {
             rq.insert(entry);
@@ -9484,14 +10037,6 @@ impl PoolDatasetOwner {
             self.release_metadata_admission_permit(permit)?;
         }
         Ok(())
-    }
-
-    fn rollback_mutation_delta_and_release_metadata_permit(
-        &mut self,
-        permit: &mut Option<LocalAdmissionPermit>,
-    ) -> Result<()> {
-        self.rollback_mutation_delta();
-        self.release_optional_metadata_admission_permit(permit.take())
     }
 
     /// Create an unnamed regular file directly in mounted inode authority.
@@ -10039,6 +10584,71 @@ impl PoolDatasetOwner {
             self.filesystem.idle_reclaim_evidence.clear();
         }
         result
+    }
+
+    #[cfg(target_os = "linux")]
+    fn cold_file_scan_due(&self) -> bool {
+        self.cold_file_scan.is_some() && self.idle_reclaim
+            && self.mounted_dataset_id() == ROOT_DATASET_ID && self.dataset_catalog().len() == 1
+            && self.parked_filesystems.is_empty() && self.filesystem.state.snapshots.is_empty()
+            && self.filesystem.recovery_policy.allows_any_mutation() && !self.filesystem.feature_read_only
+            && !self.filesystem.dedup_enabled && self.store.has_quiescent_raw_singleton_without_file_grants()
+            && self.store.pool().has_raw_checkpoint_work_for_files()
+            && self.store.pool().raw_canonical_selection().is_some()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn cold_file_retirement_slice(
+        &mut self, max_items: usize, before_mutation: impl FnOnce() -> bool,
+    ) -> Result<Option<IdleReclaimSlice>> {
+        let Some(scan) = self.cold_file_scan else { return Ok(None); };
+        let limit = max_items.min(4);
+        if limit == 0 || !self.cold_file_scan_due() || self.mounted_mutation_quiescence_failure_with::<true>().is_some()
+            || has_raw_filesystem_root_slots(self.store.pool())
+            || !self.filesystem.orphan_index.try_lock().is_ok_and(|index| index.len() == 0)
+            || !self.filesystem.reclaim_queue.try_lock().is_ok_and(|queue| queue.len() == 0)
+            || !self.filesystem.pending_orphan_deletions.try_lock().is_ok_and(|pending| pending.is_empty())
+        { return Ok(None); }
+        let pool = self.store.pool();
+        if pool.raw_canonical_selection().is_none() { return Ok(None); }
+        let keys = pool.cold_file_key_page(scan.after, limit);
+        let entries_checked = keys.len();
+        let next = if entries_checked < limit { None } else {
+            Some(ColdFileScan { after: keys.last().copied(), ..scan })
+        };
+        let scope = self.object_keyspace();
+        let progress = (|| -> Result<Option<u64>> {
+            let mut candidates = Vec::new();
+            for key in keys {
+                if let Some((pair, bytes)) = self.store.pool().read_cold_file_pair(key, scan.cutoff)? {
+                    if cold_file_payload_matches(scope, key, &bytes)? { candidates.push(pair); }
+                }
+            }
+            if candidates.is_empty() { return Ok(Some(0)); }
+            // A partial walk grants no absence evidence. Stop this import's
+            // opportunistic scan on an over-budget graph rather than busy-loop.
+            let Some(protected) = self.collect_canonical_reclaim_with_limit(true)? else {
+                self.cold_file_scan = None;
+                return Ok(None);
+            };
+            candidates.retain(|pair| !protected.contains(&pair.key()));
+            if candidates.is_empty() { return Ok(Some(0)); }
+            if !before_mutation() { return Ok(None); }
+            Ok(Some(self.store.pool_mut().retire_cold_file_pairs(&candidates)?))
+        })();
+        match progress {
+            Ok(Some(checkpoint_bytes)) => {
+                self.cold_file_scan = next;
+                Ok(Some(IdleReclaimSlice { entries_checked, checkpoint_bytes, ..IdleReclaimSlice::default() }))
+            }
+            Ok(None) => Ok(None),
+            Err(error) => {
+                // A failed observation is not permission to repair or to
+                // retire the other pairs from this page.
+                self.cold_file_scan = None;
+                Err(error)
+            }
+        }
     }
 
     fn canonical_reclaim_roots(&mut self) -> Result<Vec<CommittedRootSummary>> {
@@ -11387,6 +11997,7 @@ impl PoolDatasetOwner {
     /// Returns statistics about the cleanup pass.
     pub(crate) fn cleanup_orphans(&mut self) -> Result<OrphanCleanupStats> {
         self.ensure_mutation_allowed("clean up mounted orphan inodes")?;
+        self.filesystem.metadata_base = None;
         let reclaim_entries_queued = self.prepare_orphan_reclaim_entries()?;
         let mut stats = orphan_cleanup::cleanup_orphans(
             &mut self.filesystem.state,
@@ -11762,7 +12373,7 @@ impl PoolDatasetOwner {
         let layout = content_reader.read_layout(inode_id, record)?;
         let mut recorded = false;
         layout.for_each_materialized_range(|offset, length| {
-            Arc::make_mut(&mut self.filesystem.extent_allocator)
+            self.filesystem.edit_extents(inode_id)
                 .allocate_extent(inode_id.get(), offset, length, None)
                 .map_err(|_| FileSystemError::CorruptState {
                     reason: "could not record a cloned data extent",
@@ -11795,6 +12406,7 @@ impl PoolDatasetOwner {
         ino: InodeId,
     ) -> std::result::Result<(u64, u64), FilesystemError> {
         self.ensure_mutation_allowed("defragment mounted extent map")?;
+        self.filesystem.metadata_base = None;
         if let Some(map) = self.filesystem.state.extent_maps.lock().unwrap().get_mut(&ino) {
             return Ok(map.defrag());
         }
@@ -12071,13 +12683,19 @@ impl PoolDatasetOwner {
     /// owner during shutdown. Do not start a new metadata or reclaim write
     /// just to synchronize the already committed state.
     fn sync_mounted_barrier(&mut self) -> Result<()> {
+        if !self.prepare_mount_sync()? { return Ok(()); }
+        self.commit_if_dirty()?;
+        self.finish_mounted_sync()
+    }
+
+    fn prepare_mount_sync(&mut self) -> Result<bool> {
         if self.mounted_mutation_quiescence_failure().is_none()
             && !self.store.pool().has_data_placement_width()?
         {
-            return self.sync_retaining_reclaim_queue();
+            self.sync_retaining_reclaim_queue()?;
+            return Ok(false);
         }
-        self.commit_if_dirty()?;
-        self.finish_mounted_sync()
+        Ok(true)
     }
 
     /// Return the joined root carrier's inode ARC and buffered manifest credit.
@@ -12172,8 +12790,22 @@ impl PoolDatasetOwner {
         Ok(())
     }
 
+    // Snapshot edits must publish even below the count threshold. Reject
+    // before acquiring a new delta or retirement evidence, not from the
+    // forced-commit rollback after changing a previously admitted group.
+    fn ensure_snapshot_cut(&self, operation: &'static str) -> Result<()> {
+        self.ensure_mutation_allowed(operation)?;
+        #[cfg(target_os = "linux")]
+        if self.member_service.as_ref().is_some_and(|host| {
+            host.installing() || host.checkpoint_active() || host.commit_requested()
+        }) || self.filesystem.forced_group.is_some() {
+            return Err(FileSystemError::DirtyAdmissionDeferred);
+        }
+        Ok(())
+    }
+
     pub fn create_snapshot(&mut self, name: impl AsRef<str>) -> Result<SnapshotSummary> {
-        self.ensure_mutation_allowed("create mounted filesystem snapshot")?;
+        self.ensure_snapshot_cut("create mounted filesystem snapshot")?;
         let name = self.vacant_snapshot_name(name.as_ref())?;
         let protect_snapshot_append = self.store.can_protect_coupled_raw_root()
             && !has_raw_filesystem_root_slots(self.store.pool());
@@ -12231,7 +12863,7 @@ impl PoolDatasetOwner {
         name: impl AsRef<str>,
         on_invalid_released_manifest: impl FnOnce(FileSystemError) -> Result<()>,
     ) -> Result<(SnapshotSummary, SnapshotRecord)> {
-        self.ensure_mutation_allowed("delete mounted filesystem snapshot")?;
+        self.ensure_snapshot_cut("delete mounted filesystem snapshot")?;
         let (name, record) = self.snapshot_for_deletion(name.as_ref())?;
         let record = record.clone();
         self.ensure_snapshot_authority_consistent()?;
@@ -12406,7 +13038,7 @@ impl PoolDatasetOwner {
         name: impl AsRef<str>,
     ) -> Result<SnapshotRollbackReport> {
         const OPERATION: &str = "rollback mounted filesystem to snapshot";
-        self.ensure_mutation_allowed(OPERATION)?;
+        self.ensure_snapshot_cut(OPERATION)?;
         // A staged catalog edit cannot authorize replacing the selected root.
         let catalog = self
             .store
@@ -12457,6 +13089,7 @@ impl PoolDatasetOwner {
             .authenticated_content_allocation_cache
             .invalidate();
         self.filesystem.state = restored;
+        self.filesystem.retain_allocator_for_whole_edit();
         self.filesystem.extent_allocator = Arc::new(allocator);
         self.filesystem.dataset_capacity = restored_capacity;
         // Clear stale write buffers so queued overwrites do not corrupt the restored state.
@@ -12872,6 +13505,7 @@ impl PoolDatasetOwner {
     /// Allocate a new inode ID and insert a record.
     pub fn alloc_inode_id(&mut self, mut record: InodeRecord) -> Result<InodeId> {
         self.ensure_mutation_allowed("allocate namespace inode")?;
+        self.filesystem.metadata_base = None;
         let id = self.allocate_inode_id();
         record.inode_id = id;
         Arc::make_mut(&mut self.filesystem.state.inodes).insert(id, record);
@@ -12881,6 +13515,7 @@ impl PoolDatasetOwner {
     /// Free an inode by ID. Returns true if the inode existed.
     pub fn free_inode_id(&mut self, id: InodeId) -> Result<bool> {
         self.ensure_mutation_allowed("free namespace inode")?;
+        self.filesystem.metadata_base = None;
         Ok(Arc::make_mut(&mut self.filesystem.state.inodes)
             .remove(&id)
             .is_some())
@@ -12907,6 +13542,7 @@ impl PoolDatasetOwner {
     /// Used by the namespace persistence bridge.
     pub fn insert_inode_at(&mut self, id: InodeId, record: InodeRecord) -> Result<()> {
         self.ensure_mutation_allowed("insert namespace inode")?;
+        self.filesystem.metadata_base = None;
         self.filesystem.state.observe_explicit_inode_id(id);
         Arc::make_mut(&mut self.filesystem.state.inodes).insert(id, record);
         self.mark_inode_metadata_dirty(id);
@@ -12981,6 +13617,7 @@ impl PoolDatasetOwner {
         entry: NamespaceEntry,
     ) -> Result<()> {
         self.ensure_mutation_allowed("insert namespace directory entry")?;
+        self.filesystem.metadata_base = None;
         validate_name(&name)?;
         if entry.name != name {
             return Err(FileSystemError::CorruptState {
@@ -13021,6 +13658,7 @@ impl PoolDatasetOwner {
     /// Remove a directory entry by inode ID and name.
     pub fn remove_dir_entry(&mut self, parent_id: InodeId, name: &[u8]) -> Result<()> {
         self.ensure_mutation_allowed("remove namespace directory entry")?;
+        self.filesystem.metadata_base = None;
         let removed_was_child_dir = self
             .state
             .directories
@@ -13930,7 +14568,7 @@ impl PoolDatasetOwner {
                 let old = state.extent_maps.lock().unwrap().get(&inode).cloned();
                 (state.dirty_extent_maps.contains(&inode), old)
             });
-        Arc::make_mut(&mut self.filesystem.extent_allocator)
+        delta.old_extent_allocator.edit_inode(&mut self.filesystem.extent_allocator, inode.get())
             .install_inode_edits(replacement.extents, [inode.get()]);
         state.dirty_extent_maps.insert(inode);
         state.space_accounting = replacement.accounting;
@@ -14041,7 +14679,7 @@ impl PoolDatasetOwner {
             let data_len = data.len() as u64;
             let blake3_hash = blake3::hash(&data);
             let birth_txg = self.filesystem.commit_group.current_commit_group().0;
-            let _ = Arc::make_mut(&mut self.filesystem.extent_allocator).finalize_data_extent(
+            let _ = self.filesystem.edit_extents(inode_id).finalize_data_extent(
                 inode_id.0,
                 offset,
                 data_len,
@@ -14094,15 +14732,13 @@ impl PoolDatasetOwner {
         };
         if uses_pending_version {
             if let Some(claim) = self.filesystem.buffered_space.get(&inode_id) {
-                predecessor.select_claim_grain(claim.grain)?;
+                claim.select_grain(&mut predecessor)?;
             }
         }
         let old_layout = predecessor.layout();
-        let planned_entries = planned_chunk_allocation_entries_for_patch_batch_layout(
-            old_layout,
-            &planned_record,
-            patches,
-            true,
+        let planned_entries = patch_allocation_entries(
+            old_layout, &planned_record, patches,
+            cfg!(feature = "policy-observation") || self.filesystem.allocator_policy.content_capacity_bytes != u64::MAX,
         )?;
         #[cfg(feature = "policy-observation")]
         let old_allocation_bytes = self.authenticated_live_content_allocation_bytes(&old_record)?;
@@ -14111,20 +14747,26 @@ impl PoolDatasetOwner {
         let dirty_allocation_bytes = dirty_patch_batch_allocation_bytes(old_layout.write_chunk_size(), new_size, patches)?;
         #[cfg(feature = "policy-observation")]
         let new_blocks = allocation_bytes.div_ceil(u64::from(content_chunk_size()));
-        let patch_ranges = self.coalesced_patch_ranges(patches)?;
-        let replaced_data_bytes =
-            Self::materialized_layout_bytes_in_ranges(old_layout, old_record.size, &patch_ranges)?;
+        let replaced_data_bytes = if let [patch] = patches {
+            let len = patch.bytes.len() as u64;
+            patch.offset.checked_add(len).ok_or(FileSystemError::SizeOverflow { requested: u64::MAX })?;
+            Self::materialized_layout_bytes_in_ranges(old_layout, old_record.size, &[(patch.offset, len)])?
+        } else {
+            let ranges = self.coalesced_patch_ranges(patches)?;
+            Self::materialized_layout_bytes_in_ranges(old_layout, old_record.size, &ranges)?
+        };
         #[cfg(feature = "policy-observation")]
         if allocation_bytes > old_allocation_bytes {
             self.ensure_obligation_capacity("staging_dirty", new_blocks, Some(inode_id))?;
         }
-        self.ensure_content_capacity_with_planned_inode(Some(inode_id), planned_entries.clone())?;
+        self.ensure_content_capacity_with_planned_inode(Some(inode_id), planned_entries)?;
 
         // An accepted buffered write already owns its inode version and
         // commit-group charge. Preparing immutable content must not roll
         // that group back on refusal. A direct write still owns its rollback.
         if !uses_pending_version {
-            self.begin_mutation("rewrite file content")?;
+            self.ensure_immediate_edit_capacity()?;
+            self.begin_tracked_mutation("rewrite file content")?;
             Self::advance_subtree_revision(&mut planned_record);
         }
         let mut record = planned_record;
@@ -14165,7 +14807,7 @@ impl PoolDatasetOwner {
                     .checked_add(1).ok_or(FileSystemError::SizeOverflow { requested: u64::MAX })?;
                 record.metadata_version = record.data_version;
                 if self.filesystem.allocator_policy.content_capacity_bytes != u64::MAX {
-                    let entries = planned_chunk_allocation_entries_for_patch_batch_layout(
+                    let entries = patch_allocation_entries(
                         old_layout, &record, patches, true,
                     )?;
                     self.ensure_content_capacity_with_planned_inode(Some(inode_id), entries)?;
@@ -14260,7 +14902,7 @@ impl PoolDatasetOwner {
         let grain = content_chunk_size();
         if !matches!(record.kind(), NodeKind::File)
             || record.data_version == base.data_version
-            || record.size <= u64::from(grain)
+            || record.size == 0
         {
             return None;
         }
@@ -14422,6 +15064,7 @@ impl PoolDatasetOwner {
             base_size: base.size,
             record,
             extents,
+            workers: self.write_chunk_workers.clone(),
             policy: self.filesystem.content_compression_policy.clone(),
             predecessors,
             replacement_manifest,
@@ -14478,13 +15121,28 @@ impl PoolDatasetOwner {
                     reason: "buffered write extends past the live inode size",
                 });
             }
-            let patches = buffer.as_ref().map_or_else(Vec::new, |buffer| {
-                Self::coalesced_write_buffer_patches(buffer.segments())
-            });
+            // The common bounded frame already owns the segments. Borrow
+            // them in place, keeping a vector only for larger guard work.
+            let mut rows = [ContentOverlayPatch { offset: 0, bytes: &[] }; write_buffer::MAX_PREPARED_EXTENTS];
+            let larger;
+            let patches = match buffer.as_ref().map(WriteBuffer::segments) {
+                None => &rows[..0],
+                Some(segments) if segments.len() <= rows.len() => {
+                    let count = segments.len();
+                    for (row, (offset, bytes)) in rows.iter_mut().zip(segments) {
+                        *row = ContentOverlayPatch { offset, bytes };
+                    }
+                    &rows[..count]
+                }
+                Some(segments) => {
+                    larger = Self::coalesced_write_buffer_patches(segments);
+                    &larger[..]
+                }
+            };
             self.rewrite_content_with_patch_batch(
                 inode_id,
                 base,
-                &patches,
+                patches,
                 pending.size,
                 Some(pending),
                 prepared,
@@ -14617,6 +15275,20 @@ impl PoolDatasetOwner {
     /// admission uses the ordinary rewrite. No per-file close waits to fill
     /// a group; only the already-admitted work of a filesystem drain joins.
     fn materialize_small_file_group(&mut self, inodes: &[InodeId]) -> Result<usize> {
+        let Some(group) = self.prepare_small_file_group(inodes, 4 << 20)? else { return Ok(0); };
+        let dataset_id = self.object_keyspace().dataset_id();
+        let mut store =
+            FilesystemContentWriteStore::new(self.store.pool_mut().pool_store_mut(), dataset_id);
+        let outcomes = match store.seal_small_files(&group.files) {
+            // The batch wrote nothing. Let the individual file recover its version.
+            Err(FileSystemError::Store(StoreError::ImmutableKeyOccupied { .. })) => return Ok(0),
+            result => result?,
+        };
+
+        self.apply_small_file_group(group, outcomes)
+    }
+
+    fn prepare_small_file_group(&mut self, inodes: &[InodeId], bytes: usize) -> Result<Option<SmallFileGroup>> {
         if inodes.len() < 2
             || self.filesystem.dedup_enabled
             || self.filesystem.allocator_policy.content_capacity_bytes != u64::MAX
@@ -14624,18 +15296,17 @@ impl PoolDatasetOwner {
                 != ContentCompressionAlgorithm::None
             || cfg!(feature = "policy-observation")
         {
-            return Ok(0);
+            return Ok(None);
         }
         #[cfg(feature = "quorum-write")]
         if self.filesystem.quorum_store.is_some() {
-            return Ok(0);
+            return Ok(None);
         }
 
         // Bound both record overhead and transient encoded bytes regardless
         // of the size of the accepted writeback frontier.
         const FILES: usize = 64;
-        const BYTES: usize = 4 << 20;
-        let mut credit = BYTES;
+        let mut credit = bytes;
         let mut selected = 0;
         for &inode_id in inodes.iter().take(FILES) {
             let (Some(base), Some(record), Some(buffer)) = (
@@ -14663,7 +15334,7 @@ impl PoolDatasetOwner {
             selected += 1;
         }
         if selected < 2 {
-            return Ok(0);
+            return Ok(None);
         }
 
         self.ensure_mutation_allowed("seal buffered file group")?;
@@ -14678,7 +15349,7 @@ impl PoolDatasetOwner {
             {
                 // Preserve the ordinary behavior for legacy or unexpected
                 // empty layouts rather than synthesizing a different base.
-                return Ok(0);
+                return Ok(None);
             }
             let record = self.filesystem.state.inodes[&inode_id].clone();
             let (_, data) = self.filesystem.write_buffers[&inode_id]
@@ -14686,21 +15357,22 @@ impl PoolDatasetOwner {
                 .next()
                 .expect("selected complete write buffer");
             files.push(PreparedSmallFile::new(
+                &self.write_chunk_workers,
                 record,
                 data,
                 &self.filesystem.content_compression_policy,
             )?);
             old_layouts.push(old);
         }
-        let dataset_id = self.object_keyspace().dataset_id();
-        let mut store =
-            FilesystemContentWriteStore::new(self.store.pool_mut().pool_store_mut(), dataset_id);
-        let outcomes = match store.seal_small_files(&files) {
-            // The batch wrote nothing. Let the individual file recover its version.
-            Err(FileSystemError::Store(StoreError::ImmutableKeyOccupied { .. })) => return Ok(0),
-            result => result?,
-        };
+        Ok(Some(SmallFileGroup { files, old_layouts }))
+    }
 
+    fn apply_small_file_group(&mut self, group: SmallFileGroup, outcomes: Vec<ContentWriteOutcome>) -> Result<usize> {
+        let SmallFileGroup { files, old_layouts } = group;
+        let selected = files.len();
+        if old_layouts.len() != selected || outcomes.len() != selected {
+            return Err(FileSystemError::CorruptState { reason: "different number of grouped file outcomes" });
+        }
         let side_state: Vec<_> = files
             .iter()
             .zip(&old_layouts)
@@ -15335,6 +16007,32 @@ impl PoolDatasetOwner {
         }
     }
 
+    // A pressure commit cannot consume a detached install, including
+    // between its WRITE and BARRIER jobs. Unrelated admissions below the
+    // limits require neither the selector nor a new publication ticket.
+    fn installing_member_batch(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if let Some(host) = &self.member_service { return host.installing() || self.selecting.is_some(); }
+        false
+    }
+
+    fn crosses_buffer_limit(&self, inode: InodeId, bytes: u64) -> bool {
+        self.filesystem.write_buffers.get(&inode).map_or_else(
+            || bytes != 0 && bytes >= self.filesystem.write_buffer_config.flush_threshold_bytes as u64,
+            |buffer| buffer.should_flush_after_growth(bytes),
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    fn dirty_growth_fits(&mut self, inode: InodeId, bytes: u64, ops: u32) -> bool {
+        let state = &mut self.filesystem;
+        if state.pending_permits.contains_key(&inode) {
+            state.write_admission.check_dirty_write_expansion(bytes, ops).is_ok()
+        } else {
+            state.write_admission.check_dirty_write(bytes, ops).is_ok()
+        }
+    }
+
     /// Close an existing deferred group before its next write would exceed
     /// filesystem-owned dirty-work admission.
     ///
@@ -15360,6 +16058,7 @@ impl PoolDatasetOwner {
                 if !self.filesystem.in_transaction
                     && !self.filesystem.pending_permits.is_empty() =>
             {
+                if self.installing_member_batch() { return Err(FileSystemError::DirtyAdmissionDeferred); }
                 // This commit contains only previously accepted work. The
                 // incoming write has not earned a permit or touched live
                 // state. A clean refusal must not undo those acknowledgements.
@@ -15410,7 +16109,7 @@ impl PoolDatasetOwner {
         let parts = parse_absolute_path(path)?;
         let inode_id = self.resolve_parts(&parts, path)?;
         let inode_ancestors = self.quota_ancestor_chain_for_parts(&parts);
-        self.write_file_by_inode_with_ancestors(inode_id, &inode_ancestors, path, offset, bytes, None)
+        self.write_file_by_inode_with_ancestors(inode_id, &inode_ancestors, path, offset, WriteInput::Borrowed(bytes), None)
     }
 
     pub(crate) fn write_file_by_inode(
@@ -15419,14 +16118,14 @@ impl PoolDatasetOwner {
         offset: u64,
         bytes: &[u8],
     ) -> Result<InodeRecord> {
-        self.write_file_by_inode_with_manifest(inode_id, offset, bytes, None)
+        self.write_file_by_inode_with_manifest(inode_id, offset, WriteInput::Borrowed(bytes), None)
     }
 
     fn write_file_by_inode_with_manifest(
         &mut self,
         inode_id: InodeId,
         offset: u64,
-        bytes: &[u8],
+        input: WriteInput<'_>,
         retained: Option<RetainedPatchManifest>,
     ) -> Result<InodeRecord> {
         let inode_ancestors = self.quota_ancestors_for_inode(inode_id);
@@ -15435,7 +16134,7 @@ impl PoolDatasetOwner {
             &inode_ancestors,
             &format!("inode:{}", inode_id.get()),
             offset,
-            bytes,
+            input,
             retained,
         )
     }
@@ -15458,7 +16157,7 @@ impl PoolDatasetOwner {
         let inode = base.inode_id;
         let mut predecessor = self.mounted_content_reader().read_patch_predecessor(inode, base)?;
         if let Some(claim) = self.filesystem.buffered_space.get(&inode) {
-            predecessor.select_claim_grain(claim.grain)?;
+            claim.select_grain(&mut predecessor)?;
         } else if converting_unwritten {
             let grain = predecessor.layout().grant_write_grain();
             predecessor.select_claim_grain(grain)?;
@@ -15481,7 +16180,7 @@ impl PoolDatasetOwner {
                 }
             }
         }
-        let planned = planned_chunk_allocation_entries_for_patch_batch_layout(
+        let planned = patch_allocation_entries(
             predecessor.layout(), &proposed, &patches, true,
         )?;
         self.ensure_content_capacity_with_planned_inode(Some(inode), planned)
@@ -15493,10 +16192,15 @@ impl PoolDatasetOwner {
         inode_ancestors: &[InodeId],
         target: &str,
         offset: u64,
-        bytes: &[u8],
+        input: WriteInput<'_>,
         retained: Option<RetainedPatchManifest>,
     ) -> Result<InodeRecord> {
+        let bytes = input.bytes();
         self.ensure_mutation_allowed("write mounted file by inode")?;
+        #[cfg(target_os = "linux")]
+        if self.current_group_owes_close() || self.member_service.as_ref().is_some_and(|host| host.commit_requested()) {
+            return Err(FileSystemError::DirtyAdmissionDeferred);
+        }
         let initial_record = self.inode(inode_id)?.clone();
         if initial_record.kind() != NodeKind::File {
             if initial_record.kind() == NodeKind::Dir {
@@ -15526,6 +16230,24 @@ impl PoolDatasetOwner {
         let _end_len =
             usize::try_from(end).map_err(|_| FileSystemError::SizeOverflow { requested: end })?;
         self.materialize_shrink_before_growth(inode_id, initial_record.size, end)?;
+        // A hosted input was already classified and its witness checked
+        // against the original immutable bytes. Never reuse that fact for
+        // a slice, a merge, or another write to the same inode.
+        let all_zero = {
+            #[cfg(target_os = "linux")]
+            if let WriteInput::Shared(image) = input {
+                use tidefs_local_object_store::host_io::{MappedInput, RetainedInput};
+                image.backing::<RetainedInput>().map(RetainedInput::nonzero)
+                    .or_else(|| image.backing::<MappedInput>().map(MappedInput::nonzero))
+                    .map_or_else(|| bytes.iter().all(|&b| b == 0), |nonzero| !nonzero)
+            } else { bytes.iter().all(|&b| b == 0) }
+            #[cfg(not(target_os = "linux"))]
+            { bytes.iter().all(|&b| b == 0) }
+        };
+        // Keep explicit transactions in one rollback boundary. Their dirty
+        // permits still bound the buffers until the transaction commits.
+        let explicit_transaction = self.filesystem.in_transaction;
+        let mut threshold_flush = false;
         let (
             record,
             new_size,
@@ -15539,8 +16261,7 @@ impl PoolDatasetOwner {
         ) = loop {
             let record = self.inode(inode_id)?.clone();
             let new_size = record.size.max(end);
-            if bytes.iter().all(|byte| *byte == 0)
-                && self.sparse_zero_write_is_noop(inode_id, &record, offset, bytes.len())?
+            if all_zero && self.sparse_zero_write_is_noop(inode_id, &record, offset, bytes.len())?
             {
                 return Ok(record);
             }
@@ -15552,6 +16273,25 @@ impl PoolDatasetOwner {
                 self.write_buffer_uncovered_ranges(inode_id, offset, bytes_len);
             let physical_admit_bytes = Self::range_bytes(&dirty_charge_ranges)?;
             let dirty_ops = self.buffered_write_dirty_op_delta(inode_id, offset, end);
+            if !explicit_transaction {
+                threshold_flush |= self.crosses_buffer_limit(inode_id, physical_admit_bytes);
+                if threshold_flush {
+                    if self.installing_member_batch() {
+                        return Err(FileSystemError::DirtyAdmissionDeferred);
+                    }
+                    if self.filesystem.mutation_delta.is_some()
+                        || self.filesystem.staged_checkpoint.is_some()
+                        || !self.filesystem.pending_permits.is_empty()
+                        || self.filesystem.uncommitted_mutation_count != 0
+                    {
+                        // A threshold flush can fail even after staging content.
+                        // Give it an undo base that cannot include accepted edits.
+                        // On refusal the incoming write hasn't joined the older cut.
+                        self.commit_with_cleanup()?;
+                        continue;
+                    }
+                }
+            }
             if self.commit_deferred_group_for_write_admission(
                 inode_id,
                 physical_admit_bytes,
@@ -15581,6 +16321,22 @@ impl PoolDatasetOwner {
                 }
             }
             let committed_record = self.committed_inode_record(inode_id)?;
+            let write_space_delta = self.data_write_space_delta(inode_id, &[(offset, bytes_len)])?;
+            #[cfg(target_os = "linux")]
+            if self.selecting.is_some() {
+                // The shared ingress rechecked the frozen IDs, mode,
+                // complete coverage and funding under this owner. Only DATA
+                // (or a fully covered repeat) can give zero space delta.
+                // No manifest is needed to net the unique dirty bytes.
+                if !write_space_delta.is_zero() || delta_bytes != 0 || end > committed_record.size
+                    || committed_record.size != new_size || self.crosses_buffer_limit(inode_id, physical_admit_bytes)
+                {
+                    return Err(FileSystemError::DirtyAdmissionDeferred);
+                }
+                let price = self.quote_checkpoint_overwrite(inode_id, committed_record.size)?;
+                break (record, new_size, delta_bytes, physical_admit_bytes, committed_record,
+                    physical_admit_bytes, write_space_delta, dirty_ops, price);
+            }
             // The admission loop can commit already accepted work. Never
             // carry a selection across that commit or trust captured ranges.
             let selected_layout = retained.as_ref().and_then(|manifest| {
@@ -15609,8 +16365,6 @@ impl PoolDatasetOwner {
                 &dirty_charge_ranges,
                 selected_layout,
             )?;
-            let write_space_delta =
-                self.data_write_space_delta(inode_id, &[(offset, bytes_len)])?;
             if self.commit_deferred_group_for_write_admission(
                 inode_id,
                 physical_admit_bytes,
@@ -15623,6 +16377,7 @@ impl PoolDatasetOwner {
                 selected_layout,
             )?;
             if self.conversion_batch_needs_selection(inode_id, &price)? {
+                if self.installing_member_batch() { return Err(FileSystemError::DirtyAdmissionDeferred); }
                 // Complete only previously admitted writes; the incoming
                 // bytes have not changed the dirty buffer, extents or permit.
                 self.commit_with_cleanup()?;
@@ -15648,6 +16403,11 @@ impl PoolDatasetOwner {
             write_space_delta.reserved_delta != 0,
         )?;
         let capacity_admit_bytes = physical_admit_bytes.saturating_sub(replacement_credit_bytes);
+        if self.installing_member_batch()
+            && (threshold_flush || self.crosses_buffer_limit(inode_id, physical_admit_bytes))
+        {
+            return Err(FileSystemError::DirtyAdmissionDeferred);
+        }
         // A buffered write is one mounted mutation even when it reaches the
         // foreground writeback threshold immediately.  Start rollback
         // authority before accepting its capacity hold so a threshold flush
@@ -15655,7 +16415,7 @@ impl PoolDatasetOwner {
         // same commit boundary.
         let mutation_was_active = self.filesystem.mutation_delta.is_some();
         let mutation_had_commit_group_write = self.filesystem.mutation_recorded_commit_group_write;
-        self.begin_mutation("write mounted file data")?;
+        self.begin_tracked_mutation("write mounted file data")?;
         if physical_admit_bytes > 0 {
             let reservation_error = {
                 match self
@@ -15689,47 +16449,7 @@ impl PoolDatasetOwner {
         check_crash_hook(CrashInjectionPoint::OpWriteBeforeExtentUpdate);
         // Buffered writes change the read overlay immediately, but the
         // committed layout remains valid until a later flush publishes it.
-        // Buffer the write — flush on threshold or explicit fsync.
-        let may_flush_after_ingest = self
-            .write_buffers
-            .get(&inode_id)
-            .map(|wb| {
-                wb.buffered_bytes()
-                    .saturating_add(physical_admit_bytes as usize)
-            })
-            .unwrap_or(physical_admit_bytes as usize)
-            >= self.filesystem.write_buffer_config.flush_threshold_bytes;
-        let foreground_flush_rollback = if may_flush_after_ingest {
-            let old_write_buffer = self.filesystem.write_buffers.get(&inode_id).cloned();
-            let old_base_record = self
-                .filesystem
-                .buffered_write_base_records
-                .get(&inode_id)
-                .cloned();
-            let old_live_record = self.filesystem.state.inodes.get(&inode_id).cloned();
-            let old_extent_allocator = self.filesystem.extent_allocator.clone();
-            let old_dirty_extent_maps = self.filesystem.state.dirty_extent_maps.clone();
-            let old_dirty_ranges = self
-                .writeback_range_tracker
-                .lock()
-                .expect("locked")
-                .snapshot_ranges();
-            Some((
-                old_write_buffer,
-                old_base_record,
-                old_live_record,
-                old_extent_allocator,
-                old_dirty_extent_maps,
-                old_dirty_ranges,
-                self.filesystem.state.generation,
-                self.filesystem.state.dirty_content.clone(),
-                self.filesystem.state.dirty_inodes.clone(),
-                self.filesystem.state.dirty_dirs.clone(),
-                self.filesystem.dirty_set.clone(),
-            ))
-        } else {
-            None
-        };
+        debug_assert!(!threshold_flush || !mutation_was_active);
         self.snapshot_write_buffers_for_rollback();
         let previous_claim = self
             .buffered_space
@@ -15761,17 +16481,17 @@ impl PoolDatasetOwner {
                 .expect("locked")
                 .mark_dirty(inode_id, offset, bytes_len);
         }
-        let should_flush = {
+        {
             let write_buffer_config = self.filesystem.write_buffer_config.clone();
             let wb = self
                 .filesystem
                 .write_buffers
                 .entry(inode_id)
                 .or_insert_with(|| WriteBuffer::new(write_buffer_config));
-            let newly_buffered = wb.ingest(bytes, offset);
+            let newly_buffered = wb.ingest_input(input, offset);
             debug_assert_eq!(newly_buffered as u64, physical_admit_bytes);
-            wb.should_flush()
-        };
+            debug_assert!(explicit_transaction || threshold_flush || !wb.should_flush());
+        }
         self.filesystem
             .buffered_write_base_records
             .entry(inode_id)
@@ -15802,7 +16522,7 @@ impl PoolDatasetOwner {
         // PendingData must exist before a threshold-triggered foreground
         // writeback can finalize this accepted range. Allocating it after the
         // flush would replace the finalized extent with a new pending extent.
-        let _ = Arc::make_mut(&mut self.filesystem.extent_allocator)
+        let _ = self.filesystem.edit_extents(inode_id)
             .allocate_extent(inode_id.0, offset, bytes_len, None);
         self.filesystem.state.dirty_extent_maps.insert(inode_id);
 
@@ -15826,73 +16546,23 @@ impl PoolDatasetOwner {
             .state
             .space_accounting
             .track_physical_write(physical_admit_bytes);
-        if should_flush {
-            if let Err(err) = self.flush_write_buffer(inode_id) {
-                if !err.keeps_live_state_on_error() {
-                    self.rollback_mutation_delta();
-                    if let Some((
-                        old_write_buffer,
-                        old_base_record,
-                        old_live_record,
-                        old_extent_allocator,
-                        old_dirty_extent_maps,
-                        old_dirty_ranges,
-                        old_generation,
-                        old_dirty_content,
-                        old_dirty_inodes,
-                        old_dirty_dirs,
-                        old_dirty_set,
-                    )) = foreground_flush_rollback
-                    {
-                        match old_write_buffer {
-                            Some(wb) => {
-                                self.filesystem.write_buffers.insert(inode_id, wb);
-                            }
-                            None => {
-                                self.filesystem.write_buffers.remove(&inode_id);
-                            }
-                        }
-                        match old_base_record {
-                            Some(record) => {
-                                self.filesystem
-                                    .buffered_write_base_records
-                                    .insert(inode_id, record);
-                            }
-                            None => {
-                                self.filesystem
-                                    .buffered_write_base_records
-                                    .remove(&inode_id);
-                            }
-                        }
-                        match old_live_record {
-                            Some(record) => {
-                                Arc::make_mut(&mut self.filesystem.state.inodes)
-                                    .insert(inode_id, record);
-                            }
-                            None => {
-                                Arc::make_mut(&mut self.filesystem.state.inodes).remove(&inode_id);
-                            }
-                        }
-                        self.filesystem.extent_allocator = old_extent_allocator;
-                        self.filesystem.state.dirty_extent_maps = old_dirty_extent_maps;
-                        self.filesystem.state.generation = old_generation;
-                        self.filesystem.state.dirty_content = old_dirty_content;
-                        self.filesystem.state.dirty_inodes = old_dirty_inodes;
-                        self.filesystem.state.dirty_dirs = old_dirty_dirs;
-                        self.filesystem.dirty_set = old_dirty_set;
-                        self.filesystem
-                            .inode_cache
-                            .borrow_mut()
-                            .invalidate(inode_id);
-                        self.filesystem
-                            .writeback_range_tracker
-                            .lock()
-                            .expect("locked")
-                            .restore_ranges(old_dirty_ranges);
-                        self.restore_buffered_claim(inode_id, previous_claim);
-                    }
+        if threshold_flush {
+            let flush = self.materialize_write_buffer(inode_id, None).and_then(|materialized| {
+                if materialized && self.mutation_needs_publication() {
+                    self.commit_with_cleanup()?;
                 }
-                return Err(err);
+                Ok(())
+            });
+            if let Err(error) = flush {
+                if !error.keeps_live_state_on_error() && !self.mutation_requires_reopen() {
+                    // This delta and any transferred staged claim belong only
+                    // to the rejected write. Leave uncertain outcomes fenced.
+                    self.filesystem.staged_checkpoint = None;
+                    self.filesystem.uncommitted_mutation_count = 0;
+                    self.filesystem.mutation_recorded_commit_group_write = mutation_had_commit_group_write;
+                    self.rollback_mutation_delta();
+                }
+                return Err(error);
             }
         }
 
@@ -16048,11 +16718,11 @@ impl PoolDatasetOwner {
                 u64::try_from(bytes.len()).map_err(|_| FileSystemError::SizeOverflow {
                     requested: u64::MAX,
                 })?;
-            let _ = Arc::make_mut(&mut self.filesystem.extent_allocator)
+            let _ = self.filesystem.edit_extents(inode_id)
                 .allocate_extent(inode_id.0, *offset, bytes_len, None);
             let blake3_hash = blake3::hash(bytes);
             let birth_txg = self.filesystem.commit_group.current_commit_group().0;
-            let _ = Arc::make_mut(&mut self.filesystem.extent_allocator).finalize_data_extent(
+            let _ = self.filesystem.edit_extents(inode_id).finalize_data_extent(
                 inode_id.0,
                 *offset,
                 bytes_len,
@@ -16598,7 +17268,7 @@ impl PoolDatasetOwner {
     fn release_truncated_allocation(
         &mut self, inode_id: InodeId, size: u64, length: u64, data: u64, reserved: u64,
     ) -> Result<()> {
-        Arc::make_mut(&mut self.filesystem.extent_allocator).free_extent(inode_id.0, size, length)
+        self.filesystem.edit_extents(inode_id).free_extent(inode_id.0, size, length)
             .map_err(|_| FileSystemError::CorruptState {
                 reason: "could not remove accounted truncated extents",
             })?;
@@ -16658,7 +17328,7 @@ impl PoolDatasetOwner {
 
         // Free logical extents in the extent allocator.
         let freed =
-            match Arc::make_mut(&mut self.filesystem.extent_allocator)
+            match self.filesystem.edit_extents(inode_id)
                 .free_extent(inode_id.0, byte_offset, effective_length)
             {
                 Ok(()) => effective_length,
@@ -16893,7 +17563,7 @@ impl PoolDatasetOwner {
             if data_bytes != 0 && rewrite.is_none() {
                 self.record_reclaim_delta(inode_id, data_bytes);
             }
-            let _ = Arc::make_mut(&mut self.filesystem.extent_allocator)
+            let _ = self.filesystem.edit_extents(inode_id)
                 .free_extent(inode_id.0, offset, length);
             self.filesystem.state.dirty_extent_maps.insert(inode_id);
             self.filesystem.state.space_accounting
@@ -17273,9 +17943,9 @@ impl PoolDatasetOwner {
 
         let birth = self.filesystem.commit_group.current_commit_group().0;
         if replaces_data {
-            let _ = Arc::make_mut(&mut self.filesystem.extent_allocator)
+            let _ = self.filesystem.edit_extents(inode_id)
                 .free_extent(inode_id.0, offset, length);
-            let _ = Arc::make_mut(&mut self.filesystem.extent_allocator).allocate_unwritten_extent(
+            let _ = self.filesystem.edit_extents(inode_id).allocate_unwritten_extent(
                 inode_id.0,
                 offset,
                 length,
@@ -17284,7 +17954,7 @@ impl PoolDatasetOwner {
             );
         } else {
             for (start, len) in reservation_ranges {
-                let _ = Arc::make_mut(&mut self.filesystem.extent_allocator)
+                let _ = self.filesystem.edit_extents(inode_id)
                     .allocate_unwritten_extent(inode_id.0, start, len, None, birth);
             }
         }
@@ -17417,7 +18087,7 @@ impl PoolDatasetOwner {
         self.record_reclaim_delta(inode_id, effective_length);
         // collapse_range is a shrinking operation: no capacity reservation needed.
         let result = self.replace_content(inode_id, record, new_content, None)?;
-        let _ = Arc::make_mut(&mut self.filesystem.extent_allocator)
+        let _ = self.filesystem.edit_extents(inode_id)
             .free_extent(inode_id.0, offset, effective_length);
         self.filesystem.state.dirty_extent_maps.insert(inode_id);
         self.filesystem
@@ -17574,11 +18244,11 @@ impl PoolDatasetOwner {
             .space_accounting
             .track_physical_write(length);
         // Capacity reservation was committed inline before replace_content.
-        let _ = Arc::make_mut(&mut self.filesystem.extent_allocator)
+        let _ = self.filesystem.edit_extents(inode_id)
             .allocate_extent(inode_id.0, offset, length, None);
         // Finalize inserted extents with BLAKE3 hash of the new content.
         let birth_txg = self.filesystem.commit_group.current_commit_group().0;
-        let _ = Arc::make_mut(&mut self.filesystem.extent_allocator).finalize_data_extent(
+        let _ = self.filesystem.edit_extents(inode_id).finalize_data_extent(
             inode_id.0,
             offset,
             length,
@@ -17932,7 +18602,7 @@ impl PoolDatasetOwner {
         }
         self.update_parent_metadata_for_subdir_remove(parent_id, tick);
         if retain {
-            self.retain_detached_directory(entry.inode_id, tick);
+            self.retain_detached_directory(entry.inode_id, tick, false);
             return self.commit_mutation(());
         }
         Arc::make_mut(&mut self.filesystem.state.directories).remove(&entry.inode_id);
@@ -17951,7 +18621,7 @@ impl PoolDatasetOwner {
     }
 
     // Keep the empty directory and inode until the last RELEASEDIR.
-    fn retain_detached_directory(&mut self, inode: InodeId, tick: u64) {
+    fn retain_detached_directory(&mut self, inode: InodeId, tick: u64, selecting: bool) {
         if let Some(record) = Arc::make_mut(&mut self.filesystem.state.inodes).get_mut(&inode) {
             record.nlink = 0;
             record.posix_time.ctime_ns = Self::next_metadata_ctime_ns(record.posix_time.ctime_ns);
@@ -17959,7 +18629,15 @@ impl PoolDatasetOwner {
             Self::advance_subtree_revision(record);
         }
         self.filesystem.inode_cache.borrow_mut().invalidate(inode);
-        self.filesystem.orphan_index.lock().unwrap().insert(inode.get());
+        self.retain_rename_orphan(inode, selecting);
+    }
+
+    fn retain_rename_orphan(&mut self, inode: InodeId, selecting: bool) {
+        if selecting {
+            self.filesystem.mutation_delta.as_mut().expect("tracked rename").rename_orphan = Some(inode);
+        } else {
+            self.filesystem.orphan_index.lock().unwrap().insert(inode.get());
+        }
     }
 
     /// Attach a metadata-level intent-log buffer for crash-safe namespace operations.
@@ -18049,9 +18727,16 @@ impl PoolDatasetOwner {
         flags: crate::namespace::rename::RenameAt2Flags,
         retained_overwrite_inode: Option<InodeId>,
     ) -> Result<()> {
+        self.apply_rename(old_path.as_ref(), new_path.as_ref(), flags, retained_overwrite_inode, None,
+            #[cfg(target_os = "linux")] None)
+    }
+
+    fn apply_rename(&mut self, old_path: &str, new_path: &str, flags: crate::namespace::rename::RenameAt2Flags,
+        retained_overwrite_inode: Option<InodeId>, checked: Option<&tidefs_vfs_engine::LocalRename>,
+        #[cfg(target_os = "linux")] mut undo: Option<&mut Option<rename_undo::RenameUndo>>,
+    ) -> Result<()> {
         self.ensure_mutation_allowed("rename namespace entry")?;
-        let old_path = old_path.as_ref();
-        let new_path = new_path.as_ref();
+        self.ensure_immediate_edit_capacity()?;
 
         // ── Step 1: Pre-check (reuse namespace module) ─────────────
         let pre = crate::namespace::rename::pre_check(
@@ -18062,22 +18747,45 @@ impl PoolDatasetOwner {
             flags,
         )?;
 
+        if let Some(edit) = checked {
+            // A separately attached intent buffer cannot retract a single
+            // unpublished edit. It is not the selected mounted authority.
+            if self.filesystem.intent_log_buffer.is_some() {
+                return Err(FileSystemError::Unsupported {
+                    operation: "post rename", reason: "separate namespace intent buffer attached",
+                });
+            }
+            let binding = |inode| -> Result<_> {
+                if let Some(record) = self.filesystem.state.inodes.get(&inode) {
+                    return Ok(vfs_engine_impl::rename_binding(record));
+                }
+                self.inode(inode).map(|record| vfs_engine_impl::rename_binding(&record))
+            };
+            let parent = |id| -> Result<_> {
+                self.with_stored_inode_for(id, InodeRefillProbe::General, |record| {
+                    tidefs_vfs_engine::RenameParent::from(&record.to_inode_attr())
+                })
+            };
+            let Some([old, new]) = edit.parents else { return Err(FileSystemError::RenameBindingChanged); };
+            if pre.old_parent_id != old.inode || pre.new_parent_id != new.inode
+                || parent(old.inode)? != old || (new != old && parent(new.inode)? != new)
+                || binding(pre.old_entry.inode_id)? != edit.source
+                || pre.new_entry.as_ref().map(|row| binding(row.inode_id)).transpose()? != edit.target
+                || edit.retain.is_some_and(|id| !edit.target.is_some_and(|target| target.inode_id == id))
+            {
+                return Err(FileSystemError::RenameBindingChanged);
+            }
+        }
+
         // No-op: source == destination or same underlying inode
         if pre.is_same {
             return Ok(());
         }
 
-        let old_parent_id = pre.old_parent_id;
-        let new_parent_id = pre.new_parent_id;
-        let old_name = pre.old_name;
-        let new_name = pre.new_name;
-        let old_entry = pre.old_entry;
-        let new_entry = pre.new_entry;
-        let moving_is_directory = old_entry.kind() == NodeKind::Dir;
-        let target_is_directory = new_entry
-            .as_ref()
-            .is_some_and(|entry| entry.kind() == NodeKind::Dir);
-        self.flush_file_write_buffer_for_entry(&old_entry)?;
+        let crate::namespace::rename::PreCheckResult {
+            old_parent_id, new_parent_id, ref old_entry, ref new_entry, ref old_name, ref new_name, ..
+        } = pre;
+        self.flush_file_write_buffer_for_entry(old_entry)?;
         if let Some(entry) = new_entry.as_ref() {
             self.flush_file_write_buffer_for_entry(entry)?;
         }
@@ -18085,6 +18793,15 @@ impl PoolDatasetOwner {
         check_crash_hook(CrashInjectionPoint::OpRenameAfterResolve);
         // A cap-triggered commit must not publish the upcoming rename intent.
         let mut rename_md_permit = Some(self.admit_namespace_mutation()?);
+        #[cfg(target_os = "linux")]
+        if let Some(undo) = undo.as_deref_mut() {
+            *undo = rename_undo::RenameUndo::capture(&self.filesystem, [old_parent_id, new_parent_id],
+                old_entry, new_entry.as_ref());
+            if undo.is_none() {
+                self.release_optional_metadata_admission_permit(rename_md_permit.take())?;
+                return Err(FileSystemError::RenameBindingChanged);
+            }
+        }
         // ── Intent-log: record rename before mutation for crash recovery ──
         let _ = self.filesystem.intent_log_buffer.as_ref().map(|buf| {
             let _frame = buf.append(
@@ -18109,15 +18826,66 @@ impl PoolDatasetOwner {
             crate::namespace::rename::acquire_lock_order(old_parent_id, new_parent_id);
         // ── Steps 3-5: Mutation + commit ───────────────────────────
 
-        self.begin_namespace_mutation("rename namespace entry", &mut rename_md_permit)?;
+        // Both parents, the source and any replacement are captured before
+        // their first change. Last-link removal also captures the old keys.
+        if let Err(error) = self.begin_tracked_mutation("rename namespace entry") {
+            self.release_optional_metadata_admission_permit(rename_md_permit.take())?;
+            return Err(error);
+        }
+        let result = self.apply_resolved_rename(pre, flags, retained_overwrite_inode, checked.is_some(),
+            #[cfg(target_os = "linux")] undo.as_deref_mut().and_then(Option::as_mut));
+        if let Err(error) = result {
+            if let Some(edit) = checked {
+                #[cfg(target_os = "linux")]
+                if undo.and_then(Option::take).and_then(|savepoint| savepoint.restore(&mut self.filesystem, edit)).is_none() {
+                    self.arm_mutation_reopen_fence();
+                }
+            } else {
+                self.rollback_mutation_delta();
+            }
+            if let Err(denied) = self.release_optional_metadata_admission_permit(rename_md_permit.take()) {
+                self.arm_mutation_reopen_fence();
+                return Err(denied);
+            }
+            return Err(error);
+        }
+        let commit_result = if checked.is_some() {
+            // The caller already owns the immediate, mandatory cut.
+            // A threshold commit here would bypass its suffix reservation.
+            if !self.filesystem.mutation_recorded_commit_group_write {
+                let _ = self.record_mutation_commit_group_write(0);
+            }
+            Ok(())
+        } else { self.commit_mutation(()) };
+        let release_result =
+            self.release_optional_metadata_admission_permit(rename_md_permit.take());
+        if release_result.is_err() { self.arm_mutation_reopen_fence(); }
+        commit_result.and(release_result)
+    }
+
+    // All fallible namespace edits use the same error exit. The caller
+    // owns both the metadata permit and the before-image at this point.
+    fn apply_resolved_rename(
+        &mut self, pre: crate::namespace::rename::PreCheckResult,
+        flags: crate::namespace::rename::RenameAt2Flags,
+        retained_overwrite_inode: Option<InodeId>, checked: bool,
+        #[cfg(target_os = "linux")] undo: Option<&mut rename_undo::RenameUndo>,
+    ) -> Result<()> {
+        let old_parent_id = pre.old_parent_id;
+        let new_parent_id = pre.new_parent_id;
+        let old_name = pre.old_name;
+        let new_name = pre.new_name;
+        let old_entry = pre.old_entry;
+        let new_entry = pre.new_entry;
+        let moving_is_directory = old_entry.kind() == NodeKind::Dir;
+        let target_is_directory = new_entry
+            .as_ref()
+            .is_some_and(|entry| entry.kind() == NodeKind::Dir);
         // Re-verify both parents exist after lock acquisition.
         if !self.filesystem.state.inodes.contains_key(&old_parent_id)
             || !self.filesystem.state.inodes.contains_key(&new_parent_id)
         {
-            self.rollback_mutation_delta_and_release_metadata_permit(&mut rename_md_permit)?;
-            return Err(FileSystemError::NotFound {
-                path: old_path.to_string(),
-            });
+            return Err(FileSystemError::RenameBindingChanged);
         }
         let tick = self.bump_generation();
         check_crash_hook(CrashInjectionPoint::OpRenameAfterResolve);
@@ -18150,9 +18918,6 @@ impl PoolDatasetOwner {
             let new_entry = match new_entry {
                 Some(entry) => entry,
                 None => {
-                    self.rollback_mutation_delta_and_release_metadata_permit(
-                        &mut rename_md_permit,
-                    )?;
                     return Err(FileSystemError::CorruptState {
                         reason: "exchange target missing despite pre-check",
                     });
@@ -18164,26 +18929,10 @@ impl PoolDatasetOwner {
             let mut swapped_new = new_entry;
             swapped_new.name = old_name.clone();
 
-            if let Err(err) = self.remove_directory_entry(old_parent_id, &old_name, tick) {
-                self.rollback_mutation_delta_and_release_metadata_permit(&mut rename_md_permit)?;
-                return Err(err);
-            }
-            if let Err(err) = self.remove_directory_entry(new_parent_id, &new_name, tick) {
-                self.rollback_mutation_delta_and_release_metadata_permit(&mut rename_md_permit)?;
-                return Err(err);
-            }
-            if let Err(err) =
-                self.insert_directory_entry(old_parent_id, old_name.clone(), swapped_new, tick)
-            {
-                self.rollback_mutation_delta_and_release_metadata_permit(&mut rename_md_permit)?;
-                return Err(err);
-            }
-            if let Err(err) =
-                self.insert_directory_entry(new_parent_id, new_name.clone(), swapped_old, tick)
-            {
-                self.rollback_mutation_delta_and_release_metadata_permit(&mut rename_md_permit)?;
-                return Err(err);
-            }
+            self.remove_directory_entry(old_parent_id, &old_name, tick)?;
+            self.remove_directory_entry(new_parent_id, &new_name, tick)?;
+            self.insert_directory_entry(old_parent_id, old_name.clone(), swapped_new, tick)?;
+            self.insert_directory_entry(new_parent_id, new_name.clone(), swapped_old, tick)?;
 
             // Account for a directory crossing parent boundaries. Two
             // directories produce no net nlink change; a mixed exchange
@@ -18210,29 +18959,19 @@ impl PoolDatasetOwner {
             // ── Plain rename / RENAME_NOREPLACE ────────────────────
             // Handle overwritten destination
             if let Some(target) = new_entry {
-                let target_record = match self.inode(target.inode_id) {
-                    Ok(record) => record,
-                    Err(err) => {
-                        self.rollback_mutation_delta_and_release_metadata_permit(
-                            &mut rename_md_permit,
-                        )?;
-                        return Err(err);
-                    }
-                };
+                let target_record = self.inode(target.inode_id)?;
 
-                if let Err(err) = self.remove_directory_entry(new_parent_id, &new_name, tick) {
-                    self.rollback_mutation_delta_and_release_metadata_permit(
-                        &mut rename_md_permit,
-                    )?;
-                    return Err(err);
-                }
+                self.remove_directory_entry(new_parent_id, &new_name, tick)?;
 
                 if target_record.kind() == NodeKind::Dir {
                     // Overwriting a directory: remove dir map, adjust
                     // parent nlink.
                     self.update_parent_metadata_for_subdir_remove(new_parent_id, tick);
                     if retained_overwrite_inode == Some(target.inode_id) {
-                        self.retain_detached_directory(target.inode_id, tick);
+                        self.retain_detached_directory(target.inode_id, tick, checked);
+                    } else if checked {
+                        #[cfg(target_os = "linux")]
+                        undo.ok_or(FileSystemError::RenameBindingChanged)?.withdraw(self, target_record);
                     } else {
                         // Clear xattrs before removing the overwritten directory inode.
                         if let Some(stored) = Arc::make_mut(&mut self.filesystem.state.inodes)
@@ -18243,7 +18982,7 @@ impl PoolDatasetOwner {
                         Arc::make_mut(&mut self.filesystem.state.directories)
                             .remove(&target.inode_id);
                         Arc::make_mut(&mut self.filesystem.state.inodes).remove(&target.inode_id);
-                        self.forget_removed_inode_state(target.inode_id);
+                        self.forget_rename_target(target.inode_id);
                     }
                 } else if target_record.nlink > 1 {
                     // Still has other links — decrement nlink.
@@ -18274,11 +19013,10 @@ impl PoolDatasetOwner {
                         .inode_cache
                         .borrow_mut()
                         .invalidate(target.inode_id);
-                    self.filesystem
-                        .orphan_index
-                        .lock()
-                        .unwrap()
-                        .insert(target.inode_id.get());
+                    self.retain_rename_orphan(target.inode_id, checked);
+                } else if checked {
+                    #[cfg(target_os = "linux")]
+                    undo.ok_or(FileSystemError::RenameBindingChanged)?.withdraw(self, target_record);
                 } else {
                     // Last link with no live handle — remove the inode entirely.
                     self.account_final_inode_release(&target_record);
@@ -18298,25 +19036,17 @@ impl PoolDatasetOwner {
                         stored.xattrs.clear();
                     }
                     Arc::make_mut(&mut self.filesystem.state.inodes).remove(&target.inode_id);
-                    self.forget_removed_inode_state(target.inode_id);
+                    self.forget_rename_target(target.inode_id);
                 }
             }
 
             // Remove source entry
-            if let Err(err) = self.remove_directory_entry(old_parent_id, &old_name, tick) {
-                self.rollback_mutation_delta_and_release_metadata_permit(&mut rename_md_permit)?;
-                return Err(err);
-            }
+            self.remove_directory_entry(old_parent_id, &old_name, tick)?;
 
             // Insert destination entry
             let mut renamed = old_entry;
             renamed.name = new_name.clone();
-            if let Err(err) =
-                self.insert_directory_entry(new_parent_id, new_name.clone(), renamed, tick)
-            {
-                self.rollback_mutation_delta_and_release_metadata_permit(&mut rename_md_permit)?;
-                return Err(err);
-            }
+            self.insert_directory_entry(new_parent_id, new_name.clone(), renamed, tick)?;
 
             // Cross-directory directory move: adjust parent link counts
             if old_parent_id != new_parent_id && moving_is_directory {
@@ -18357,14 +19087,7 @@ impl PoolDatasetOwner {
                 self.filesystem.inode_cache.borrow_mut().invalidate(tid);
             }
         }
-        let commit_result = self.commit_mutation(());
-        let release_result =
-            self.release_optional_metadata_admission_permit(rename_md_permit.take());
-        match (commit_result, release_result) {
-            (Ok(()), Ok(())) => Ok(()),
-            (Err(err), _) => Err(err),
-            (Ok(()), Err(err)) => Err(err),
-        }
+        Ok(())
     }
 
     /// Determine the xattr namespace from the name prefix.
@@ -19138,7 +19861,7 @@ impl PoolDatasetOwner {
         if allocation_bytes > old_allocation_bytes {
             self.ensure_obligation_capacity("staging_dirty", new_blocks, Some(inode_id))?;
         }
-        self.ensure_content_capacity_with_planned_inode(Some(inode_id), planned_entries.clone())?;
+        self.ensure_content_capacity_with_planned_inode(Some(inode_id), planned_entries)?;
 
         if let Some(replacement) = &direct {
             self.begin_range_mutation("replace file content", replacement.growth, 0)?;
@@ -19385,7 +20108,7 @@ impl PoolDatasetOwner {
                     .accumulate_delta(SpaceDelta::new_reservation(bytes));
                 let birth = self.filesystem.commit_group.current_commit_group().0;
                 for &(offset, length) in ranges {
-                    let _ = Arc::make_mut(&mut self.filesystem.extent_allocator)
+                    let _ = self.filesystem.edit_extents(inode_id)
                         .allocate_unwritten_extent(inode_id.0, offset, length, None, birth);
                 }
                 self.filesystem.state.dirty_extent_maps.insert(inode_id);
@@ -19435,28 +20158,21 @@ impl PoolDatasetOwner {
     }
 
     fn commit_mutation<T>(&mut self, value: T) -> Result<T> {
+        if self.mutation_needs_publication() { self.force_commit(value) } else { Ok(value) }
+    }
+
+    /// Charge the mutation once. A hosted close may have released its
+    /// install turn while another file still owns one. Preserve this
+    /// decision across that wait, not a second invocation of the edit.
+    fn mutation_needs_publication(&mut self) -> bool {
         if !self.filesystem.mutation_recorded_commit_group_write {
             let _accepted_by_commit_group = self.record_mutation_commit_group_write(0);
         }
-
-        if self.filesystem.auto_commit {
-            return self.force_commit(value);
-        }
-
-        // Deferred commit: track mutations and apply backpressure
-        // when the uncommitted count exceeds the configured threshold.
-        // This bounds memory usage and crash-loss exposure — analogous
-        // to ZFS's commit_group open→quiesce transition when the open commit_group fills.
-        self.filesystem.uncommitted_mutation_count =
-            self.filesystem.uncommitted_mutation_count.saturating_add(1);
-
-        if self.filesystem.uncommitted_mutation_count >= self.filesystem.max_uncommitted_mutations
-            || (!self.filesystem.in_transaction && self.filesystem.commit_group.should_quiesce())
-        {
-            return self.force_commit(value);
-        }
-
-        Ok(value)
+        if self.filesystem.auto_commit { return true; }
+        let fs = &mut self.filesystem;
+        fs.uncommitted_mutation_count = fs.uncommitted_mutation_count.saturating_add(1);
+        fs.uncommitted_mutation_count >= fs.max_uncommitted_mutations
+            || (!fs.in_transaction && fs.commit_group.should_quiesce() && !self.installing_member_batch())
     }
 
     fn commit_with_cleanup(&mut self) -> Result<()> {
@@ -19470,13 +20186,17 @@ impl PoolDatasetOwner {
             persistence::CheckpointPurpose::Ordinary
         };
         self.do_commit_with_purpose(purpose)?;
+        self.after_forced_commit();
+        Ok(())
+    }
+
+    fn after_forced_commit(&mut self) {
         self.discard_mutation_delta();
         // Run deferred cleanup only after a successful commit.
         #[cfg(feature = "data-policy")]
         if let Some(ref mut engine) = self.filesystem.cleanup_engine {
             engine.run_cleanup_pass();
         }
-        Ok(())
     }
 
     /// Force a synchronous commit, resetting the deferred mutation counter.
@@ -19487,10 +20207,14 @@ impl PoolDatasetOwner {
     fn force_commit_with_snapshot_admission<T>(
         &mut self, value: T, protect_snapshot_append: bool,
     ) -> Result<T> {
-        self.filesystem.uncommitted_mutation_count = 0;
+        // The normal terminal commit clears this counter. A competing
+        // install is a pre-effect refusal, not an instruction to roll
+        // back somebody else's accepted epoch or erase its pressure.
         match self.commit_with_cleanup_inner(protect_snapshot_append) {
             Ok(()) => Ok(value),
+            Err(FileSystemError::DirtyAdmissionDeferred) => Err(FileSystemError::DirtyAdmissionDeferred),
             Err(err) => {
+                self.filesystem.uncommitted_mutation_count = 0;
                 if !err.keeps_live_state_on_error() {
                     self.rollback_mutation_delta();
                 }
@@ -20390,6 +21114,12 @@ impl PoolDatasetOwner {
     /// content-object flush for just this inode's dirty data. If the
     /// inode has no dirty content, the call is a no-op (idempotent).
     pub fn sync_inode(&mut self, inode_id: InodeId) -> Result<()> {
+        let Some((started, prior)) = self.prepare_inode_sync(inode_id)? else { return Ok(()); };
+        self.do_commit()?;
+        self.finish_inode_sync(inode_id, started, prior)
+    }
+
+    fn prepare_inode_sync(&mut self, inode_id: InodeId) -> Result<Option<(Instant, Option<LocalFileSyncStart>)>> {
         self.ensure_mutation_allowed("synchronize mounted inode")?;
         // A file handle can outlive a rollback that removed its inode from
         // the selected root. Clean state is not evidence that the handle's
@@ -20413,7 +21143,7 @@ impl PoolDatasetOwner {
                 LocalAckReceiptTarget::inode(inode_id.get()),
                 None,
             );
-            return Ok(());
+            return Ok(None);
         }
 
         // Flush pending write intents to durable storage first.
@@ -20443,8 +21173,15 @@ impl PoolDatasetOwner {
         // data survive a crash consistently.
         let prior = (self.filesystem.mounted_dataset_id == ROOT_DATASET_ID)
             .then(|| self.store.local_file_sync_start());
-        self.do_commit()?;
+        Ok(Some((started, prior)))
+    }
+
+    fn finish_inode_sync(&mut self, inode_id: InodeId, started: Instant, prior: Option<LocalFileSyncStart>) -> Result<()> {
         let result = self.finish_inode_sync_barrier(prior);
+        self.record_inode_sync_result(inode_id, started, result)
+    }
+
+    fn record_inode_sync_result(&mut self, inode_id: InodeId, started: Instant, result: Result<()>) -> Result<()> {
         self.filesystem
             .fsync_stats
             .fsync_do_commit_fallback_count
@@ -20530,6 +21267,12 @@ impl PoolDatasetOwner {
     /// publishes the complete dirty filesystem root here.  A narrower future
     /// implementation must retain the same recovery boundary.
     pub fn fdatasync_inode(&mut self, inode_id: InodeId, datasync: bool) -> Result<()> {
+        let Some(started) = self.prepare_inode_datasync(inode_id, datasync)? else { return Ok(()); };
+        self.do_commit()?;
+        self.finish_inode_datasync(inode_id, started)
+    }
+
+    fn prepare_inode_datasync(&mut self, inode_id: InodeId, datasync: bool) -> Result<Option<Instant>> {
         self.ensure_mutation_allowed("synchronize mounted inode data")?;
         let started = Instant::now();
 
@@ -20548,7 +21291,7 @@ impl PoolDatasetOwner {
             })?;
         if datasync && !had_dirty_buffer && !self.filesystem.state.dirty_content.contains(&inode_id)
         {
-            return Ok(());
+            return Ok(None);
         }
 
         // Validate the same Pool placement authority that recovery will use,
@@ -20556,8 +21299,16 @@ impl PoolDatasetOwner {
         // owns the clean transition and real commit-group sync gate; a
         // content-only store flush cannot substitute for that root authority.
         let _ = self.read_committed_content_layout(inode_id, record)?;
-        self.do_commit()?;
+        Ok(Some(started))
+    }
+
+    fn finish_inode_datasync(&mut self, inode_id: InodeId, started: Instant) -> Result<()> {
         self.finish_mounted_sync()?;
+        self.ack_inode_datasync(inode_id, started);
+        Ok(())
+    }
+
+    fn ack_inode_datasync(&mut self, inode_id: InodeId, started: Instant) {
         self.record_full_local_placement_ack_receipt(
             LocalAckOperation::Fdatasync,
             LocalAckReceiptTarget::inode(inode_id.get()),
@@ -20571,7 +21322,6 @@ impl PoolDatasetOwner {
             .fsync_stats
             .fdatasync_total_ns
             .fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
-        Ok(())
     }
 
     pub fn has_dirty_metadata(&self) -> bool {
@@ -20602,11 +21352,35 @@ impl PoolDatasetOwner {
         )
     }
 
+    fn resolve_open_directory_sync(&self, inode: InodeId) -> Result<InodeId> {
+        if !self.inode_id_is_allocated(inode) {
+            return Err(FileSystemError::NotFound { path: format!("dir-inode:{}", inode.get()) });
+        }
+        if !self.with_stored_inode(inode, |record| record.kind() == NodeKind::Dir)? {
+            return Err(FileSystemError::CorruptState {
+                reason: "open directory handle does not reference a directory",
+            });
+        }
+        Ok(inode)
+    }
+
     fn sync_directory_with_withdrawal(
         &mut self,
         resolve: impl FnOnce(&Self) -> Result<InodeId>,
         withdraw: &impl Fn(),
     ) -> Result<()> {
+        let Some((inode, started)) = self.prepare_directory_sync(resolve, withdraw)? else {
+            return Ok(());
+        };
+        self.do_commit()?;
+        self.finish_directory_sync(inode, started)
+    }
+
+    fn prepare_directory_sync(
+        &mut self,
+        resolve: impl FnOnce(&Self) -> Result<InodeId>,
+        withdraw: &impl Fn(),
+    ) -> Result<Option<(InodeId, Instant)>> {
         self.ensure_mutation_allowed("synchronize directory")?;
         check_crash_hook(CrashInjectionPoint::OpFsyncBeforeFlush);
         let started = Instant::now();
@@ -20618,7 +21392,7 @@ impl PoolDatasetOwner {
                 LocalAckReceiptTarget::inode(inode.get()),
                 None,
             );
-            return Ok(());
+            return Ok(None);
         }
         // A dirty directory sync can commit all dirty state and run reclaim.
         withdraw();
@@ -20635,12 +21409,18 @@ impl PoolDatasetOwner {
                 .fsync_intent_log_fast_path_count
                 .fetch_add(1, Ordering::Relaxed);
         }
-        // Full commit to make directory state durable through committed-root.
-        // The scoped-sync contract (§6.5): sync the directory inode record,
-        // dirty parent entries, and the target inode.  For now, do_commit()
-        // syncs all dirty state. Review debt TFR-008 tracks true scoped sync.
-        self.do_commit()?;
+        // A dirty directory still requires the whole selected state. In
+        // particular a volatile create or rename is not itself a receipt.
+        Ok(Some((inode, started)))
+    }
+
+    fn finish_directory_sync(&mut self, inode: InodeId, started: Instant) -> Result<()> {
         self.finish_mounted_sync()?;
+        self.ack_directory_sync(inode, started);
+        Ok(())
+    }
+
+    fn ack_directory_sync(&mut self, inode: InodeId, started: Instant) {
         self.filesystem
             .fsync_stats
             .fsync_do_commit_fallback_count
@@ -20651,12 +21431,11 @@ impl PoolDatasetOwner {
             LocalAckReceiptTarget::inode(inode.get()),
             None,
         );
-        Ok(())
     }
     /// Sync the extent allocator's in-memory state into FileSystemState so
     /// dirty extent maps are included in the next transaction commit.
-    fn sync_extent_allocator_to_state(&mut self) -> Result<()> {
-        for inode_id in &self.filesystem.state.dirty_extent_maps.clone() {
+    fn sync_extent_allocator_to_state(&mut self, edits: &mut Option<PreparedMetadataEdits>) -> Result<()> {
+        for inode_id in &self.filesystem.state.dirty_extent_maps {
             let entries =
                 self.filesystem
                     .extent_allocator
@@ -20667,12 +21446,17 @@ impl PoolDatasetOwner {
                         reason: "live extent entries could not be prepared for commit",
                     }
                 })?;
-            self.filesystem
+            let old = self.filesystem
                 .state
                 .extent_maps
                 .lock()
                 .unwrap()
                 .insert(*inode_id, emap);
+            if let Some(changes) = edits {
+                // Record absence as well as replacement. A first map can
+                // be inserted at a known boundary without restaging peers.
+                changes.old_extent_maps.insert(*inode_id, old);
+            }
         }
         Ok(())
     }
@@ -20686,7 +21470,13 @@ impl PoolDatasetOwner {
         let protect_snapshot_append = purpose == persistence::CheckpointPurpose::SnapshotCreate;
         let result = self
             .prepare_mounted_commit(&mut attempt, protect_snapshot_append)
-            .and_then(|prepared| self.complete_mounted_commit(&mut attempt, prepared, purpose));
+            .and_then(|prepared| self.issue_mounted_commit(&mut attempt, prepared, purpose,
+                #[cfg(target_os = "linux")] None,
+            )).map(|issue| match issue {
+                MountedIssue::Complete => (),
+                #[cfg(target_os = "linux")]
+                MountedIssue::Pending(_) => unreachable!("no hosted checkpoint turn"),
+            });
         self.settle_mounted_commit(attempt, result)
     }
 
@@ -20762,9 +21552,13 @@ impl PoolDatasetOwner {
         publication: persistence::FilesystemStatePublication,
         replayed_data_inodes: &[InodeId],
     ) -> Result<RootCommitRecord> {
-        self.filesystem.staged_checkpoint = None;
-        self.discard_mutation_delta();
-        self.filesystem.pending_snapshot_root_rewrites.clear();
+        let verified = self.verify_selected_filesystem_root(publication)?;
+        self.install_verified_filesystem_root(verified, replayed_data_inodes)
+    }
+
+    fn verify_selected_filesystem_root(&self, publication: persistence::FilesystemStatePublication)
+        -> Result<VerifiedFilesystemRoot>
+    {
         check_crash_hook(CrashInjectionPoint::CommitGroupAfterAppendData);
         // Re-verify the stored root commit (#870).
         check_crash_hook(CrashInjectionPoint::CommitGroupBeforeCommit);
@@ -20784,6 +21578,21 @@ impl PoolDatasetOwner {
             });
         }
         check_crash_hook(CrashInjectionPoint::CommitGroupAfterCommit);
+        Ok(VerifiedFilesystemRoot(publication))
+    }
+
+    fn install_verified_filesystem_root(
+        &mut self, VerifiedFilesystemRoot(publication): VerifiedFilesystemRoot,
+        replayed_data_inodes: &[InodeId],
+    ) -> Result<RootCommitRecord> {
+        self.filesystem.staged_checkpoint = None;
+        if let Some(id) = self.filesystem.mutation_delta.as_ref().and_then(|d| d.rename_orphan) {
+            self.filesystem.orphan_index.lock().unwrap().insert(id.get());
+        }
+        let release = self.filesystem.mutation_delta.as_ref().and_then(|d| d.rename_release);
+        self.discard_mutation_delta();
+        if let Some(inode) = release { self.forget_live_inode_state(inode); }
+        self.filesystem.pending_snapshot_root_rewrites.clear();
         // The live fold replaces inode records without going through
         // writeback's cache invalidation. Retire only nodes published here.
         self.invalidate_mounted_replay_cache(replayed_data_inodes);
@@ -20797,6 +21606,10 @@ impl PoolDatasetOwner {
             &publication.directory_write_ids,
             &publication.extent_map_write_ids,
         )?;
+        // Online defrag can mutate shared maps outside this owner turn.
+        if !cfg!(feature = "data-policy") {
+            self.filesystem.metadata_base = publication.root.root_authentication.map(|a| a.authentication_code);
+        }
         Ok(publication.root)
     }
 
@@ -20806,6 +21619,15 @@ impl PoolDatasetOwner {
         protect_snapshot_append: bool,
     ) -> Result<PreparedMountedCommit> {
         self.ensure_mutation_allowed("commit mounted filesystem state")?;
+        if self.installing_member_batch() { return Err(FileSystemError::DirtyAdmissionDeferred); }
+        self.prepare_sealed_commit(attempt, protect_snapshot_append)
+    }
+
+    // Called with ordinary publication exclusion or a certified sibling
+    // transfer, for which the caller has ruled out flushes and intent work.
+    fn prepare_sealed_commit(
+        &mut self, attempt: &mut MountedCommitAttempt, protect_snapshot_append: bool,
+    ) -> Result<PreparedMountedCommit> {
         #[cfg(not(feature = "data-policy"))]
         if feature_flags_select_data_policy(&self.filesystem.feature_flags) {
             return Err(FileSystemError::Unsupported {
@@ -20846,6 +21668,7 @@ impl PoolDatasetOwner {
             let committed_base = IntentLogRootAnchor::from_committed_root_summary(&committed_root);
             intent_log_requires_commit =
                 intent_log_requires_commit_after(&self.filesystem.intent_log, &committed_base);
+            self.filesystem.retain_allocator_for_whole_edit();
             let (replay, fold) = intent_log::fold_live_raw_intents(
                 &self.filesystem.intent_log,
                 &mut self.filesystem.state,
@@ -20921,7 +21744,17 @@ impl PoolDatasetOwner {
             }
         }
         let checkpoint = if let Some(transaction_id) = transaction_id {
-            self.sync_extent_allocator_to_state()?;
+            // Consume before changing any maps. A failed preparation can
+            // leave the live projection ahead of the installed predecessor.
+            let mut metadata_edits = self.filesystem.metadata_base.take()
+                .filter(|_| self.filesystem.mutation_delta.is_some()
+                    && !had_intent_log_entries && !held && !protect_snapshot_append
+                    && self.filesystem.pending_snapshot_root_rewrites.is_empty())
+                .map(|predecessor| PreparedMetadataEdits {
+                    predecessor,
+                    old_extent_maps: BTreeMap::new(),
+                });
+            self.sync_extent_allocator_to_state(&mut metadata_edits)?;
             let queue_with_root = canonical_reclaim_evidence_enabled(self.store.pool());
             let checkpoint_retirement = checkpoint_retirement_enabled(self.store.pool());
             if !queue_with_root && !protect_snapshot_append {
@@ -20930,6 +21763,7 @@ impl PoolDatasetOwner {
             }
             Some(PreparedMountedCheckpoint {
                 transaction_id,
+                metadata_edits,
                 intent_fold,
                 accounting: self.prepare_checkpoint_accounting(replayed_usage)?,
                 queue_with_root,
@@ -20945,19 +21779,64 @@ impl PoolDatasetOwner {
         })
     }
 
-    fn complete_mounted_commit(
+    /// An orphan marker follows the selected root, never leads it.
+    /// A single fresh log can be priced in full without encoding it.
+    /// Retirement, replacement and every other unquoted tail remain
+    /// guarded. None declines before any attempted hosted publication.
+    #[cfg(target_os = "linux")]
+    fn hosted_checkpoint_tail(&self) -> Result<Option<HostedTail>> {
+        let fs = &self.filesystem;
+        let pool = self.store.pool();
+        let key = self.object_keyspace().orphan_index();
+        if !canonical_reclaim_evidence_enabled(pool)
+            || pool.raw_primary_store().filesystem_intent_authority(fs.mounted_dataset_id).is_some()
+            || !fs.pending_orphan_deletions.lock().unwrap().is_empty()
+            || !fs.deferred_rewrite_trims.is_empty() || pool.raw_primary_store().contains_key(key)
+        { return Ok(None); }
+        let index = fs.orphan_index.lock().unwrap();
+        if index.has_pending() { return Ok(None); }
+        let proposed = fs.mutation_delta.as_ref().and_then(|delta| delta.rename_orphan);
+        let tail = if index.is_empty() && proposed.is_none() { HostedTail::Quiet } else {
+            if !pool.has_single_raw_checkpoint_inventory() || fs.mounted_dataset_id != ROOT_DATASET_ID {
+                return Ok(None);
+            }
+            let len = match proposed {
+                None => index.encoded_log_size(),
+                Some(id) => index.encoded_log_size_with(id.get()),
+            };
+            let Some(len) = len.filter(|&len| len <= 4096) else { return Ok(None); };
+            HostedTail::Orphan(key, len as u64)
+        };
+        drop(index);
+        let key = self.object_keyspace().scope(quota_table_object_key());
+        let bytes = fs.state.quota_table.encode();
+        Ok(current_filesystem_table(pool, key, &bytes)?.then_some(tail))
+    }
+
+    fn issue_mounted_commit(
         &mut self,
         attempt: &mut MountedCommitAttempt,
         prepared: PreparedMountedCommit,
         purpose: persistence::CheckpointPurpose,
-    ) -> Result<()> {
+        #[cfg(target_os = "linux")] turn: Option<&tidefs_local_object_store::host_io::CheckpointTurn>,
+    ) -> Result<MountedIssue> {
         let PreparedMountedCommit {
             checkpoint,
             had_intent_log_entries,
             protect_snapshot_append,
         } = prepared;
+        #[cfg(target_os = "linux")]
+        let post_only = turn.is_some_and(|turn| !turn.permits_follower());
+        #[cfg(target_os = "linux")]
+        if turn.is_some_and(|turn| turn.publication_host().is_none()) {
+            self.abandon_hosted_checkpoint();
+            return Err(FileSystemError::MutationRequiresReopen { operation: "issue mounted checkpoint" });
+        }
+        #[cfg(target_os = "linux")]
+        if post_only && checkpoint.is_none() { return Err(FileSystemError::DirtyAdmissionDeferred); }
         if let Some(PreparedMountedCheckpoint {
             transaction_id,
+            metadata_edits,
             intent_fold,
             accounting,
             queue_with_root,
@@ -20965,6 +21844,31 @@ impl PoolDatasetOwner {
         }) = checkpoint
         {
             let retain_reclaim_evidence = canonical_reclaim_evidence_enabled(self.store.pool());
+            #[cfg(target_os = "linux")]
+            let posting = match turn {
+                Some(turn) if !had_intent_log_entries && !protect_snapshot_append
+                    && attempt.replay_undo.is_none() && queue_with_root => {
+                    self.hosted_checkpoint_tail()?.map(|tail| (turn, tail))
+                }
+                _ => None,
+            };
+            #[cfg(target_os = "linux")]
+            if post_only && (!matches!(posting, Some((_, HostedTail::Quiet)))
+                || intent_fold.is_some() || !checkpoint_retirement)
+            { return Err(FileSystemError::DirtyAdmissionDeferred); }
+            // The serial writer may be needed even for a normal fresh
+            // orphan (e.g. previous writes carried intents). The price is
+            // a property of the edit, not whether the carrier can post it.
+            let suffix = if checkpoint_retirement && self.filesystem.mounted_dataset_id == ROOT_DATASET_ID {
+                match self.filesystem.mutation_delta.as_ref().and_then(|d| d.rename_orphan) {
+                    Some(id) if !self.store.pool().raw_primary_store().contains_key(self.object_keyspace().orphan_index()) => {
+                        let len = self.filesystem.orphan_index.lock().unwrap().encoded_log_size_with(id.get())
+                            .ok_or(StoreError::NoSpace)?;
+                        Some((self.object_keyspace().orphan_index(), len as u64))
+                    }
+                    _ => None,
+                }
+            } else { None };
             // Prepare from the exact ledger selected with this root. On a
             // failed attempt keep its unconsumed live delta for rollback or
             // recovery; an uncertain selection still fences the owner.
@@ -20975,25 +21879,52 @@ impl PoolDatasetOwner {
             // Only our own checkpoint can spend this row. Keep peer claims
             // visible while the exclusive owner prices the actual closure.
             let staged = self.filesystem.staged_checkpoint.as_mut().map(|row| row.replacing());
-            let identity = intent_fold.map_or(
-                persistence::TransactionIdentity::VacantRingSuccessor(transaction_id),
-                |fold| persistence::TransactionIdentity::FoldedRingSuccessor(transaction_id, fold),
-            );
+            use persistence::TransactionIdentity;
+            let identity = match (intent_fold, metadata_edits.as_ref(), &self.filesystem.mutation_delta) {
+                (Some(fold), _, _) => TransactionIdentity::FoldedRingSuccessor(transaction_id, fold),
+                (None, Some(edits), Some(delta)) if purpose == persistence::CheckpointPurpose::Ordinary => {
+                    TransactionIdentity::InPlaceRingSuccessor(transaction_id, persistence::FilesystemCheckpointEdits {
+                        predecessor: edits.predecessor,
+                        old_inodes: &delta.old_inodes,
+                        old_extent_maps: &edits.old_extent_maps,
+                        removed: &delta.removed_bindings,
+                    })
+                }
+                _ => TransactionIdentity::VacantRingSuccessor(transaction_id),
+            };
+            let queue = (queue_with_root || protect_snapshot_append).then_some(&self.filesystem.reclaim_queue);
+            let evidence = checkpoint_retirement.then_some(&mut self.filesystem.publication_chunk_evidence);
+            #[cfg(target_os = "linux")]
+            if let Some((turn, tail)) = posting {
+                let after_selection = match tail {
+                    HostedTail::Quiet => None,
+                    HostedTail::Orphan(key, len) => Some((key, len)),
+                };
+                let result = persistence::post_state_with_runtime_at_transaction(
+                    turn, after_selection, &mut self.store, &self.filesystem.state, identity, self.filesystem.root_authentication_key,
+                    &self.filesystem.pending_snapshot_root_rewrites, queue.map(Arc::as_ref), evidence,
+                    retain_reclaim_evidence, purpose,
+                );
+                drop(staged);
+                let result = match result {
+                    Ok(persistence::StatePost::Posted(post)) => return Ok(MountedIssue::Pending(post)),
+                    Ok(persistence::StatePost::Ready(publication)) => Ok(publication),
+                    Err(error) => Err(error),
+                };
+                self.complete_mounted_selection(attempt, previous_accounting, result)?;
+                self.finish_mounted_commit(false, false)?;
+                return Ok(MountedIssue::Complete);
+            }
             let result = persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
-                &mut self.store,
-                &self.filesystem.state,
-                identity,
-                self.filesystem.root_authentication_key,
-                &self.filesystem.pending_snapshot_root_rewrites,
-                (queue_with_root || protect_snapshot_append).then_some(&self.filesystem.reclaim_queue),
-                checkpoint_retirement.then_some(&mut self.filesystem.publication_chunk_evidence),
-                retain_reclaim_evidence,
-                purpose,
+                &mut self.store, &self.filesystem.state, identity, self.filesystem.root_authentication_key,
+                &self.filesystem.pending_snapshot_root_rewrites, queue.map(Arc::as_ref), evidence,
+                retain_reclaim_evidence, purpose, suffix,
             );
             drop(staged);
             self.complete_mounted_selection(attempt, previous_accounting, result)?;
         }
-        self.finish_mounted_commit(had_intent_log_entries, protect_snapshot_append)
+        self.finish_mounted_commit(had_intent_log_entries, protect_snapshot_append)?;
+        Ok(MountedIssue::Complete)
     }
 
     fn complete_mounted_selection(
@@ -21130,6 +22061,30 @@ impl PoolDatasetOwner {
             }
             result?;
         }
+        self.finish_mounted_tables()
+    }
+
+    fn complete_mounted_group(&mut self) {
+        // COMMIT_GROUP STATE MACHINE: complete SYNC only if we transitioned.
+        // No-op commits do not advance generation.
+        if self.filesystem.commit_group.phase == CommitGroupPhase::Sync {
+            let commit_log = self.filesystem.commit_group.complete_sync();
+            #[cfg(target_os = "linux")]
+            if self.filesystem.forced_group == Some(commit_log.commit_group.0) {
+                self.filesystem.forced_group = None;
+            }
+            check_crash_hook(CrashInjectionPoint::CommitGroupAfterCheckpoint);
+            // Notify the sync gate that this commit group has been committed.
+            // Wakes fsync and syncfs waiters whose durability barrier
+            // depends on this TXG.
+            self.filesystem
+                .sync_gate
+                .notify_committed(CommitGroupId(commit_log.commit_group.0));
+        }
+        check_crash_hook(CrashInjectionPoint::CommitGroupAfterFlush);
+    }
+
+    fn finish_mounted_tables(&mut self) -> Result<()> {
         // Rotate the current segment if rotation thresholds have been
         // exceeded. This provides flush-boundary rotation (#875).
         check_crash_hook(CrashInjectionPoint::CommitGroupBeforeCheckpoint);
@@ -21141,20 +22096,14 @@ impl PoolDatasetOwner {
                 eprintln!("quorum sync warning: {e}");
             }
         }
-        // COMMIT_GROUP STATE MACHINE: complete SYNC only if we transitioned.
-        // No-op commits do not advance generation.
-        if self.filesystem.commit_group.phase == CommitGroupPhase::Sync {
-            let commit_log = self.filesystem.commit_group.complete_sync();
-            check_crash_hook(CrashInjectionPoint::CommitGroupAfterCheckpoint);
-            // Notify the sync gate that this commit group has been committed.
-            // Wakes fsync and syncfs waiters whose durability barrier
-            // depends on this TXG.
-            self.filesystem
-                .sync_gate
-                .notify_committed(CommitGroupId(commit_log.commit_group.0));
-        }
-        check_crash_hook(CrashInjectionPoint::CommitGroupAfterFlush);
-        let reclaim_limit = if self.idle_reclaim {
+        self.complete_mounted_group();
+        // An open buffer here belongs to the younger group. Its claim is
+        // live even while its dirty indices are parked for the older join.
+        // Leave maintenance to the next turn rather than spending that
+        // funding or mutating the queue beside its rollback image.
+        let reclaim_limit = if !self.filesystem.write_buffers.is_empty() {
+            0
+        } else if self.idle_reclaim {
             let capacity = self.store.pool().pool_stats();
             // This is a scheduling threshold, not allocatable-byte credit.
             let under_pressure = capacity.total_capacity_bytes > 0
@@ -21254,6 +22203,10 @@ impl PoolDatasetOwner {
     }
 
     fn mounted_mutation_quiescence_failure_with<const NONBLOCKING: bool>(&self) -> Option<&'static str> {
+        #[cfg(target_os = "linux")]
+        if self.selecting.is_some() || self.store.hosted_exclusive_writer() {
+            return Some("mounted checkpoint is selecting");
+        }
         if self.is_state_dirty() {
             return Some("mounted filesystem state is dirty");
         }
@@ -21355,6 +22308,9 @@ impl PoolDatasetOwner {
                     })
             });
         }
+        if self.filesystem.mutation_delta.is_none() {
+            self.filesystem.metadata_base = None;
+        }
         self.filesystem.dirty_set.record_metadata_op(inode_id);
         self.filesystem.state.dirty_inodes.insert(inode_id);
     }
@@ -21413,6 +22369,7 @@ impl PoolDatasetOwner {
     }
 
     fn mark_content_clean(&mut self, inode_id: InodeId) {
+        self.filesystem.metadata_base = None;
         self.filesystem.state.dirty_content.remove(&inode_id);
     }
     #[allow(dead_code)]
@@ -21444,6 +22401,7 @@ impl PoolDatasetOwner {
     }
 
     fn clear_metalogue_dirty_tracking(&mut self) -> Result<()> {
+        self.filesystem.metadata_base = None;
         self.filesystem.state.dirty_content.clear();
         self.filesystem.state.dirty_inodes.clear();
         self.filesystem.state.dirty_dirs.clear();
@@ -21452,6 +22410,35 @@ impl PoolDatasetOwner {
     }
 
     fn forget_removed_inode_state(&mut self, inode_id: InodeId) {
+        self.filesystem.metadata_base = None;
+        self.forget_live_inode_state(inode_id);
+    }
+
+    fn forget_rename_target(&mut self, id: InodeId) {
+        let state = &mut self.filesystem.state;
+        if let Some(delta) = self.filesystem.mutation_delta.as_mut() {
+            if let Some(&inode) = state.committed_inode_keys.get(&id) {
+                let extent = state.extent_maps.lock().unwrap().remove(&id);
+                let binding = RemovedMetadataBinding {
+                    inode,
+                    directory: state.committed_directory_keys.get(&id).copied(),
+                    extent_birth: state.last_extent_map_write_tx.get(&id).copied(),
+                    extent,
+                };
+                if !delta.old_inodes.contains_key(&id) || delta.removed_bindings.contains_key(&id) {
+                    self.filesystem.metadata_base = None;
+                }
+                delta.removed_bindings.entry(id).or_insert(binding);
+            } else {
+                self.filesystem.metadata_base = None;
+            }
+        } else {
+            self.filesystem.metadata_base = None;
+        }
+        self.forget_live_inode_state(id);
+    }
+
+    fn forget_live_inode_state(&mut self, inode_id: InodeId) {
         self.filesystem
             .authenticated_content_allocation_cache
             .forget_live_inode(inode_id);
@@ -21478,7 +22465,7 @@ impl PoolDatasetOwner {
             .state
             .last_extent_map_write_tx
             .remove(&inode_id);
-        Arc::make_mut(&mut self.filesystem.extent_allocator)
+        self.filesystem.edit_extents(inode_id)
             .remove_inode(inode_id.get());
         self.filesystem
             .state
@@ -21516,6 +22503,8 @@ impl PoolDatasetOwner {
 
     /// Report the local persistence latches used by mounted mutation admission.
     pub fn mutation_requires_reopen(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.member_service.as_ref().is_some_and(|host| host.lost()) { return true; }
         self.filesystem.mutation_requires_reopen
             || self.filesystem.intent_log.requires_reopen()
             || self.store.publication_requires_reopen()
@@ -21526,6 +22515,24 @@ impl PoolDatasetOwner {
     /// Mutation adapters in other crates must call this before validation or
     /// no-op handling so a fenced instance consistently requires reopen.
     pub fn ensure_mutation_allowed(&self, operation: &'static str) -> Result<()> {
+        self.ensure_data_admission(operation)?;
+        #[cfg(target_os = "linux")]
+        if self.selecting.as_ref().is_some_and(|cut| !cut.admitting) {
+            return Err(FileSystemError::DirtyAdmissionDeferred);
+        }
+        Ok(())
+    }
+
+    fn ensure_data_admission(&self, operation: &'static str) -> Result<()> {
+        self.ensure_seal_authority(operation)?;
+        #[cfg(target_os = "linux")]
+        if self.store.hosted_exclusive_writer() {
+            return Err(FileSystemError::DirtyAdmissionDeferred);
+        }
+        Ok(())
+    }
+
+    fn ensure_seal_authority(&self, operation: &'static str) -> Result<()> {
         self.ensure_mounted_fence(operation)?;
         if self.filesystem.recovery_policy == RecoveryPolicy::ReadOnly && !self.store.pool().is_read_only() {
             return Err(StoreError::ReadOnly { operation }.into());
@@ -21609,18 +22616,63 @@ impl PoolDatasetOwner {
         )
     }
 
+    #[cfg(target_os = "linux")]
+    fn current_group_owes_close(&self) -> bool {
+        self.filesystem.forced_group == Some(self.filesystem.commit_group.current_commit_group().0)
+    }
+
+    // A non-buffered edit must not discover after changing the epoch
+    // that a sibling's posted body prevents its required commit. Check
+    // before acquiring a new undo base, without consuming any old one.
+    fn ensure_immediate_edit_capacity(&self) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if let Some(host) = &self.member_service {
+            let fs = &self.filesystem;
+            let hard = fs.auto_commit || fs.uncommitted_mutation_count.saturating_add(1) >= fs.max_uncommitted_mutations;
+            if self.current_group_owes_close() || host.commit_requested() || (hard && host.installing()) {
+                return Err(FileSystemError::DirtyAdmissionDeferred);
+            }
+        }
+        Ok(())
+    }
+
     fn begin_mutation(&mut self, operation: &'static str) -> Result<()> {
+        self.ensure_mutation_allowed(operation)?;
+        self.ensure_immediate_edit_capacity()?;
+        // Other operations may capture their undo after an edit or replace
+        // an entire state. They must use the full writer even if they join
+        // a group opened by a tracked edit.
+        self.filesystem.metadata_base = None;
+        self.begin_tracked_mutation(operation)
+    }
+
+    fn begin_tracked_mutation(&mut self, operation: &'static str) -> Result<()> {
         self.ensure_mutation_allowed(operation)?;
         self.filesystem.mutation_recorded_commit_group_write = false;
         if self.filesystem.mutation_delta.is_none() {
+            if self.filesystem.metadata_base.is_some()
+                && (self.mounted_mutation_quiescence_failure().is_some()
+                    || !self.filesystem.state.dirty_extent_maps.is_empty())
+            {
+                self.filesystem.metadata_base = None;
+            }
             // Snapshot the dirty-page tracker for rollback.
             let old_dirty_pages = self
                 .writeback_range_tracker
                 .lock()
                 .expect("locked")
                 .snapshot_ranges();
+            #[cfg(target_os = "linux")]
+            let hosted_successor = self.selecting.is_some();
+            #[cfg(not(target_os = "linux"))]
+            let hosted_successor = false;
             self.filesystem.mutation_delta = Some(MutationDelta {
+                rename_orphan: None,
+                rename_release: None,
+                #[cfg(target_os = "linux")]
+                hosted_successor,
                 old_inodes: BTreeMap::new(),
+                removed_bindings: BTreeMap::new(),
                 old_directories: BTreeMap::new(),
                 old_snapshots: self.filesystem.state.snapshots.clone(),
                 old_lifecycle: self.filesystem.lifecycle.clone(),
@@ -21637,10 +22689,9 @@ impl PoolDatasetOwner {
                 #[cfg(feature = "policy-observation")]
                 old_obligation_ledger: self.filesystem.obligation_ledger.clone(),
                 old_dirty_pages,
-                old_extent_allocator: self.filesystem.extent_allocator.clone(),
+                old_extent_allocator: ExtentAllocatorUndo::begin(&self.filesystem.extent_allocator),
                 old_direct_replacement_maps: BTreeMap::new(),
-                old_reclaim_queue: self.filesystem.reclaim_queue.lock().unwrap().clone(),
-                old_deferred_rewrite_trims: self.filesystem.deferred_rewrite_trims.clone(),
+                old_reclaim: (!hosted_successor).then(|| self.filesystem.reclaim_undo()),
                 intent_log_seq_at_begin: self.filesystem.intent_log.next_entry_id(),
             });
         }
@@ -21662,14 +22713,32 @@ impl PoolDatasetOwner {
     }
 
     fn discard_mutation_delta(&mut self) {
-        self.filesystem.mutation_delta = None;
+        if self.filesystem.mutation_delta.take().is_some() {
+            self.filesystem.metadata_base = None;
+        }
     }
 
     fn rollback_mutation_delta(&mut self) {
+        self.filesystem.metadata_base = None;
         self.filesystem.inode_cache.borrow_mut().clear();
         self.store.discard_metadata_candidate();
         self.filesystem.pending_snapshot_root_rewrites.clear();
         if let Some(delta) = self.filesystem.mutation_delta.take() {
+            #[cfg(target_os = "linux")]
+            if delta.hosted_successor {
+                // This epoch began empty, even if the group it followed
+                // was still being selected. Do not retain its staged root
+                // or let its dirty tick force a spurious follow-up commit.
+                self.filesystem.staged_checkpoint = None;
+                self.filesystem.uncommitted_mutation_count = 0;
+                self.filesystem.mutation_recorded_commit_group_write = false;
+                let group = &mut self.filesystem.commit_group;
+                let mut clean = CommitGroupStateMachine::with_starting_commit_group(
+                    group.config.clone(), group.current_commit_group,
+                );
+                clean.last_commit_log = group.last_commit_log.take();
+                *group = clean;
+            }
             // Restore inode/directory/snapshot metadata.
             for (id, inode) in delta.old_inodes {
                 if inode.nlink == 0 && inode.metadata_version == 0 {
@@ -21690,6 +22759,19 @@ impl PoolDatasetOwner {
                     Arc::make_mut(&mut self.filesystem.state.directories).remove(&id);
                 } else {
                     Arc::make_mut(&mut self.filesystem.state.directories).insert(id, dir);
+                }
+            }
+            for (id, binding) in delta.removed_bindings {
+                let state = &mut self.filesystem.state;
+                state.committed_inode_keys.insert(id, binding.inode);
+                if let Some(key) = binding.directory {
+                    state.committed_directory_keys.insert(id, key);
+                }
+                if let Some(birth) = binding.extent_birth {
+                    state.last_extent_map_write_tx.insert(id, birth);
+                }
+                if let Some(map) = binding.extent {
+                    state.extent_maps.lock().unwrap().insert(id, map);
                 }
             }
             self.filesystem.state.snapshots = delta.old_snapshots;
@@ -21728,7 +22810,7 @@ impl PoolDatasetOwner {
             {
                 self.filesystem.obligation_ledger = delta.old_obligation_ledger;
             }
-            self.filesystem.extent_allocator = delta.old_extent_allocator;
+            delta.old_extent_allocator.rollback(&mut self.filesystem.extent_allocator);
             if !delta.old_direct_replacement_maps.is_empty() {
                 let state = &mut self.filesystem.state;
                 let mut maps = state.extent_maps.lock().unwrap();
@@ -21749,8 +22831,19 @@ impl PoolDatasetOwner {
             if let Ok(mut tracker) = self.filesystem.writeback_range_tracker.lock() {
                 tracker.restore_ranges(delta.old_dirty_pages);
             }
-            *self.filesystem.reclaim_queue.lock().unwrap() = delta.old_reclaim_queue;
-            self.filesystem.deferred_rewrite_trims = delta.old_deferred_rewrite_trims;
+            if let Some(undo) = delta.old_reclaim {
+                *self.filesystem.reclaim_queue.lock().unwrap() = undo.queue;
+                self.filesystem.deferred_rewrite_trims = undo.trims;
+            } else {
+                // A failed admission cannot roll back the older selection.
+                // A missing image after that selection is a lost boundary.
+                #[cfg(target_os = "linux")]
+                if !delta.hosted_successor || self.selecting.is_none() {
+                    self.arm_mutation_reopen_fence();
+                }
+                #[cfg(not(target_os = "linux"))]
+                self.arm_mutation_reopen_fence();
+            }
             // Discard intent-log entries appended during the transaction.
             if self.filesystem.intent_log.next_entry_id() > delta.intent_log_seq_at_begin {
                 let _ = self
@@ -22514,6 +23607,7 @@ impl PoolDatasetOwner {
         if self.filesystem.state.inodes.contains_key(&inode_id) {
             return Ok(());
         }
+        self.filesystem.metadata_base = None;
         if !self.filesystem.state.known_inode_ids.contains(&inode_id) && inode_id != ROOT_INODE_ID {
             return Err(FileSystemError::CorruptState {
                 reason: "inode id is missing from the inode table",
@@ -23157,6 +24251,74 @@ mod mutation_reopen_fence_tests {
         let mut expected = first;
         expected.push(b'!');
         assert_eq!(fs.read_file("/file").unwrap(), expected);
+    }
+
+    #[test]
+    fn refused_threshold_write_keeps_older_raw_group_and_its_grants() {
+        let root = tempfile::tempdir().unwrap();
+        let members = [root.path().join("member.img")];
+        std::fs::File::create(&members[0]).unwrap().set_len(64 << 20).unwrap();
+        let open = |recovery_policy| {
+            LocalFileSystem::open_with_allocator_policy_and_root_authentication_key(
+                root.path().join("pool"),
+                LocalFileSystemOpenConfig {
+                    options: StoreOptions::default(),
+                    allocator_policy: LocalStorageAllocatorPolicy::pool_backed(),
+                    root_authentication_key: RootAuthenticationKey::demo_key(),
+                    encryption: None,
+                    compression: None,
+                    log_device_device_path: None,
+                    recovery_policy,
+                    block_devices: Some(&members),
+                },
+            ).unwrap()
+        };
+        let mut fs = open(RecoveryPolicy::default());
+        let first = fs.create_file("/first", 0o640).unwrap().inode_id;
+        let second = fs.create_file("/second", 0o640).unwrap().inode_id;
+        fs.sync_all().unwrap();
+        fs.set_commit_group_throughput_profile().unwrap();
+        fs.set_write_buffer_flush_threshold_bytes(4096).unwrap();
+        let selected = fs.selected_committed_root_summary().unwrap();
+        let prior = fs.create_dir("/acknowledged", 0o750).unwrap();
+        let old = [0x35; 1024];
+        fs.write_file("/first", 0, &old).unwrap();
+        let group = fs.filesystem.commit_group.current_commit_group().0;
+        let count = fs.filesystem.uncommitted_mutation_count;
+        let undo_generation = fs.filesystem.mutation_delta.as_ref().unwrap().old_generation;
+        let permit = &fs.filesystem.pending_permits[&first];
+        let old_permit = (permit.id(), permit.charge());
+        let old_claim = fs.filesystem.buffered_space[&first].claim.reserved_bytes();
+        assert!(old_claim > 0);
+
+        // The second write is large enough to flush but not to exhaust dirty
+        // admission. Refuse Pool writes before the older cut could seal.
+        let new = [0x49; 4096];
+        fs.store.pool_mut().set_low_watermark_bytes(u64::MAX);
+        assert!(matches!(fs.write_file("/second", 0, &new), Err(FileSystemError::Store(StoreError::NoSpace))));
+        assert!(!fs.mutation_requires_reopen());
+        assert_eq!(fs.selected_committed_root_summary().unwrap(), selected);
+        assert_eq!(fs.lookup("/acknowledged").unwrap(), prior.inode_id);
+        assert_eq!(fs.read_file("/first").unwrap(), old);
+        assert!(fs.read_file("/second").unwrap().is_empty());
+        assert_eq!(fs.filesystem.commit_group.current_commit_group().0, group);
+        assert_eq!(fs.filesystem.uncommitted_mutation_count, count);
+        assert_eq!(fs.filesystem.mutation_delta.as_ref().unwrap().old_generation, undo_generation);
+        let permit = &fs.filesystem.pending_permits[&first];
+        assert_eq!((permit.id(), permit.charge()), old_permit);
+        assert_eq!(fs.filesystem.buffered_space[&first].claim.reserved_bytes(), old_claim);
+        assert!(!fs.filesystem.pending_permits.contains_key(&second));
+        assert!(!fs.filesystem.buffered_space.contains_key(&second));
+
+        fs.store.pool_mut().set_low_watermark_bytes(0);
+        fs.write_file("/second", 0, &new).unwrap();
+        assert!(!fs.filesystem.write_buffers.contains_key(&second));
+        fs.close_mounted().unwrap();
+        drop(fs);
+        let cold = open(RecoveryPolicy::ReadOnly);
+        assert_eq!(cold.lookup("/acknowledged").unwrap(), prior.inode_id);
+        assert_eq!(cold.read_file("/first").unwrap(), old);
+        assert_eq!(cold.read_file("/second").unwrap(), new);
     }
 
     #[test]
@@ -28616,6 +29778,35 @@ mod recovery_integration_tests {
         let ledger = fs.scrub_repair_pass().expect("scrub_repair_pass");
         assert_eq!(ledger.repair_count, 0);
         assert_eq!(ledger.repair_failure_count, 0);
+    }
+
+    #[test]
+    fn transaction_extent_undo_preserves_untouched_maps_and_reader_image() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut fs = LocalFileSystem::open(dir.path()).unwrap();
+        let file = fs.create_file("/file", 0o640).unwrap().inode_id;
+        let sibling = fs.create_file("/sibling", 0o640).unwrap().inode_id;
+        fs.write_file("/file", 0, &[1; 4096]).unwrap();
+        fs.write_file("/sibling", 0, &[2; 4096]).unwrap();
+        fs.sync_all().unwrap();
+        fs.set_auto_commit(false).unwrap();
+        fs.set_write_buffer_flush_threshold_bytes(1 << 20).unwrap();
+        let before = fs.lookup_extents(file.get(), 0, u64::MAX);
+        let other = fs.lookup_extents(sibling.get(), 0, u64::MAX);
+        let original = Arc::as_ptr(&fs.filesystem.extent_allocator);
+        fs.begin_transaction().unwrap();
+        fs.write_file("/file", 0, &[3; 4096]).unwrap();
+        // No detached owner: first touch must not clone the allocator.
+        assert_eq!(Arc::as_ptr(&fs.filesystem.extent_allocator), original);
+        let reader = Arc::clone(&fs.filesystem.extent_allocator);
+        let pending = reader.lookup_extents(file.get(), 0, u64::MAX);
+        assert_ne!(pending, before);
+        fs.write_file("/file", 0, &[4; 4096]).unwrap();
+        assert!(!Arc::ptr_eq(&reader, &fs.filesystem.extent_allocator));
+        fs.rollback_transaction().unwrap();
+        assert_eq!(fs.lookup_extents(file.get(), 0, u64::MAX), before);
+        assert_eq!(fs.lookup_extents(sibling.get(), 0, u64::MAX), other);
+        assert_eq!(reader.lookup_extents(file.get(), 0, u64::MAX), pending);
     }
 
     /// Transaction rollback must restore all mutable side ledgers (#5980).

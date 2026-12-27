@@ -239,3 +239,46 @@ Print Assumptions resize_preserves_fixed_and_live_charges.
 Print Assumptions resize_preserves_both_dimensions_and_host_backing.
 Print Assumptions stale_resize_refuses.
 End OptionalResize.
+
+(* One lane's virtual service account. Running work affects ranking but
+   never the durable part of the virtual clock or any worker reservation. *)
+Module RunningPrice.
+Record account := Account { settled : nat; running : nat }.
+Definition base floor a := Nat.max floor (settled a).
+Definition price estimate floor a := base floor a + running a * estimate.
+Definition start floor a := (base floor a, Account (base floor a) (S (running a))).
+Definition finish a cost := Account (settled a + cost) (Nat.pred (running a)).
+
+Theorem start_does_not_export_provisional_price floor a :
+  fst (start floor a) = Nat.max floor (settled a).
+Proof. reflexivity. Qed.
+
+Theorem terminal_charges_exactly_once floor a cost :
+  finish (snd (start floor a)) cost = Account (base floor a + cost) (running a).
+Proof. reflexivity. Qed.
+
+Theorem idle_account_cannot_start_below_floor estimate floor paid :
+  floor <= price estimate floor (Account paid 0).
+Proof. change (floor <= Nat.max floor paid + 0). rewrite Nat.add_0_r. apply Nat.le_max_l. Qed.
+
+Theorem running_charge_is_bounded floor estimate slots a :
+  running a <= slots -> price estimate floor a <= base floor a + slots * estimate.
+Proof.
+  intros Bound. unfold price. apply Nat.add_le_mono_l.
+  apply Nat.mul_le_mono; lia.
+Qed.
+
+Definition choose_wide estimate floor wide peer :=
+  match peer with
+  | None => true
+  | Some a => price estimate floor wide <=? price estimate floor a
+  end.
+
+Example held_wide_loses_to_ready_peer :
+  choose_wide 34 0 (Account 0 1) (Some (Account 2 0)) = false.
+Proof. reflexivity. Qed.
+
+Theorem alone_keeps_width estimate floor wide :
+  choose_wide estimate floor wide None = true.
+Proof. reflexivity. Qed.
+End RunningPrice.

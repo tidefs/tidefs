@@ -147,6 +147,14 @@ enum Command {
 }
 
 fn main() {
+    #[cfg(target_os = "linux")]
+    if std::env::args_os().next().is_some_and(|name| name == "tidefs-io") && std::env::args_os().len() == 1 {
+        if let Err(error) = tidefs_local_object_store::host_io::serve() {
+            eprintln!("tidefs-io: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let cli = Cli::parse();
     output::configure(cli.units);
 

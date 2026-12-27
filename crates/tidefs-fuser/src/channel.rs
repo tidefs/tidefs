@@ -4,7 +4,7 @@ use libc::{c_int, c_void, size_t};
 
 use crate::reply::ReplySender;
 #[cfg(target_os = "linux")]
-use crate::{CompletionReady, CompletionSources};
+use crate::{CompletionReady, CompletionSources, MAX_COMPLETION_FDS_PER_LANE};
 #[cfg(target_os = "linux")]
 use std::time::Instant;
 
@@ -12,7 +12,9 @@ use std::time::Instant;
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum SessionEvent {
     Stop,
-    Kernel,
+    DeviceFault,
+    Kernel(Option<CompletionReady>),
+    Reconsider,
     Completion(CompletionReady),
 }
 
@@ -71,22 +73,62 @@ impl Channel {
     }
 
     #[cfg(target_os = "linux")]
+    #[cfg(test)]
     pub(crate) fn wait_for_event(
         &self,
         stop: Option<BorrowedFd<'_>>,
         sources: CompletionSources<'_>,
-        prefer_kernel: bool,
     ) -> io::Result<SessionEvent> {
-        let mut fds = [stop.map(|fd| fd.as_raw_fd()).unwrap_or(-1), self.0.as_raw_fd(),
-            sources.read.map(|fd| fd.as_raw_fd()).unwrap_or(-1),
-            sources.write.map(|fd| fd.as_raw_fd()).unwrap_or(-1)]
-            .map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
+        self.wait_for_ingress(stop, sources, None)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn wait_for_ingress(
+        &self,
+        stop: Option<BorrowedFd<'_>>,
+        sources: CompletionSources<'_>,
+        // Independent of the filesystem's own deadline: a sibling's release
+        // must never manufacture an expired completion callback.
+        deferred: Option<(bool, Instant)>,
+    ) -> io::Result<SessionEvent> {
+        const WIDTH: usize = MAX_COMPLETION_FDS_PER_LANE;
+        let mut fds = [libc::pollfd { fd: -1, events: libc::POLLIN, revents: 0 }; 3 + 2 * WIDTH];
+        fds[0].fd = stop.map_or(-1, |fd| fd.as_raw_fd());
+        fds[1].fd = self.0.as_raw_fd();
+        // Compact just the live descriptors for poll. Keep their original slot
+        // indices in a bitmap so sparse lanes don't change the callback identity.
+        let base = if let Some(fd) = sources.liveness {
+            fds[2].fd = fd.as_raw_fd();
+            fds[2].events = 0;
+            3
+        } else { 2 };
+        let mut len = base;
+        let mut slots = 0u64;
+        for (index, source) in sources.read.iter().chain(&sources.write).enumerate() {
+            if let Some(fd) = source {
+                fds[len].fd = fd.as_raw_fd();
+                len += 1;
+                slots |= 1 << index;
+            }
+        }
+        // Leave the device registered even when not asking for POLLIN. Poll
+        // still reports ERR/HUP/NVAL, and replies use the same live transport.
+        // A stop fd can shut down the loop, but cannot reopen admission.
+        let read_kernel = !deferred.is_some_and(|(full, _)| full)
+            && !(sources.pause_input && (slots != 0 || sources.deadline.is_some()));
+        if !read_kernel {
+            fds[1].events = 0;
+        }
+        let fds = &mut fds[..len];
         loop {
-            let timeout = sources.deadline.map_or(-1, |deadline| {
-                // Round up without moving the absolute deadline. Linux poll
-                // uses milliseconds and can be interrupted before it expires.
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                remaining.as_nanos().div_ceil(1_000_000).min(c_int::MAX as u128) as c_int
+            let wake = match (sources.deadline, deferred) {
+                (Some(a), Some((_, b))) => Some(a.min(b)),
+                (None, Some((_, b))) => Some(b),
+                (original, None) => original,
+            };
+            let timeout = wake.map_or(-1, |deadline| {
+                let left = deadline.saturating_duration_since(Instant::now());
+                left.as_nanos().div_ceil(1_000_000).min(c_int::MAX as u128) as c_int
             });
             // SAFETY: the live descriptors are borrowed and poll writes only within fds.
             if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) } < 0 {
@@ -96,30 +138,59 @@ impl Channel {
                 }
                 return Err(error);
             }
-            let [stop, kernel, read, write] = fds.map(|fd| fd.revents);
+            let stop = fds[0].revents;
+            let kernel = fds[1].revents;
             if stop & libc::POLLIN != 0 {
                 return Ok(SessionEvent::Stop);
             }
             if stop != 0 {
                 return Err(io::Error::other("FUSE stop descriptor failed"));
             }
-            // Only the existing receive path interprets kernel disconnect or abort.
+            // The session usually asks receive to distinguish disconnect
+            // from abort; a retained receiver cannot be touched here.
             if kernel & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
-                return Ok(SessionEvent::Kernel);
+                return Ok(SessionEvent::DeviceFault);
             }
-            if (read | write) & libc::POLLNVAL != 0 {
-                return Err(io::Error::other("FUSE completion descriptor is invalid"));
-            }
-            let expired = sources.deadline.is_some_and(|deadline| Instant::now() >= deadline);
-            if (expired || read != 0 || write != 0) && !(kernel != 0 && prefer_kernel) {
+            if sources.liveness.is_some() && fds[2].revents != 0 {
                 return Ok(SessionEvent::Completion(CompletionReady {
-                    read: read != 0,
-                    write: write != 0,
-                    expired,
+                    disconnected: true, read: 0, write: 0, expired: false,
                 }));
             }
-            if kernel != 0 {
-                return Ok(SessionEvent::Kernel);
+            let kernel_readable = read_kernel && kernel & libc::POLLIN != 0;
+            let mut candidates = slots;
+            let mut ready = 0u64;
+            for entry in &fds[base..] {
+                let bit = 1u64 << candidates.trailing_zeros();
+                candidates &= candidates - 1;
+                if entry.revents & libc::POLLNVAL != 0 {
+                    return Err(io::Error::other("FUSE completion descriptor is invalid"));
+                }
+                if entry.revents != 0 {
+                    ready |= bit;
+                }
+            }
+            let expired = sources.deadline.is_some_and(|deadline| Instant::now() >= deadline);
+            if kernel_readable && expired {
+                // Settle deadlines before any ingress. Re-poll for readiness:
+                // the callback may remove or replace sources.
+                return Ok(SessionEvent::Completion(CompletionReady {
+                    disconnected: false, read: 0, write: 0, expired: true,
+                }));
+            }
+            let completion = (expired || ready != 0).then_some(CompletionReady {
+                disconnected: false,
+                read: ready as u32,
+                write: (ready >> WIDTH) as u32,
+                expired,
+            });
+            if kernel_readable {
+                return Ok(SessionEvent::Kernel(completion));
+            }
+            if let Some(ready) = completion {
+                return Ok(SessionEvent::Completion(ready));
+            }
+            if deferred.is_some_and(|(_, at)| Instant::now() >= at) {
+                return Ok(SessionEvent::Reconsider);
             }
         }
     }
@@ -191,25 +262,46 @@ mod tests {
     use std::os::unix::net::UnixStream;
 
     #[test]
+    fn a_sibling_reply_is_not_a_disconnect_or_a_local_completion() {
+        let (device, mut kernel) = UnixStream::pair().unwrap();
+        let channel = Channel::new(Arc::new(File::from(OwnedFd::from(device))));
+        let (port, mut peer) = UnixStream::pair().unwrap();
+        let sources = || CompletionSources {
+            liveness: Some(port.as_fd()), ..Default::default()
+        };
+        peer.write_all(&[1]).unwrap();
+        kernel.write_all(&[1]).unwrap();
+        assert_eq!(channel.wait_for_ingress(None, sources(), None).unwrap(), SessionEvent::Kernel(None));
+        drop(peer);
+        assert_eq!(channel.wait_for_ingress(None, sources(), None).unwrap(),
+            SessionEvent::Completion(CompletionReady { disconnected: true, read: 0, write: 0, expired: false }));
+    }
+
+    #[test]
     fn poll_distinguishes_completion_kernel_disconnect_and_stop() {
         let (device, mut kernel) = UnixStream::pair().unwrap();
         let (stop, mut signal_stop) = UnixStream::pair().unwrap();
         let (read, mut read_worker) = UnixStream::pair().unwrap();
         let (write, write_worker) = UnixStream::pair().unwrap();
         let channel = Channel::new(Arc::new(File::from(OwnedFd::from(device))));
-        let sources = || CompletionSources { read: Some(read.as_fd()), write: Some(write.as_fd()), deadline: None };
-        let ready = SessionEvent::Completion(CompletionReady { read: true, write: true, expired: false });
+        let sources = || {
+            let mut sources = CompletionSources::default();
+            sources.read[1] = Some(read.as_fd());
+            sources.write[31] = Some(write.as_fd());
+            sources
+        };
+        let ready = CompletionReady { disconnected: false, read: 1 << 1, write: 1 << 31, expired: false };
 
         read_worker.write_all(b"completion").unwrap();
         drop(write_worker);
-        assert_eq!(channel.wait_for_event(Some(stop.as_fd()), sources(), true).unwrap(), ready);
+        assert_eq!(channel.wait_for_event(Some(stop.as_fd()), sources()).unwrap(),
+            SessionEvent::Completion(ready));
         kernel.write_all(b"request").unwrap();
-        assert_eq!(channel.wait_for_event(None, sources(), false).unwrap(), ready);
-        assert_eq!(channel.wait_for_event(None, sources(), true).unwrap(), SessionEvent::Kernel);
+        assert_eq!(channel.wait_for_event(None, sources()).unwrap(), SessionEvent::Kernel(Some(ready)));
         drop(kernel);
-        assert_eq!(channel.wait_for_event(None, sources(), false).unwrap(), SessionEvent::Kernel);
+        assert_eq!(channel.wait_for_event(None, sources()).unwrap(), SessionEvent::DeviceFault);
         signal_stop.write_all(b"stop").unwrap();
-        assert_eq!(channel.wait_for_event(Some(stop.as_fd()), sources(), false).unwrap(), SessionEvent::Stop);
+        assert_eq!(channel.wait_for_event(Some(stop.as_fd()), sources()).unwrap(), SessionEvent::Stop);
     }
 
     #[test]
@@ -218,18 +310,38 @@ mod tests {
         let (stop, mut signal_stop) = UnixStream::pair().unwrap();
         let (write, _silent_worker) = UnixStream::pair().unwrap();
         let channel = Channel::new(Arc::new(File::from(OwnedFd::from(device))));
-        let sources = || CompletionSources {
-            write: Some(write.as_fd()),
-            deadline: Some(Instant::now()),
-            ..CompletionSources::default()
+        let sources = || {
+            let mut sources = CompletionSources { deadline: Some(Instant::now()), ..Default::default() };
+            sources.write[0] = Some(write.as_fd());
+            sources
         };
-        assert_eq!(channel.wait_for_event(None, sources(), false).unwrap(),
-            SessionEvent::Completion(CompletionReady { read: false, write: false, expired: true }));
+        assert_eq!(channel.wait_for_event(None, sources()).unwrap(),
+            SessionEvent::Completion(CompletionReady { disconnected: false, read: 0, write: 0, expired: true }));
         drop(_silent_worker);
-        assert_eq!(channel.wait_for_event(None, sources(), false).unwrap(),
-            SessionEvent::Completion(CompletionReady { read: false, write: true, expired: true }));
+        assert_eq!(channel.wait_for_event(None, sources()).unwrap(),
+            SessionEvent::Completion(CompletionReady { disconnected: false, read: 0, write: 1, expired: true }));
         signal_stop.write_all(b"stop").unwrap();
-        assert_eq!(channel.wait_for_event(Some(stop.as_fd()), sources(), false).unwrap(), SessionEvent::Stop);
+        assert_eq!(channel.wait_for_event(Some(stop.as_fd()), sources()).unwrap(), SessionEvent::Stop);
+    }
+
+    #[test]
+    fn retained_receiver_masks_input_but_not_completion_or_device_fault() {
+        let (device, mut kernel) = UnixStream::pair().unwrap();
+        let (read, mut worker) = UnixStream::pair().unwrap();
+        let channel = Channel::new(Arc::new(File::from(OwnedFd::from(device))));
+        let sources = || {
+            let mut sources = CompletionSources::default();
+            sources.read[2] = Some(read.as_fd());
+            sources
+        };
+        let paused = Some((true, Instant::now()));
+        kernel.write_all(b"queued").unwrap();
+        assert_eq!(channel.wait_for_ingress(None, sources(), paused).unwrap(), SessionEvent::Reconsider);
+        worker.write_all(b"terminal").unwrap();
+        assert_eq!(channel.wait_for_ingress(None, sources(), paused).unwrap(),
+            SessionEvent::Completion(CompletionReady { disconnected: false, read: 1 << 2, write: 0, expired: false }));
+        drop(kernel);
+        assert_eq!(channel.wait_for_ingress(None, sources(), paused).unwrap(), SessionEvent::DeviceFault);
     }
 
 }

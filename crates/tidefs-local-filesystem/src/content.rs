@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+#[cfg(target_os = "linux")]
+#[path = "content_hosted_read.rs"]
+pub(super) mod hosted_read;
+
 use std::collections::{BTreeMap, HashMap};
 use std::convert::TryFrom;
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::vec;
 
 use rayon::prelude::*;
@@ -14,7 +18,7 @@ use tidefs_local_object_store::pool::{
     PlacementReceipt, PoolStoreMut, PreparedMemberMetadata, PreparedMemberReads, PrepublicationLeaf, PrepublicationParent, PreparedMirrorMetadata, RawProtectionIdentity, RawReceiptIdentity,
     DETACHED_MEMBER_METADATA_LIMIT,
 };
-use tidefs_local_object_store::worker_budget::{WorkerBudget, WorkerPermit};
+use tidefs_local_object_store::worker_budget::WorkerBudget;
 use tidefs_local_object_store::DeviceIoClass;
 use tidefs_local_object_store::Pool;
 use tidefs_local_object_store::{
@@ -393,7 +397,7 @@ pub(crate) struct WriteChunkedContentPatchBatch<'a, S: ContentWriteStore> {
     #[cfg(feature = "quorum-write")]
     pub quorum_store: Option<&'a mut tidefs_quorum_write_runtime::QuorumObjectStore>,
     pub compression_policy: &'a ContentCompressionPolicy,
-    pub workers: Option<&'a mut WriteChunkWorkers>,
+    pub workers: Option<&'a mut WriteChunkLimits>,
 }
 
 pub(crate) struct PunchHoleContent<'a, S: ContentWriteStore> {
@@ -473,6 +477,16 @@ fn read_mounted_inline_content_scrub_block(
         key,
         "mounted content scrub authority missing inline content object",
     )?;
+    verify_scrub_inline(inode_id, record, key, encoded, receipt)
+}
+
+pub(crate) fn verify_scrub_inline(
+    inode_id: InodeId, record: &InodeRecord, key: ObjectKey,
+    encoded: Vec<u8>, receipt: Option<PlacementReceipt>,
+) -> Result<MountedContentScrubRead> {
+    if record.inode_id != inode_id {
+        return Err(FileSystemError::CorruptState { reason: "mounted scrub inode mismatch" });
+    }
     let placement_evidence =
         mounted_scrub_placement_evidence(receipt.as_ref(), key, inode_id.get(), None)?;
     let (checksum_body, expected) = split_inline_checksum(&encoded)?;
@@ -599,7 +613,9 @@ pub(crate) fn verify_scrub_chunk(
 
     // The checksum used by the report was calculated over this exact
     // encoded slice. Preserve that comparison without hashing it twice.
-    let validated = try_decode_checked_chunk(inode_id, chunk_ref, encoded, canonical)?;
+    let validated = try_decode_checked_chunk(
+        &WorkerBudget::unlimited(), inode_id, chunk_ref, encoded, canonical,
+    )?;
     let (chunk, resolved_via_dedup) = validated.ok_or(FileSystemError::CorruptState {
         reason: "mounted content scrub authority chunk decode mismatch",
     })?;
@@ -1046,39 +1062,6 @@ impl PublicationChunkEvidence {
             Self::remember(&mut self.verified, key, reference, witness);
         }
         Ok(())
-    }
-}
-
-#[derive(Debug)]
-pub(crate) struct ContentVerificationWorkers {
-    budget: WorkerBudget,
-    pool: std::sync::OnceLock<Option<rayon::ThreadPool>>,
-}
-
-impl ContentVerificationWorkers {
-    pub(crate) fn new(budget: WorkerBudget) -> Self {
-        Self {
-            budget,
-            pool: std::sync::OnceLock::new(),
-        }
-    }
-
-    pub(crate) fn admit(&self) -> Option<(&rayon::ThreadPool, WorkerPermit)> {
-        let permit = self.budget.try_reserve(2)?;
-        let pool = self
-            .pool
-            .get_or_init(|| {
-                if std::thread::available_parallelism().ok()?.get() < 2 {
-                    return None;
-                }
-                rayon::ThreadPoolBuilder::new()
-                    .num_threads(2)
-                    .thread_name(|id| format!("tidefs-content-verify-{id}"))
-                    .build()
-                    .ok()
-            })
-            .as_ref()?;
-        Some((pool, permit))
     }
 }
 
@@ -1835,7 +1818,6 @@ impl<'a> MountedContentReadAuthority<'a> {
     pub(crate) fn verify_recovered_chunks(
         &self,
         manifest: &ContentManifestObject,
-        workers: &ContentVerificationWorkers,
         read: RecoveredChunkRead,
     ) -> Result<()> {
         let allow_body_recovery = matches!(read, RecoveredChunkRead::ReadOnlyFileBody);
@@ -1848,15 +1830,15 @@ impl<'a> MountedContentReadAuthority<'a> {
         if allow_body_recovery || manifest.file_size < 8 * 1024 * 1024 {
             return manifest.chunks.iter().try_for_each(check);
         }
-        let Some((workers, _permit)) = workers.admit() else {
+        if !self.pool.worker_budget().verification_configured() {
             return manifest.chunks.iter().try_for_each(check);
-        };
+        }
         // At most eight selected records and 2 MiB of pinned raw bytes.
         // Take unsupported or failed windows through the exact original path
         // to retain its history/repair rules and first error in manifest order.
         let wave_len = (1024 * 1024 / manifest.chunk_size as usize).clamp(1, 8);
         for wave in manifest.chunks.chunks(wave_len) {
-            if !self.try_verify_recovered_window(manifest.inode_id, wave, workers) {
+            if !self.try_verify_recovered_window(manifest.inode_id, wave) {
                 wave.iter().try_for_each(check)?;
             }
         }
@@ -1867,7 +1849,6 @@ impl<'a> MountedContentReadAuthority<'a> {
         &self,
         inode: InodeId,
         wave: &[ContentChunkRef],
-        workers: &rayon::ThreadPool,
     ) -> bool {
         let chunks: Vec<_> = wave.iter().filter(|chunk| !chunk.is_hole()).collect();
         if chunks.len() < 2 {
@@ -1886,13 +1867,18 @@ impl<'a> MountedContentReadAuthority<'a> {
         let Ok(Some(plan)) = self.pool.prepare_member_reads(&keys) else {
             return false;
         };
-        plan.read_map(Some(workers), |i, bytes, _receipt| {
-            // Some policy layouts need a second current Pool read. Worker
-            // threads never enter Pool ownership: redirects fall back.
-            try_validate_chunk_bytes_with_get(inode, chunks[i], &bytes, |_| Ok(None))
+        // Recovery has no imported member authority. Finish the checked
+        // positioned reads here; workers see only the exact owned bytes.
+        let Some(rows) = plan.read(None) else { return false; };
+        let Some(bytes) = rows.into_iter().map(std::result::Result::ok).collect::<Option<Vec<_>>>()
+            else { return false; };
+        let valid = |(index, body): (usize, &Vec<u8>)| {
+            try_validate_chunk_bytes_with_get(inode, chunks[index], body, |_| Ok(None))
                 .is_ok_and(|chunk| chunk.is_some())
-        })
-        .is_some_and(|rows| rows.into_iter().all(|row| matches!(row, Ok(true))))
+        };
+        tidefs_local_object_store::primitives::verify_windows(self.pool.worker_budget(), 2, || {
+            bytes.par_iter().enumerate().all(valid)
+        }).unwrap_or_else(|| bytes.iter().enumerate().all(valid))
     }
 
     fn read_chunk_with_redirect(
@@ -1914,12 +1900,15 @@ impl<'a> MountedContentReadAuthority<'a> {
         }
 
         let (bytes, checksum) = self.read_stored_chunk_with_checksum(inode_id, chunk_ref, serve_file)?;
-        if checksum.unwrap_or_else(|| checksum64(&bytes)) != chunk_ref.checksum {
+        let budget = self.pool.worker_budget();
+        if checksum.unwrap_or_else(|| {
+            tidefs_local_object_store::primitives::checksum(budget, bytes.len(), || checksum64(&bytes))
+        }) != chunk_ref.checksum {
             return Err(FileSystemError::CorruptState {
                 reason: "Pool-authorized content chunk checksum or decode mismatch",
             });
         }
-        try_decode_checked_chunk(inode_id, chunk_ref, &bytes, |canonical_key| {
+        try_decode_checked_chunk(budget, inode_id, chunk_ref, &bytes, |canonical_key| {
             Ok(self
                 .read_current_object(canonical_key)?
                 .map(|(canonical, _receipt)| canonical))
@@ -2171,10 +2160,6 @@ impl MemberReadPlan {
             Some(read)
         };
         Ok(Some(Self { manifest, read, offset, len }))
-    }
-
-    pub(crate) fn has_parallel_payloads(&self) -> bool {
-        self.manifest.chunks.iter().filter(|row| !row.is_hole()).nth(1).is_some()
     }
 
     pub(crate) fn read(self, workers: Option<&rayon::ThreadPool>) -> Result<Option<Vec<u8>>> {
@@ -2588,7 +2573,9 @@ pub(crate) fn try_validate_chunk_bytes_with_get(
     if checksum64(raw_bytes) != chunk_ref.checksum {
         return Ok(None);
     }
-    try_decode_checked_chunk(inode_id, chunk_ref, raw_bytes, read_canonical)
+    try_decode_checked_chunk(
+        &WorkerBudget::unlimited(), inode_id, chunk_ref, raw_bytes, read_canonical,
+    )
 }
 
 // Own the verified frame until its requested range has been copied.
@@ -2619,7 +2606,30 @@ fn decode_plain_member_chunk<'a>(
         .then_some(frame.payload)
 }
 
+/// Decode the size-prefixed filesystem LZ4 payload directly into a
+/// caller-funded final backing. The checked manifest sets the output size.
+#[cfg(target_os = "linux")]
+fn decode_lz4_chunk_into(payload: &[u8], output: &mut [u8]) -> std::io::Result<usize> {
+    #[cfg(feature = "data-policy")]
+    {
+        use std::io::ErrorKind::InvalidData;
+        let length = u32::try_from(output.len()).map_err(|_| InvalidData)?;
+        let (declared, block) = payload.split_at_checked(4).ok_or(InvalidData)?;
+        if length == 0 || declared != length.to_le_bytes() { return Err(InvalidData.into()); }
+        let produced = lz4_flex::block::decompress_into(block, output)
+            .map_err(|error| std::io::Error::new(InvalidData, error))?;
+        if produced != output.len() { return Err(InvalidData.into()); }
+        Ok(produced)
+    }
+    #[cfg(not(feature = "data-policy"))]
+    {
+        let _ = (payload, output);
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+}
+
 fn try_decode_checked_chunk(
+    budget: &WorkerBudget,
     inode_id: InodeId,
     chunk_ref: &ContentChunkRef,
     raw_bytes: &[u8],
@@ -2640,11 +2650,13 @@ fn try_decode_checked_chunk(
     } else {
         (raw_bytes, false)
     };
-    let Ok(chunk) = crate::encoding::decode_content_chunk_exact(chunk_bytes, chunk_ref.len) else {
+    let Ok(chunk) = crate::encoding::decode_content_chunk_admitted(budget, chunk_bytes, chunk_ref.len) else {
         return Ok(None);
     };
     if let Some(canonical_key) = resolved_canonical_key {
-        let fingerprint = crate::encoding::compute_content_fingerprint(&chunk.bytes);
+        let fingerprint = tidefs_local_object_store::primitives::checksum(budget, chunk.bytes.len(), || {
+            crate::encoding::compute_content_fingerprint(&chunk.bytes)
+        });
         if content_dedup_object_key(&fingerprint) != canonical_key {
             return Ok(None);
         }
@@ -2938,7 +2950,9 @@ fn encode_new_canonical_chunk<S: ContentWriteStore>(
     compression_policy: &ContentCompressionPolicy,
     #[cfg(feature = "quorum-write")] replicate_to_quorum: bool,
 ) -> Result<Vec<u8>> {
-    let encoded = encode_content_chunk(record, chunk_index, chunk_bytes, compression_policy)?;
+    let encoded = crate::encoding::encode_content_chunk_with_budget(
+        store.raw_store().worker_budget(), record, chunk_index, chunk_bytes, compression_policy,
+    )?;
     let _ = store.put_with_receipt(canonical_key, &encoded)?;
     #[cfg(feature = "quorum-write")]
     if replicate_to_quorum {
@@ -2989,7 +3003,9 @@ fn encode_chunk_with_dedup<S: ContentWriteStore>(
     compression_policy: &ContentCompressionPolicy,
 ) -> Result<Vec<u8>> {
     if !dedup_enabled {
-        return encode_content_chunk(record, chunk_index, chunk_bytes, compression_policy);
+        return crate::encoding::encode_content_chunk_with_budget(
+            _store.raw_store().worker_budget(), record, chunk_index, chunk_bytes, compression_policy,
+        );
     }
 
     #[cfg(not(feature = "data-policy"))]
@@ -3000,7 +3016,11 @@ fn encode_chunk_with_dedup<S: ContentWriteStore>(
 
     #[cfg(feature = "data-policy")]
     {
-        let fingerprint = crate::encoding::compute_content_fingerprint(chunk_bytes);
+        let fingerprint = tidefs_local_object_store::primitives::checksum(
+            _store.raw_store().worker_budget(), chunk_bytes.len(), || {
+                crate::encoding::compute_content_fingerprint(chunk_bytes)
+            },
+        );
         let hash = fingerprint.as_dedup_hash();
         let canonical_key = crate::object_keys::content_dedup_object_key(&fingerprint);
         let mut canonical_read_error = None;
@@ -3580,98 +3600,45 @@ fn write_inline_sparse_patch_batch<S: ContentWriteStore>(
     )
 }
 
-// Owned by the imported Pool, not by each dataset. A caller already holds
-// the shared owner, so at most one complete image per Pool enters this lane.
+// This stores only the limits. The admitted encode burst uses the same
+// Pool and node budget as the other transforms.
 const WRITE_WORK_ITEMS: usize = 2 * tidefs_dataset_properties::MAX_WRITE_WORKERS as usize;
 
-#[derive(Debug)]
-pub(crate) struct WriteChunkWorkers {
+#[derive(Clone, Debug)]
+pub(crate) struct WriteChunkLimits {
     available: usize,
     budget: WorkerBudget,
     node_limit: usize,
     pool_limit: usize,
-    executor: Option<rayon::ThreadPool>,
-    threads: Vec<JoinHandle<()>>,
 }
 
-impl WriteChunkWorkers {
+impl WriteChunkLimits {
     pub(crate) fn with_budget(budget: WorkerBudget) -> Self {
         Self {
             budget,
             available: thread::available_parallelism().map_or(1, usize::from),
             node_limit: usize::from(tidefs_dataset_properties::MAX_WRITE_WORKERS),
             pool_limit: usize::from(tidefs_dataset_properties::DEFAULT_WRITE_WORKERS),
-            executor: None,
-            threads: Vec::new(),
         }
     }
 
     pub(crate) fn set_node_limit(&mut self, node_limit: Option<u8>) {
         let max = tidefs_dataset_properties::MAX_WRITE_WORKERS;
         self.node_limit = usize::from(node_limit.unwrap_or(max).min(max));
-        self.enforce_limit();
     }
 
     pub(crate) fn set_pool_limit(&mut self, pool_limit: u64) {
         self.pool_limit =
             pool_limit.min(u64::from(tidefs_dataset_properties::MAX_WRITE_WORKERS)) as usize;
-        self.enforce_limit();
     }
 
     fn ceiling(&self) -> usize {
         self.budget.limit(self.pool_limit.min(self.node_limit).min(self.available))
     }
 
-    fn enforce_limit(&mut self) {
-        if self.threads.len() > self.ceiling() {
-            self.stop();
-        }
-    }
-
-    fn stop(&mut self) {
-        // Never start a replacement lane while the retired workers remain
-        // alive. All work has joined before the owner can call this method.
-        drop(self.executor.take());
-        for worker in self.threads.drain(..) {
-            let _ = worker.join();
-        }
-    }
-
-    fn prepare<T>(
-        &mut self,
-        ready_chunks: usize,
-        prepare: impl FnOnce(&rayon::ThreadPool) -> T,
-    ) -> Option<T> {
-        let target = (ready_chunks.min(WRITE_WORK_ITEMS) / 2).min(self.ceiling());
-        if target < 2 {
-            return None;
-        }
-        let _permit = self.budget.try_reserve(target.max(self.threads.len()))?;
-        if self.threads.len() < target {
-            self.stop();
-            let executor = rayon::ThreadPoolBuilder::new()
-                .num_threads(target)
-                .spawn_handler(|worker| {
-                    self.threads.push(
-                        thread::Builder::new()
-                            .name(format!("tidefs-write-{}", worker.index()))
-                            .spawn(|| worker.run())?,
-                    );
-                    Ok(())
-                })
-                .build();
-            match executor {
-                Ok(executor) => self.executor = Some(executor),
-                Err(_) => self.stop(),
-            }
-        }
-        self.executor.as_ref().map(prepare)
-    }
-}
-
-impl Drop for WriteChunkWorkers {
-    fn drop(&mut self) {
-        self.stop();
+    fn prepare<T: Send>(&self, ready_chunks: usize, prepare: impl FnOnce() -> T + Send) -> Option<T> {
+        let width = (ready_chunks.min(WRITE_WORK_ITEMS) / 2).min(self.ceiling());
+        tidefs_local_object_store::primitives::encode_windows(&self.budget, width, prepare)
     }
 }
 
@@ -3682,7 +3649,15 @@ struct PreparedChunk {
     len: u32,
 }
 
+#[cfg(target_os = "linux")]
+#[path = "content_hosted_write.rs"]
+mod hosted_write;
+#[cfg(target_os = "linux")]
+pub(super) use hosted_write::{BaseRead, BaseStep, PostedPatch};
+
 pub(crate) struct PreparedFileChunks {
+    #[cfg(target_os = "linux")]
+    installed: Option<hosted_write::InstalledPatch>,
     batch: Vec<PreparedChunk>,
     zero_chunks: Vec<u64>,
     predecessors: Option<(ChunkPredecessorProof, Option<ChunkPredecessorProof>)>,
@@ -3793,7 +3768,7 @@ pub(crate) enum PredecessorChunkPayload {
     Owned(Vec<u8>),
     Leased(PreparedMemberReads),
     Mirror(Box<PreparedMirrorMetadata>),
-    VerifiedMirror(Vec<u8>),
+    VerifiedSeed(Vec<u8>),
 }
 
 impl CapturedChunkPredecessor {
@@ -3817,7 +3792,7 @@ impl CapturedChunkPredecessor {
             Self::Hole { .. } => Ok(Some(self)),
             Self::Materialized { reference, birth, payload } => {
                 let Some(bytes) = payload.decode(inode, &reference)? else { return Ok(None); };
-                Ok(Some(Self::Materialized { reference, birth, payload: PredecessorChunkPayload::VerifiedMirror(bytes) }))
+                Ok(Some(Self::Materialized { reference, birth, payload: PredecessorChunkPayload::VerifiedSeed(bytes) }))
             }
             Self::Replaced { .. } => Ok(None),
         }
@@ -3837,7 +3812,7 @@ impl PredecessorChunkPayload {
     fn read(self, reference: &ContentChunkRef) -> Result<Option<Vec<u8>>> {
         match self {
             Self::Owned(bytes) => Ok(Some(bytes)),
-            Self::VerifiedMirror(_) => unreachable!("verified seed is already decoded"),
+            Self::VerifiedSeed(_) => unreachable!("verified seed is already decoded"),
             Self::Mirror(read) => Ok(read.read_with_receipt().and_then(|(bytes, receipt)| {
                 (receipt.generation == reference.placement_receipt_generation
                     && bytes.starts_with(&CONTENT_CHUNK_MAGIC)
@@ -3853,7 +3828,7 @@ impl PredecessorChunkPayload {
     }
 
     fn decode(self, inode: InodeId, reference: &ContentChunkRef) -> Result<Option<Vec<u8>>> {
-        if let Self::VerifiedMirror(bytes) = self {
+        if let Self::VerifiedSeed(bytes) = self {
             return Ok(Some(bytes));
         }
         let speculative = matches!(self, Self::Mirror(_));
@@ -3877,8 +3852,27 @@ impl PreparedFileChunks {
         tail: Option<CapturedChunkPredecessor>,
         policy: &ContentCompressionPolicy,
         overwrite: bool,
+        workers: &WriteChunkLimits,
     ) -> Result<Option<Self>> {
         let grain = content_chunk_size();
+        // A single, complete pinned new image has the same ordered sparse
+        // encoding as a guarded full-file write. Never submit the seed or
+        // overwrite paths to a batch that can omit allocated zero rows.
+        if !overwrite && tail.is_none() && record.size > 3 * u64::from(grain) {
+            let mut probe = extents.clone();
+            if let Some((0, data)) = probe.next() {
+                if data.len() as u64 == record.size && probe.next().is_none() {
+                    if let Some(batch) = workers.prepare(data.len().div_ceil(grain as usize), || {
+                        prepare_complete_sparse_batch(record, data, policy)
+                    }) {
+                        return Ok(Some(Self { batch: batch?, zero_chunks: Vec::new(),
+                            predecessors: None, retained_manifest: None,
+                            #[cfg(target_os = "linux")] installed: None,
+                        }));
+                    }
+                }
+            }
+        }
         let chunk_size = u64::from(grain);
         let mut batch = Vec::new();
         let mut zero_chunks = Vec::new();
@@ -3929,7 +3923,7 @@ impl PreparedFileChunks {
             let sparse = !is_tail || predecessor.as_ref().is_some_and(|tail| matches!(&tail.source, ChunkPredecessorSource::Hole));
             let zero = sparse && chunk.iter().all(|&byte| byte == 0);
             if !zero || overwrite {
-                let prepared = match prepare_encoded_chunk(record, index, chunk, policy) {
+                let prepared = match prepare_encoded_chunk(&workers.budget, record, index, chunk, policy) {
                     // The guarded writer can skip an unallocated zero without
                     // invoking the codec. Leave that decision to it on error.
                     Err(_) if zero => return Ok(None),
@@ -3944,7 +3938,11 @@ impl PreparedFileChunks {
             }
             index += 1;
         }
-        Ok(Some(Self { batch, zero_chunks, predecessors: predecessor.map(|tail| (tail, None)), retained_manifest: None }))
+        Ok(Some(Self {
+            batch, zero_chunks, predecessors: predecessor.map(|tail| (tail, None)), retained_manifest: None,
+            #[cfg(target_os = "linux")]
+            installed: None,
+        }))
     }
 
     pub(crate) fn encode_pair<'a>(
@@ -3954,9 +3952,12 @@ impl PreparedFileChunks {
         right: CapturedChunkPredecessor,
         extents: impl Iterator<Item = (u64, &'a [u8])> + Clone,
         policy: &ContentCompressionPolicy,
+        workers: &WriteChunkLimits,
     ) -> Result<Option<Self>> {
         let mut prepared = Self {
             batch: Vec::new(), zero_chunks: Vec::new(),
+            #[cfg(target_os = "linux")]
+            installed: None,
             predecessors: None,
             retained_manifest: None,
         };
@@ -3977,7 +3978,7 @@ impl PreparedFileChunks {
             };
             start.div_ceil(stride)..full_end
         }).filter(|index| !pair.contains(index)).peekable();
-        let mut encode = |chunk| prepared.push_partial_chunk(record, chunk, extents.clone(), policy);
+        let mut encode = |chunk| prepared.push_partial_chunk(record, chunk, extents.clone(), policy, workers);
         let mut proofs = [None, None];
         for (proof, captured) in proofs.iter_mut().zip([left, right]) {
             while let Some(index) = replacements.next_if(|&index| index < captured.index()) {
@@ -4024,6 +4025,7 @@ impl PreparedFileChunks {
         predecessor: CapturedChunkPredecessor,
         extents: impl Iterator<Item = (u64, &'a [u8])>,
         policy: &ContentCompressionPolicy,
+        workers: &WriteChunkLimits,
     ) -> Result<Option<ChunkPredecessorProof>> {
         let grain = content_chunk_size();
         let index = predecessor.index();
@@ -4053,7 +4055,7 @@ impl PreparedFileChunks {
             &image
         };
         let zero = !matches!(source, ChunkPredecessorSource::Materialized(..)) && chunk.iter().all(|&byte| byte == 0);
-        let prepared = match prepare_encoded_chunk(record, index, chunk, policy) {
+        let prepared = match prepare_encoded_chunk(&workers.budget, record, index, chunk, policy) {
             Err(_) if zero => return Ok(None),
             encoded => encoded?,
         };
@@ -4064,12 +4066,15 @@ impl PreparedFileChunks {
         Ok(Some(ChunkPredecessorProof { index, source }))
     }
 
+    fn materialized_chunk(old: &ContentManifestObject, zeros: &[u64], index: u64) -> bool {
+        zeros.binary_search(&index).is_err()
+            || find_chunk_in_manifest(old, index).is_some_and(|chunk| !chunk.is_hole())
+    }
+
     fn omit_zeros_over_holes(&mut self, old: &ContentManifestObject) {
-        if self.zero_chunks.is_empty() {
-            return;
+        if !self.zero_chunks.is_empty() {
+            self.batch.retain(|row| Self::materialized_chunk(old, &self.zero_chunks, row.index));
         }
-        self.batch.retain(|row| self.zero_chunks.binary_search(&row.index).is_err()
-            || find_chunk_in_manifest(old, row.index).is_some_and(|chunk| !chunk.is_hole()));
     }
 }
 
@@ -4089,7 +4094,9 @@ fn prepare_complete_sparse_batch(
             .enumerate()
             .map(|(slot, chunk)| {
                 let index = (group_index * WRITE_WORK_ITEMS + slot) as u64;
-                prepare_complete_sparse_chunk(record, index, chunk, compression_policy)
+                // This worker already owns the gang debit. No nested
+                // single-chunk burst can compete for the same headroom.
+                prepare_complete_sparse_chunk(&WorkerBudget::unlimited(), record, index, chunk, compression_policy)
             })
             .collect();
         // Indexed collect retains input order even when a later job finishes
@@ -4104,6 +4111,7 @@ fn prepare_complete_sparse_batch(
 }
 
 fn prepare_complete_sparse_chunk(
+    budget: &WorkerBudget,
     record: &InodeRecord,
     index: u64,
     bytes: &[u8],
@@ -4112,41 +4120,46 @@ fn prepare_complete_sparse_chunk(
     if bytes.iter().all(|&byte| byte == 0) {
         return Ok(None);
     }
-    prepare_encoded_chunk(record, index, bytes, compression_policy).map(Some)
+    prepare_encoded_chunk(budget, record, index, bytes, compression_policy).map(Some)
 }
 
 fn prepare_encoded_chunk(
+    budget: &WorkerBudget,
     record: &InodeRecord,
     index: u64,
     bytes: &[u8],
     compression_policy: &ContentCompressionPolicy,
 ) -> Result<PreparedChunk> {
-    let encoded = encode_content_chunk(record, index, bytes, compression_policy)?;
+    let encoded = crate::encoding::encode_content_chunk_with_budget(budget, record, index, bytes, compression_policy)?;
     let key = content_chunk_object_key_for_version(record.inode_id, record.data_version, index);
     Ok(PreparedChunk { key, encoded, index, len: bytes.len() as u32 })
 }
 
-fn sparse_manifest_with_placement(
+impl PreparedChunk {
+    fn placed(&self, record: &InodeRecord, leaf: &PrepublicationLeaf) -> ContentChunkRef {
+        ContentChunkRef {
+            chunk_index: self.index,
+            data_version: record.data_version,
+            len: self.len,
+            checksum: leaf.checksum,
+            placement_receipt_generation: leaf.generation,
+        }
+    }
+}
+
+fn sparse_manifest_with_placement<'a>(
     grain: u32,
     record: &InodeRecord,
     mut chunks: BTreeMap<u64, ContentChunkRef>,
-    prepared: &[PreparedChunk],
+    prepared: impl IntoIterator<Item = &'a PreparedChunk>,
     leaves: &[PrepublicationLeaf],
 ) -> ContentManifestObject {
-    assert_eq!(leaves.len(), prepared.len());
-    for (chunk, leaf) in prepared.iter().zip(leaves) {
-        let chunk_index = chunk.index;
-        chunks.insert(
-            chunk_index,
-            ContentChunkRef {
-                chunk_index,
-                data_version: record.data_version,
-                len: chunk.len,
-                checksum: leaf.checksum,
-                placement_receipt_generation: leaf.generation,
-            },
-        );
+    let mut leaves = leaves.iter();
+    for chunk in prepared {
+        let leaf = leaves.next().expect("every materialized row has one placement");
+        chunks.insert(chunk.index, chunk.placed(record, leaf));
     }
+    assert!(leaves.next().is_none(), "unused chunk placement");
     ContentManifestObject {
         inode_id: record.inode_id,
         data_version: record.data_version,
@@ -4165,13 +4178,14 @@ pub(crate) struct PreparedSmallFile {
 
 impl PreparedSmallFile {
     pub(crate) fn new(
+        workers: &WriteChunkLimits,
         record: InodeRecord,
         bytes: &[u8],
         compression_policy: &ContentCompressionPolicy,
     ) -> Result<Self> {
         debug_assert_eq!(record.size, bytes.len() as u64);
         debug_assert!(record.size <= u64::from(content_chunk_size()));
-        let chunk = prepare_complete_sparse_chunk(&record, 0, bytes, compression_policy)?;
+        let chunk = prepare_complete_sparse_chunk(&workers.budget, &record, 0, bytes, compression_policy)?;
         Ok(Self { record, chunk })
     }
 
@@ -4180,45 +4194,56 @@ impl PreparedSmallFile {
     }
 }
 
-impl FilesystemContentWriteStore<PoolStoreMut<'_>> {
-    pub(crate) fn seal_small_files(
-        &mut self,
-        files: &[PreparedSmallFile],
-    ) -> Result<Vec<ContentWriteOutcome>> {
+struct SmallFilePlan<'a> {
+    leaves: Vec<(ObjectKey, &'a [u8])>,
+    parents: Vec<PrepublicationParent>,
+    files: &'a [PreparedSmallFile],
+}
+
+impl<'a> SmallFilePlan<'a> {
+    fn new(scope: FilesystemObjectKeyspace, files: &'a [PreparedSmallFile]) -> Self {
         let mut leaves = Vec::with_capacity(files.len());
         let mut parents = Vec::with_capacity(files.len());
         for file in files {
             let start = leaves.len();
             if let Some(chunk) = &file.chunk {
-                leaves.push((self.keyspace.scope(chunk.key), chunk.encoded.as_slice()));
+                leaves.push((scope.scope(chunk.key), chunk.encoded.as_slice()));
             }
             parents.push(PrepublicationParent {
-                key: self.keyspace.scope(content_object_key_for_version(
+                key: scope.scope(content_object_key_for_version(
                     file.record.inode_id,
                     file.record.data_version,
                 )),
                 leaves: start..leaves.len(),
             });
         }
-        let mut manifests = Vec::with_capacity(files.len());
-        let receipts = self.inner.put_prepublication_data_with_parents(
-            &leaves,
-            &parents,
-            |index, leaves| {
-                let file = &files[index];
-                let manifest = sparse_manifest_with_placement(
-                    content_chunk_size(),
-                    &file.record,
-                    BTreeMap::new(),
-                    file.chunk.as_slice(),
-                    leaves,
-                );
-                let bytes = encode_content_manifest_sparse(&manifest);
-                manifests.push(manifest);
-                bytes
-            },
-        )?;
-        if receipts.len() != files.len()
+        Self { leaves, parents, files }
+    }
+
+    fn encode_parent(&self, manifests: &mut Vec<ContentManifestObject>,
+        index: usize, leaves: &[PrepublicationLeaf],
+    ) -> Vec<u8> {
+        let file = &self.files[index];
+        let manifest = sparse_manifest_with_placement(
+            content_chunk_size(), &file.record, BTreeMap::new(), file.chunk.as_slice(), leaves,
+        );
+        let bytes = encode_content_manifest_sparse(&manifest);
+        manifests.push(manifest);
+        bytes
+    }
+}
+
+pub(crate) struct SmallFileBindings {
+    parents: Vec<PrepublicationParent>,
+    manifests: Vec<ContentManifestObject>,
+}
+
+impl SmallFileBindings {
+    pub(crate) fn resolve(self, files: &[PreparedSmallFile], receipts: Vec<PlacementReceipt>)
+        -> Result<Vec<ContentWriteOutcome>>
+    {
+        let Self { parents, manifests } = self;
+        if parents.len() != files.len() || receipts.len() != files.len()
             || manifests.len() != files.len()
             || receipts
                 .iter()
@@ -4234,6 +4259,19 @@ impl FilesystemContentWriteStore<PoolStoreMut<'_>> {
             .zip(receipts)
             .map(|(manifest, receipt)| ContentWriteOutcome::chunked(manifest, receipt))
             .collect())
+    }
+}
+
+impl FilesystemContentWriteStore<PoolStoreMut<'_>> {
+    pub(crate) fn seal_small_files(
+        &mut self,
+        files: &[PreparedSmallFile],
+    ) -> Result<Vec<ContentWriteOutcome>> {
+        let plan = SmallFilePlan::new(self.keyspace, files);
+        let mut manifests = Vec::with_capacity(files.len());
+        let receipts = self.inner.put_prepublication_data_with_parents(&plan.leaves, &plan.parents,
+            |index, rows| plan.encode_parent(&mut manifests, index, rows))?;
+        SmallFileBindings { parents: plan.parents, manifests }.resolve(files, receipts)
     }
 }
 
@@ -4281,6 +4319,13 @@ fn publish_sparse_patch_batch<S: ContentWriteStore>(
             &encode_content_manifest_sparse(&manifest),
         );
     }
+    Ok(checked_sparse_outcome(store, record, &chunk_batch, manifest, receipt))
+}
+
+fn checked_sparse_outcome<S: ContentWriteStore>(
+    store: &S, record: &InodeRecord, chunk_batch: &[PreparedChunk],
+    manifest: ContentManifestObject, receipt: PlacementReceipt,
+) -> ContentWriteOutcome {
     let mut outcome = ContentWriteOutcome::chunked(manifest, receipt);
     // Strict Pool batch success means readback verified these exact submitted
     // bytes. The parent used the checksum returned for the same input slot,
@@ -4301,7 +4346,7 @@ fn publish_sparse_patch_batch<S: ContentWriteStore>(
                 .then(|| (store.physical_key(chunk.key), reference.clone(), birth))
         }).collect();
     }
-    Ok(outcome)
+    outcome
 }
 
 fn write_sparse_size_change<S: ContentWriteStore>(
@@ -5055,6 +5100,89 @@ pub(crate) fn patch_covers_chunk(grain: u32, size: u64, index: u64, start: u64, 
     base < size && start <= base && start.saturating_add(len as u64) >= base.saturating_add(grain).min(size)
 }
 
+// Planning and accepting an off-owner transfer must use the same test for
+// inherited rows, including a partially covered historical short tail.
+fn patch_predecessor_matches(
+    predecessor: &MountedPatchPredecessor,
+    old: &ContentManifestObject,
+    record: &InodeRecord,
+    patches: &[ContentOverlayPatch<'_>],
+    prepared: &PreparedFileChunks,
+    current: impl Fn(ObjectKey) -> Option<RawProtectionIdentity>,
+) -> bool {
+    let grain = content_chunk_size();
+    if old.chunk_size != grain {
+        false
+    } else if predecessor.file_size == 0 && old.chunks.is_empty() {
+        prepared.batch.windows(2).all(|pair| pair[0].index < pair[1].index)
+    } else {
+        let size = record.size;
+        let grain_bytes = u64::from(grain);
+        let tail_growth = short_tail_growth(grain, predecessor.file_size, size,
+            patches.iter().map(|patch| (patch.offset, patch.bytes.len())),
+        ).map(|(index, _)| index);
+        // Growth replaces the short tail even when the dirty range
+        // doesn't touch it. Do not select any skipped chunk in between.
+        let mut covered_end = 0;
+        let mut touched = patches.iter().flat_map(|patch| {
+            let first = patch.offset / grain_bytes;
+            let end = patch.offset.saturating_add(patch.bytes.len() as u64).div_ceil(grain_bytes);
+            let range = first.max(covered_end)..end;
+            covered_end = end;
+            range
+        }).peekable();
+        let mut growing_tail = (size > predecessor.file_size && predecessor.file_size % grain_bytes != 0)
+            .then_some(predecessor.file_size / grain_bytes);
+        let replaced = std::iter::from_fn(|| {
+            if let Some(tail) = growing_tail {
+                if touched.peek().is_none_or(|&index| tail <= index) {
+                    growing_tail = None;
+                    if touched.peek() == Some(&tail) {
+                        touched.next();
+                    }
+                    return Some(tail);
+                }
+            }
+            touched.next()
+        });
+        let matches_live = |captured: &ChunkPredecessorProof| match &captured.source {
+            ChunkPredecessorSource::Replaced => patches.iter().any(|patch|
+                patch_covers_chunk(grain, size, captured.index, patch.offset, patch.bytes.len())),
+            ChunkPredecessorSource::Materialized(reference, birth) => {
+                let key = content_chunk_object_key_for_version(predecessor.inode_id, reference.data_version, captured.index);
+                find_chunk_in_manifest(old, captured.index) == Some(reference)
+                    && current(predecessor.keyspace.scope(key)).as_ref() == Some(birth)
+            }
+            ChunkPredecessorSource::Hole => find_chunk_in_manifest(old, captured.index).is_none_or(ContentChunkRef::is_hole),
+        };
+        let exact = match (&prepared.predecessors, patches) {
+            (Some((first, None)), _) if tail_growth == Some(first.index) => matches_live(first),
+            (Some((first, None)), patches) => {
+                let extents = || patches.iter().map(|patch| (patch.offset, patch.bytes.len()));
+                let index = if size > predecessor.file_size {
+                    aligned_growth_with_old_patch(grain, predecessor.file_size, size, extents())
+                        .map(|(index, _)| index)
+                } else {
+                    partial_existing_chunk(grain, predecessor.file_size, size, extents())
+                        .map(|(index, _)| index)
+                };
+                index == Some(first.index) && matches_live(first)
+            }
+            (Some((first, Some(right))), patches) => {
+                partial_chunk_pair(grain, predecessor.file_size, size,
+                    patches.iter().map(|patch| (patch.offset, patch.bytes.len())),
+                ).is_some_and(|(left, last, _)| left == first.index && last == right.index)
+                    && matches_live(first) && matches_live(right)
+            }
+            (None, _) => detached_replacement_bytes(
+                grain, predecessor.file_size, size,
+                patches.iter().map(|patch| (patch.offset, patch.bytes.len())),
+            ).is_some(),
+        };
+        exact && replaced.eq(prepared.batch.iter().map(|row| row.index))
+    }
+}
+
 pub(crate) fn write_mounted_content_with_patch_batch(
     request: WriteChunkedContentPatchBatch<'_, FilesystemContentWriteStore<PoolStoreMut<'_>>>,
     predecessor: &MountedPatchPredecessor,
@@ -5070,88 +5198,28 @@ pub(crate) fn write_mounted_content_with_patch_batch(
             reason: "mounted patch predecessor no longer matches the write authority",
         });
     }
+    #[cfg(target_os = "linux")]
+    if prepared.as_ref().is_some_and(|p| p.installed.is_some())
+        && !matches!(predecessor.layout(), ContentLayout::Chunked(_))
+    {
+        return Err(FileSystemError::CorruptState { reason: "installed patch layout changed" });
+    }
     if let (Some(mut prepared), ContentLayout::Chunked(old)) = (prepared, predecessor.layout()) {
         let grain = content_chunk_size();
-        let inherited = if old.chunk_size != grain {
-            None
-        } else if predecessor.file_size == 0 && old.chunks.is_empty() {
-            Some(BTreeMap::new())
-        } else {
-            let size = request.new_record.size;
-            let grain_bytes = u64::from(grain);
-            let tail_growth = short_tail_growth(grain, predecessor.file_size, size,
-                request.patches.iter().map(|patch| (patch.offset, patch.bytes.len())),
-            ).map(|(index, _)| index);
-            // Growth replaces the short tail even when the dirty range
-            // doesn't touch it. Do not select any skipped chunk in between.
-            let mut covered_end = 0;
-            let mut touched = request.patches.iter().flat_map(|patch| {
-                let first = patch.offset / grain_bytes;
-                let end = patch.offset.saturating_add(patch.bytes.len() as u64).div_ceil(grain_bytes);
-                let range = first.max(covered_end)..end;
-                covered_end = end;
-                range
-            }).peekable();
-            let mut growing_tail = (size > predecessor.file_size && predecessor.file_size % grain_bytes != 0)
-                .then_some(predecessor.file_size / grain_bytes);
-            let replaced = std::iter::from_fn(|| {
-                if let Some(tail) = growing_tail {
-                    if touched.peek().is_none_or(|&index| tail <= index) {
-                        growing_tail = None;
-                        if touched.peek() == Some(&tail) {
-                            touched.next();
-                        }
-                        return Some(tail);
-                    }
-                }
-                touched.next()
-            });
-            let matches_live = |captured: &ChunkPredecessorProof| match &captured.source {
-                ChunkPredecessorSource::Replaced => request.patches.iter().any(|patch|
-                    patch_covers_chunk(grain, size, captured.index, patch.offset, patch.bytes.len())),
-                ChunkPredecessorSource::Materialized(reference, birth) => {
-                    let key = content_chunk_object_key_for_version(predecessor.inode_id, reference.data_version, captured.index);
-                    find_chunk_in_manifest(old, captured.index) == Some(reference)
-                        && request.store.inner.raw_protection_birth(request.store.physical_key(key)).as_ref() == Some(birth)
-                }
-                ChunkPredecessorSource::Hole => find_chunk_in_manifest(old, captured.index).is_none_or(ContentChunkRef::is_hole),
-            };
-            let exact = match (&prepared.predecessors, request.patches) {
-                (Some((first, None)), _) if tail_growth == Some(first.index) => matches_live(first),
-                (Some((first, None)), patches) => {
-                    let extents = || patches.iter().map(|patch| (patch.offset, patch.bytes.len()));
-                    let index = if size > predecessor.file_size {
-                        aligned_growth_with_old_patch(grain, predecessor.file_size, size, extents())
-                            .map(|(index, _)| index)
-                    } else {
-                        partial_existing_chunk(grain, predecessor.file_size, size, extents())
-                            .map(|(index, _)| index)
-                    };
-                    index == Some(first.index) && matches_live(first)
-                }
-                (Some((first, Some(right))), patches) => {
-                    partial_chunk_pair(grain, predecessor.file_size, size,
-                        patches.iter().map(|patch| (patch.offset, patch.bytes.len())),
-                    ).is_some_and(|(left, last, _)| left == first.index && last == right.index)
-                        && matches_live(first) && matches_live(right)
-                }
-                (None, _) => detached_replacement_bytes(
-                    grain, predecessor.file_size, size,
-                    request.patches.iter().map(|patch| (patch.offset, patch.bytes.len())),
-                ).is_some(),
-            };
-            if exact && replaced.eq(prepared.batch.iter().map(|row| row.index)) {
-                // Every replaced row is present. Retain the exact old rows
-                // outside that set and let the publisher seal the new ones.
-                Some(old.chunks.iter()
-                    .filter(|chunk| prepared.batch.binary_search_by_key(&chunk.chunk_index, |row| row.index).is_err())
-                    .map(|chunk| (chunk.chunk_index, chunk.clone()))
-                    .collect())
-            } else {
-                None
+        let exact = patch_predecessor_matches(predecessor, old, request.new_record, request.patches,
+            &prepared, |key| request.store.inner.raw_protection_birth(key));
+        #[cfg(target_os = "linux")]
+        if let Some(installed) = prepared.installed.take() {
+            if !exact {
+                return Err(FileSystemError::CorruptState { reason: "installed patch predecessor changed" });
             }
-        };
-        if let Some(inherited) = inherited {
+            return installed.accept(request, old, prepared);
+        }
+        if exact {
+            // Only the guarded path needs a mutable sparse placement map.
+            let inherited = old.chunks.iter()
+                .filter(|chunk| prepared.batch.binary_search_by_key(&chunk.chunk_index, |row| row.index).is_err())
+                .map(|chunk| (chunk.chunk_index, chunk.clone())).collect();
             prepared.omit_zeros_over_holes(old);
             return publish_sparse_patch_batch(
                 grain,
@@ -5202,8 +5270,8 @@ fn write_chunked_content_with_patch_batch_from_layout<S: ContentWriteStore>(
                 && patch.bytes.len() >= (4 * chunk_size).max(512 * 1024)
             {
                 let ready_chunks = patch.bytes.len().div_ceil(chunk_size);
-                let prepared = workers.and_then(|worker| worker.prepare(ready_chunks, |pool| {
-                    pool.install(|| prepare_complete_sparse_batch(new_record, patch.bytes, compression_policy))
+                let prepared = workers.and_then(|worker| worker.prepare(ready_chunks, || {
+                    prepare_complete_sparse_batch(new_record, patch.bytes, compression_policy)
                 }));
                 if let Some(prepared) = prepared {
                     let batch = prepared?;
@@ -5330,8 +5398,13 @@ pub(crate) fn punch_hole_content<S: ContentWriteStore>(
         &mut tidefs_quorum_write_runtime::QuorumObjectStore,
     >|
      -> Result<ContentChunkRef> {
-        let encoded = encode_content_chunk(new_record, index, bytes, compression_policy)?;
-        let checksum = checksum64(&encoded);
+        let budget = store.raw_store().worker_budget();
+        let encoded = crate::encoding::encode_content_chunk_with_budget(
+            budget, new_record, index, bytes, compression_policy,
+        )?;
+        let checksum = tidefs_local_object_store::primitives::checksum(budget, encoded.len(), || {
+            checksum64(&encoded)
+        });
         let key = content_chunk_object_key_for_version(
             new_record.inode_id,
             new_record.data_version,
@@ -6135,6 +6208,7 @@ mod tests {
             let tail = CapturedChunkPredecessor::Materialized { reference, birth, payload: PredecessorChunkPayload::Owned(encoded) };
             assert!(matches!(PreparedFileChunks::encode(
                 &live, std::iter::once((committed.size, suffix.as_slice())), Some(tail), &ContentCompressionPolicy::default(), true,
+                &fs.write_chunk_workers,
             ), Err(FileSystemError::CorruptState { reason: "invalid predecessor chunk" })));
         }
         assert!(fs.has_buffered_file_state(inode));

@@ -18,3 +18,20 @@ Theorem acceptance_requires_exact_predecessor_and_stable_body predecessor curren
   accept predecessor current state = true -> state = Stable /\ predecessor = current.
 Proof. destruct state; cbn; try discriminate. intros H. split. reflexivity. now apply Nat.eqb_eq. Qed.
 Print Assumptions acceptance_requires_exact_predecessor_and_stable_body.
+
+Module DescriptorPressure.
+(* Descriptor pressure can remove the projection handle but never
+   substitute different bytes for the checked whole request. *)
+Inductive backing := Loan (tag : nat) (nonzero : bool) | Mapping (tag : nat) (nonzero : bool).
+Definition classify b (exact : nat) :=
+  match b with
+  | Loan tag has | Mapping tag has => if tag =? exact then Some has else None
+  end.
+Lemma close_preserves tag has exact :
+  classify (Loan tag has) exact = classify (Mapping tag has) exact.
+Proof. reflexivity. Qed.
+Lemma no_slice tag has exact : tag <> exact -> classify (Mapping tag has) exact = None.
+Proof. intro H. simpl. apply Nat.eqb_neq in H. now rewrite H. Qed.
+Print Assumptions close_preserves.
+Print Assumptions no_slice.
+End DescriptorPressure.

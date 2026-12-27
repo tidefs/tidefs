@@ -2,15 +2,41 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 set -euo pipefail
 if [[ $# -lt 2 || $# -gt 3 || $EUID != 0 ]]; then
-    echo "usage (root on a disposable Linux QA guest): $0 TIDEFSCTL SCRATCH_PARENT [write|barrier|tail|complete-cut|torn-cut]" >&2
+    echo "usage (root on a disposable Linux QA guest): $0 TIDEFSCTL SCRATCH_PARENT [write|barrier|tail|complete-cut|torn-cut|hold-close|hold-error|hold-sync|hold-preseal|hold-rename|hold-rename-cut|hold-rename-marker-error|hold-rename-receipt-cut|hold-mixed|sync-cut|mirror-{hold,write,before-sync,after-sync,tail}-{first,second}|mirror-half-cut|mirror-fsync-handoff[-error|-cut]]" >&2
     exit 2
 fi
+# Keep the instrumented service private, including on an aborted run.
+# Parent namespace and other users' I/O must never see its socket.
+if [[ ${TIDEFS_CLOSE_MNT_NS:-} != "$(readlink /proc/self/ns/mnt)" ]]; then
+    exec unshare --mount --propagation private bash -c '
+        export TIDEFS_CLOSE_MNT_NS=$(readlink /proc/self/ns/mnt)
+        exec bash "$@"' bash "$0" "$@"
+fi
 stage=${3:-write}
+fault_stage=$stage
+mirror_leg=
+sync_end=
+rename_tail=
 case $stage in
     write) injected=S8_INJECTED_PWRITE64 ;;
     barrier) injected=S8_INJECTED_MEMBER_BARRIER ;;
     tail) injected=S8_INJECTED_POST_SYNC_STOP ;;
     complete-cut|torn-cut) injected=S8_INJECTED_CLOSE_CUT ;;
+    hold-close|hold-sync|hold-mixed|sync-cut) injected= ;;
+    hold-preseal|hold-rename|hold-rename-cut) injected=; fault_stage=hold-sync ;;
+    hold-rename-marker-error|hold-rename-receipt-cut)
+        injected=; fault_stage=${stage#hold-}; rename_tail=$fault_stage ;;
+    hold-error) injected=S8_INJECTED_MEMBER_BARRIER ;;
+    mirror-hold-first|mirror-hold-second|mirror-write-first|mirror-write-second|mirror-before-sync-first|mirror-before-sync-second|mirror-after-sync-first|mirror-after-sync-second|mirror-tail-first|mirror-tail-second)
+        injected=
+        case $stage in *-first) mirror_leg=0 ;; *-second) mirror_leg=1 ;; esac
+        fault_stage=${stage#mirror-}
+        fault_stage=${fault_stage%-*}
+        case $fault_stage in hold) fault_stage=hold-close ;; before-sync) fault_stage=barrier ;; esac ;;
+    mirror-half-cut) injected=; mirror_leg=1; fault_stage=half-cut ;;
+    mirror-fsync-handoff|mirror-fsync-handoff-error|mirror-fsync-handoff-cut)
+        injected=; mirror_leg=1
+        case $stage in *-error) sync_end=error ;; *-cut) sync_end=cut ;; *) sync_end=ok ;; esac ;;
     *) echo "unknown member failure stage: $stage" >&2; exit 2 ;;
 esac
 umask 077
@@ -19,35 +45,56 @@ src=$(cd -- "$(dirname -- "$0")" && pwd)
 work=$(mktemp -d -- "$(realpath -- "$2")/close-member.XXXXXXXX")
 mountpoint="$work/mnt"
 member="$work/member.img"
+members=("$member")
+create_layout=()
+if [[ -n "$mirror_leg" ]]; then
+    members+=("$work/member2.img")
+    create_layout=(--redundancy replicated=2)
+fi
 pool="close-member-${work##*.}"
 worker=
-mkdir -- "$mountpoint"
+service=
+mkdir -- "$mountpoint" "$work/runtime"
+test ! -L /run/tidefs
+mkdir -p -- /run/tidefs
+mount --bind "$work/runtime" /run/tidefs
 printf 'evidence: %s\n' "$work"
 ismounted(){
     [[ $(findmnt -rn -M "$mountpoint" -o SOURCE,FSTYPE) == 'tidefs fuse' ]]
 }
 finish(){
     rc=$?; trap - EXIT
+    touch "$work/release"
+    touch "$work/rename-tail-release"
     if [[ -n "$worker" ]]; then
         kill -KILL "$worker" 2>/dev/null || true
         wait "$worker" || true
     fi
+    if [[ -n "$service" ]]; then
+        kill -TERM "$service" 2>/dev/null || true
+        wait "$service" || true
+    fi
     if ismounted; then umount -- "$mountpoint" || rc=1; fi
-    if (( rc == 0 )); then rm -- "$member"; fi
+    umount /run/tidefs || rc=1
+    if (( rc == 0 )); then rm -- "${members[@]}"; fi
     exit "$rc"
 }
 trap finish EXIT
-"${CC:-cc}" -std=c17 -Wall -Wextra -Werror -fPIC -shared -o "$work/fail.so" "$src/fail.c" -ldl
+fault_source=fail.c
+if [[ -n "$sync_end" ]]; then fault_source=sync-fault.c; fi
+"${CC:-cc}" -std=c17 -Wall -Wextra -Werror -fPIC -shared -pthread -o "$work/fail.so" "$src/$fault_source" -ldl
 export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
 test "${#TIDEFS_ROOT_AUTHENTICATION_KEY_HEX}" -eq 64
 mount_tidefs(){
     local phase=$1
     shift
-    if [[ $phase == fault ]]; then
-        env LD_PRELOAD="$work/fail.so" S8_FAULT_MEMBER="$member" S8_FAULT_STAGE="$stage" \
-            "$ctl" pool import "$pool" --foreground --mountpoint "$mountpoint" --devices "$member" >"$work/fault.log" 2>&1 &
+    if [[ $phase == fault && -n "$sync_end" ]]; then
+        # Reject a final fsync on the owner; inject only on the provider.
+        env LD_PRELOAD="$work/fail.so" S8_SYNC_ROLE=owner S8_WORK="$work" S8_SYNC_END="$sync_end" \
+            S8_FAULT_MEMBER="$member" S8_MIRROR_MEMBER="${members[1]}" \
+            "$ctl" pool import "$pool" --foreground --mountpoint "$mountpoint" "$@" --devices "${members[@]}" >"$work/$phase.log" 2>&1 &
     else
-        "$ctl" pool import "$pool" --foreground --mountpoint "$mountpoint" "$@" --devices "$member" >"$work/$phase.log" 2>&1 &
+        "$ctl" pool import "$pool" --foreground --mountpoint "$mountpoint" "$@" --devices "${members[@]}" >"$work/$phase.log" 2>&1 &
     fi
     worker=$!
     for _ in {1..300}; do
@@ -59,21 +106,114 @@ mount_tidefs(){
     test "$(readlink -- "/proc/$worker/exe")" = "$ctl"
 }
 sha256sum "$ctl"
-truncate -s 256M -- "$member"
-timeout 60 "$ctl" pool create --no-mount "$pool" --file-devices --devices "$member" >"$work/create.log"
-mount_tidefs fault
-timeout -k 5 30 python3 "$src/client.py" "$stage" write "$mountpoint" "$worker"
-rc=0; wait "$worker" || rc=$?; worker=
-test "$rc" = 137
-test "$(grep -c '^S8_INJECTED_' "$work/fault.log")" = 1
-grep "^$injected " "$work/fault.log"
-if [[ $stage == tail ]]; then grep -x S8_OBSERVED_POST_SYNC_RANGE "$work/fault.log"; fi
-umount -- "$mountpoint"; ! ismounted
+if [[ -n "$rename_tail" ]]; then
+    command -v b3sum >/dev/null
+    export S8_ARRIVED="$work/arrived" S8_RELEASE="$work/release"
+    export S8_RENAME_SPEC="$work/rename.keys" S8_RENAME_TAIL_ARRIVED="$work/rename-tail-arrived"
+    export S8_RENAME_TAIL_RELEASE="$work/rename-tail-release"
+    unset S8_MIRROR_MEMBER S8_MIRROR_TARGET
+fi
+truncate -s 256M -- "${members[@]}"
+timeout 60 "$ctl" pool create --no-mount "$pool" --file-devices "${create_layout[@]}" --devices "${members[@]}" >"$work/create.log"
+# Production startup clears its environment. Start the real peer explicitly
+# in this namespace; passing LD_PRELOAD through an owner would hide fallback.
+(
+    export LD_PRELOAD="$work/fail.so" S8_FAULT_MEMBER="$member" S8_FAULT_STAGE="$fault_stage"
+    unset S8_MIRROR_MEMBER S8_MIRROR_TARGET
+    if [[ -n "$mirror_leg" ]]; then
+        export S8_MIRROR_MEMBER="${members[1]}" S8_MIRROR_TARGET="$mirror_leg"
+    fi
+    export S8_ARRIVED="$work/arrived" S8_RELEASE="$work/release"
+    if [[ -n "$sync_end" ]]; then
+        export S8_SYNC_ROLE=provider S8_WORK="$work" S8_SYNC_END="$sync_end"
+    fi
+    exec -a tidefs-io "$ctl"
+) >"$work/service.log" 2>&1 &
+service=$!
+for _ in {1..100}; do
+    if [[ -S /run/tidefs/host-io/register ]]; then break; fi
+    kill -0 "$service"
+    sleep .05
+done
+test -S /run/tidefs/host-io/register
 export_owner(){
     timeout -k 5 30 "$ctl" pool export "$pool"
     wait "$worker"; worker=; ! ismounted
 }
+held(){
+    timeout -k 5 35 python3 -I "$src/held.py" "$stage" "$1" "$mountpoint" "$worker" "$pool" "$ctl" "$service" "$work"
+}
+mirror(){
+    timeout -k 5 35 python3 -I "$src/mirror.py" "$stage" "$1" "$mountpoint" "$worker" "$pool" "$ctl" "$service" "$work"
+}
+mirror_fsync(){
+    timeout -k 5 35 python3 -I "$src/mirror-fsync.py" "$stage" "$1" "$mountpoint" "$worker" "$pool" "$ctl" "$service" "$work"
+}
 case "$stage" in
+    hold-*|sync-cut)
+        mount_tidefs seed
+        held seed
+        export_owner ;;
+    mirror-fsync-*)
+        mount_tidefs seed
+        mirror_fsync seed
+        export_owner ;;
+    mirror-*)
+        mount_tidefs seed
+        mirror seed
+        export_owner ;;
+esac
+mount_tidefs fault
+case "$stage" in
+    hold-*|sync-cut) held write ;;
+    mirror-fsync-*) mirror_fsync write ;;
+    mirror-*) mirror write ;;
+    *) timeout -k 5 35 python3 -I "$src/client.py" "$stage" write "$mountpoint" "$worker" "$work" ;;
+esac
+rc=0; wait "$worker" || rc=$?; worker=
+test "$rc" = 137
+touch "$work/release"
+if [[ -n $injected ]]; then
+    test "$(grep -c '^S8_INJECTED_' "$work/service.log")" = 1
+    grep "^$injected " "$work/service.log"
+fi
+if [[ $stage == tail ]]; then grep -x S8_OBSERVED_POST_SYNC_RANGE "$work/service.log"; fi
+umount -- "$mountpoint"; ! ismounted
+# Let the original service consume its outstanding custody and close the
+# claim before cold recovery. Do not mount through a replacement provider.
+for _ in {1..250}; do
+    if ! kill -0 "$service" 2>/dev/null; then break; fi
+    sleep .1
+done
+! kill -0 "$service" 2>/dev/null || exit 1
+wait "$service"; service=
+case "$stage" in
+    hold-rename-marker-error|hold-rename-receipt-cut)
+        mount_tidefs reopen --read-only
+        grep -qw ro < <(findmnt -rn -M "$mountpoint" -o OPTIONS)
+        held verify
+        export_owner
+        mount_tidefs cleanup
+        grep -qw rw < <(findmnt -rn -M "$mountpoint" -o OPTIONS)
+        held cleanup
+        export_owner
+        mount_tidefs final --read-only
+        held final
+        export_owner ;;
+    hold-*|sync-cut)
+        mount_tidefs reopen --read-only
+        held verify
+        export_owner ;;
+    mirror-fsync-*)
+        mount_tidefs reopen --read-only
+        grep -qw ro < <(findmnt -rn -M "$mountpoint" -o OPTIONS)
+        mirror_fsync verify
+        export_owner ;;
+    mirror-*)
+        mount_tidefs reopen --read-only
+        grep -qw ro < <(findmnt -rn -M "$mountpoint" -o OPTIONS)
+        mirror verify
+        export_owner ;;
     complete-cut|torn-cut)
         mount_tidefs reopen --read-only
         grep -qw ro < <(findmnt -rn -M "$mountpoint" -o OPTIONS)

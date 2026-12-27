@@ -33,3 +33,9 @@ recover the exact acknowledged bytes and guard on cold import.
 The interposer runs in the writable import only and targets the fixture's
 loop member. This is a process-failure test with controlled transfer faults,
 not a VM power-loss test or a test of sustained capacity reuse.
+
+This fault fixture uses an ordinary checkpoint predecessor. `--short-stage`
+waits for a full inventory; neither the arm point nor the same-owner retry
+witness counts a selected delta as a full checkpoint. A held full inventory
+is reported separately and is valid for this userspace fixture. The existing
+short-write, retry, fence and cold exact-byte expectations are unchanged.

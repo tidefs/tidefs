@@ -456,3 +456,8 @@ stops just before the first selector write; the `after` cut stops after
 both writes, a successful member `fdatasync`, and exact readback. A third
 boot must replay the pending intent or open the already sealed successor,
 respectively. This tests VM loss, not physical power loss.
+
+The ordinary native handoff and repeated ext4 reuse profiles require an
+unheld full inventory where they assert a checkpoint. A plain span seal,
+held workspace, or selected delta does not satisfy that witness. These
+checks classify the tip only; the booted consumer still tests replay.

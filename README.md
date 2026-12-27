@@ -507,18 +507,28 @@ and the generation check. It ends after copying a hit or recording demand
 on a miss. It excludes any subsequent engine read, access time update
 and FUSE transport. Concurrent probes can overlap.
 
-If pinned direct reads stay inline, check `mounted_read_cache.activity`
-or the dataset's `mount_activity` in Pool status. Inside
-`fixed_reads_inline_unavailable`, three counters identify the first
-worker credit check that declined the request:
+On a local Linux Pool with a managed FUSE owner, check `host_io` in
+`tidefsctl pool status POOL --json`. The `tidefsd POOL` process owns
+publication. `provider_pid` identifies the `tidefs-io` service shared by
+participating owners on this host. A missing `host_io` section means
+this owner does not report that service. `lost` means the import has lost
+its connection or custody. Do not retry a write on the assumption that
+an interrupted operation had no effect.
 
-- `fixed_reads_inline_pool_credit`: the Pool could not admit the worker.
-- `fixed_reads_inline_host_credit`: no eligible host slot could be acquired.
-- `fixed_reads_inline_unconfigured`: either worker limit was missing or unusable.
+Each lane reports slots for this import, how many are held, and the count
+of terminal replies. Slots aren't threads. A `write_input` reply covers
+preparation, a `write` reply can cover an independent member transfer,
+and a `barrier` reply can cover one step of publication. No count proves
+that a particular application write succeeded or reached durable media.
+For reads, distinguish `member_terminal` from `window_terminal`: the
+latter includes projections without a new member read. `primitive_pressure`
+reports ordinary worker charges, outstanding foreground work and whether
+eligible transforms deferred, started a batch or reused workers.
 
-The counts are subsets of the unavailable total, not separate reads.
-`fixed_reads_inline_busy` still counts an occupied mount session slot.
-An available worker credit doesn't guarantee that a usable view exists.
+In `mounted_read_cache.activity`, a busy observation can now mean a
+queued retry. Avoid deriving worker counts or a fallback rate from the
+older `fixed_reads_inline_*` counters. For the routing and durability
+limits, see [foreground storage](docs/design/foreground-storage-redesign.md#succession-design-and-acceptance).
 
 To check whether direct-read workers reuse metadata, look for `pinned
 manifest cache` in `tidefsctl pool status POOL`. JSON reports the Pool

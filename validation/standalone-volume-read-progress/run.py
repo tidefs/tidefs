@@ -19,6 +19,9 @@ import sys
 import tempfile
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from raw_inventory_probe import span_tip
+
 
 BLOCK = 4096
 ALLOCATION = 64 << 10
@@ -290,17 +293,10 @@ def raw_selector(image):
         first, second = (os.pread(fd, 88, offset) for offset in (274432, 278528))
         if len(first) != 88 or first != second or not first.startswith(b'TFRAWSEL'):
             return None
-        generation = int.from_bytes(first[8:16], 'little')
-        if generation == 1:
-            return generation, False
-        tip = int.from_bytes(first[16:24], 'little')
-        if not generation or not 0 < tip <= os.fstat(fd).st_size - 144:
+        try:
+            return span_tip(fd, first)
+        except ValueError:
             return None
-        descriptor = os.pread(fd, 144, tip)
-        if (len(descriptor) != 144 or descriptor[:8] != b'TFRAWDES'
-                or descriptor[8:16] != first[8:16] or descriptor[-32:] != first[24:56]):
-            return None
-        return generation, any(descriptor[72:80])
 
 
 def pool_root_generations(image):
@@ -803,7 +799,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                             if refuse:
                                 assert now == before, (before, now)
                             else:
-                                assert before is not None and now is not None and now[1] and now[0] > before[0], (before, now)
+                                assert before is not None and now is not None and now.kind in ('full', 'held-full') and now.generation > before.generation, (before, now)
                             break
                     else:
                         raise AssertionError('foreground retirement never read a historical receipt header')
@@ -1935,7 +1931,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 if sibling_resumed:
                     assert second.stdout.readline() == b'resumed\n' and second.wait(timeout=5) == 0
                     selected = raw_selector(image)
-                    assert selected is not None and selected[1] and selected[0] > during[0], selected
+                    assert selected is not None and selected.kind in ('full', 'held-full') and selected.generation > during.generation, selected
                 os.write(extra_sync_gate, b'g')
                 assert sibling_resumed == (hold_decode == 'overlap'), f'unexpected checkpoint wake during {stage}'
                 print('append-limit sibling ' + (f'synced during held {stage}' if sibling_resumed else 'waited'), flush=True)
@@ -1967,7 +1963,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 assert raw_selector(image) == during, 'failed checkpoint selected an inventory'
             elif not expect_refusal or late_checkpoint:
                 now = raw_selector(image)
-                assert now is not None and now[1] and now[0] > during[0], (during, now)
+                assert now is not None and now.kind in ('full', 'held-full') and now.generation > during.generation, (during, now)
             stop(devices)
             devices = attach(env, "reopen")
             expected_primary = bytearray(payload('primary'))
@@ -2023,7 +2019,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             deadline = time.monotonic() + 10
             while time.monotonic() < deadline:
                 now = raw_selector(image)
-                if now is not None and now[1] and now[0] > during[0]:
+                if now is not None and now.kind in ('full', 'held-full') and now.generation > during.generation:
                     break
                 time.sleep(.025)
             else:

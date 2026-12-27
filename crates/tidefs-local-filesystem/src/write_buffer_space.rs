@@ -5,18 +5,56 @@ use super::*;
 
 #[derive(Debug)]
 pub(super) struct BufferedClaim {
-    // Dirty ranges are priced and sealed in their predecessor's coordinates.
-    pub(super) grain: u32,
+    // Only an overwrite funded for the entire file may defer coordinates.
+    // None is not a request for the current mount's default grain.
+    pub(super) grain: Option<u32>,
     pub(super) claim: tidefs_pool_runtime::PayloadClaim,
 }
 
 pub(super) struct BufferedWritePrice {
-    bytes: u64,
-    grain: u32,
+    pub(super) bytes: u64,
+    grain: Option<u32>,
     conversion_credit: u64,
 }
 
+impl BufferedClaim {
+    pub(super) fn select_grain(&self, predecessor: &mut content::MountedPatchPredecessor) -> Result<()> {
+        let grain = self.grain.unwrap_or_else(|| predecessor.layout().write_chunk_size());
+        predecessor.select_claim_grain(grain)
+    }
+}
+
 impl PoolDatasetOwner {
+    /// The selecting root can hide the actual chunk coordinates. A patch
+    /// or inline migration emits one manifest and at most one body per
+    /// position. All valid grains are multiples of the smallest grain, so
+    /// splitting at that grain maximizes framing on the raw singleton.
+    /// Repeats spend the same grant.
+    #[cfg(target_os = "linux")]
+    pub(super) fn quote_checkpoint_overwrite(&self, id: InodeId, size: u64) -> Result<BufferedWritePrice> {
+        if let Some(held) = self.filesystem.buffered_space.get(&id) {
+            return Ok(BufferedWritePrice {
+                bytes: held.claim.reserved_bytes(), grain: held.grain, conversion_credit: 0,
+            });
+        }
+        let minimum = u64::from(MIN_CONTENT_CHUNK_SIZE);
+        let units = size.div_ceil(minimum);
+        let root = self.buffered_manifest_root_cost(units, self.store.canonical_root_append_cost())?;
+        // The manifest above already includes every possible entry. Do
+        // not use buffered_chunk_cost, which also charges row growth.
+        let pool = self.store.pool();
+        let full = pool.data_object_append_cost(encoding::chunk_wire_len(minimum))?;
+        let tail = match size % minimum {
+            0 => 0,
+            len => pool.data_object_append_cost(encoding::chunk_wire_len(len))?,
+        };
+        let bytes = full.checked_mul(size / minimum)
+            .and_then(|n| n.checked_add(tail))
+            .and_then(|n| root.checked_add(n))
+            .ok_or(FileSystemError::SizeOverflow { requested: size })?;
+        Ok(BufferedWritePrice { bytes, grain: None, conversion_credit: 0 })
+    }
+
     fn buffered_chunk_cost(&self, len: u64) -> Result<u64> {
         // Both costs are in logical Pool append units. A new sparse entry
         // grows the manifest payload; its record and receipts are paid once.
@@ -131,7 +169,7 @@ impl PoolDatasetOwner {
         }
     }
 
-    fn change_buffered_claim(&mut self, id: InodeId, next: u64, grain: u32, converting: u64) -> Result<()> {
+    fn change_buffered_claim(&mut self, id: InodeId, next: u64, grain: Option<u32>, converting: u64) -> Result<()> {
         if next == 0 {
             self.filesystem.buffered_space.remove(&id);
             return Ok(());
@@ -145,7 +183,7 @@ impl PoolDatasetOwner {
             .buffered_space
             .entry(id)
             .or_insert_with(|| BufferedClaim { claim: self.store.payload_claim(), grain });
-        debug_assert_eq!(claim.grain, grain);
+        debug_assert!(claim.grain.is_none() || grain.is_none() || claim.grain == grain);
         let claim = &mut claim.claim;
         let old = claim.reserved_bytes();
         let mut result = claim.replace_filesystem(&self.store, dataset, protected, siblings, next, converting == 0);
@@ -162,7 +200,9 @@ impl PoolDatasetOwner {
                 Err(error) => result = Err(error),
             }
         }
-        if result.is_err() && old == 0 {
+        if result.is_ok() {
+            self.filesystem.buffered_space.get_mut(&id).expect("admitted claim").grain = grain;
+        } else if old == 0 {
             self.filesystem.buffered_space.remove(&id);
         }
         result.map_err(|e| self.map_physical_capacity_error(e))
@@ -181,10 +221,32 @@ impl PoolDatasetOwner {
         selected_layout: Option<&ContentLayout>,
     ) -> Result<BufferedWritePrice> {
         let held = self.filesystem.buffered_space.get(&id);
+        // A successor's unresolved grant already covers every position
+        // through its original EOF. After the older selection joins, a
+        // different range inside the same file needs dirty admission, but
+        // not another immutable chunk or manifest debit. Keep the grant
+        // deferred until growth, resize, or the actual seal.
+        if let Some(held) = held.filter(|held| held.grain.is_none()) {
+            if converted == 0 && size == base.size && end <= size {
+                return Ok(BufferedWritePrice {
+                    bytes: held.claim.reserved_bytes(), grain: None, conversion_credit: 0,
+                });
+            }
+        }
         let mut layout = selected_layout;
         let initial_layout;
         let (mut next, chunk_size) = if let Some(held) = held {
-            (held.claim.reserved_bytes(), held.grain)
+            // After the selecting turn, an ordinary edit may extend the
+            // deferred block. Resolve its coordinates before doing any
+            // chunk arithmetic; keep the original funded prefix intact.
+            let grain = match held.grain {
+                Some(grain) => grain,
+                None => match layout {
+                    Some(layout) => layout.write_chunk_size(),
+                    None => self.read_committed_content_layout(id, base)?.write_chunk_size(),
+                },
+            };
+            (held.claim.reserved_bytes(), grain)
         } else {
             let base_layout = match layout {
                 Some(layout) => layout,
@@ -271,7 +333,7 @@ impl PoolDatasetOwner {
         } else {
             converted
         };
-        Ok(BufferedWritePrice { bytes: next, grain: chunk_size, conversion_credit: credit })
+        Ok(BufferedWritePrice { bytes: next, grain: Some(chunk_size), conversion_credit: credit })
     }
 
     pub(super) fn reserve_buffered_write(&mut self, id: InodeId, price: BufferedWritePrice) -> Result<()> {
@@ -292,8 +354,8 @@ impl PoolDatasetOwner {
         )?)
     }
 
-    pub(super) fn restore_buffered_claim(&mut self, id: InodeId, previous: Option<(u64, u32)>) {
-        let (bytes, grain) = previous.unwrap_or((0, 0));
+    pub(super) fn restore_buffered_claim(&mut self, id: InodeId, previous: Option<(u64, Option<u32>)>) {
+        let (bytes, grain) = previous.unwrap_or((0, None));
         if self.change_buffered_claim(id, bytes, grain, 0).is_err() {
             self.filesystem.mutation_requires_reopen = true;
         }
@@ -321,7 +383,7 @@ impl PoolDatasetOwner {
         // Reprice all dirty ranges in the already-admitted coordinates,
         // even before their first row has reached a manifest.
         let chunk_size = self.filesystem.buffered_space.get(&id)
-            .map_or_else(|| layout.write_chunk_size(), |held| held.grain);
+            .and_then(|held| held.grain).unwrap_or_else(|| layout.write_chunk_size());
         let grain = u64::from(chunk_size);
         let mut end_chunk = 0;
         let mut total = 0u64;
@@ -371,7 +433,7 @@ impl PoolDatasetOwner {
         &mut self, id: InodeId, size: u64, retained: Option<&RetainedPatchManifest>,
     ) -> Result<()> {
         let (next, grain) = self.buffered_cost_at_size(id, size, retained)?;
-        self.change_buffered_claim(id, next, grain, 0)
+        self.change_buffered_claim(id, next, Some(grain), 0)
     }
 
     pub(super) fn reconcile_buffered_claim(&mut self, id: InodeId) {

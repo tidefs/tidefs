@@ -23,6 +23,13 @@ pub(crate) const INGEST_RECLAIM_REQUIRES_GUARDED_STARTUP: &str =
 const DIGEST_LEN: usize = 32;
 pub(crate) const SELECTOR_LEN: usize = 8 + 8 + POINTER_LEN + DIGEST_LEN;
 pub(crate) const MAX_CHECKPOINT_BYTES: usize = 32 * 1024 * 1024;
+pub(crate) const MAX_DELTAS: usize = 128;
+pub(crate) const MAX_DELTA_ROWS: usize = 6;
+pub(crate) const MAX_DELTA_BYTES: usize = ALIGN as usize;
+/// Bound the sum of complete detached footprints between base folds;
+/// `MAX_DELTAS` independently caps descriptor and row lookup count.
+pub(crate) const MAX_DELTA_RECOVERY_BYTES: u64 = 16 * 1024 * 1024;
+const DELTA: u64 = 1 << 63;
 pub(crate) const DESCRIPTOR_BODY_LEN: usize = 8 + 8 + 8 + 8 + POINTER_LEN + 8 + DIGEST_LEN;
 pub(crate) const DESCRIPTOR_LEN: usize = DESCRIPTOR_BODY_LEN + DIGEST_LEN;
 
@@ -69,6 +76,22 @@ impl Selector {
         end: u64,
         inventory: &[u8],
     ) -> Option<(Self, [u8; DESCRIPTOR_LEN])> {
+        self.follow(id, offset, start, end, inventory, false)
+    }
+
+    #[allow(dead_code)] // Only userspace places detached writes.
+    pub(crate) fn following_delta(
+        self, id: BlockStoreIdentity, offset: u64, start: u64, end: u64, rows: &[u8],
+    ) -> Option<(Self, [u8; DESCRIPTOR_LEN])> {
+        if rows.is_empty() || rows.len() > MAX_DELTA_BYTES {
+            return None;
+        }
+        self.follow(id, offset, start, end, rows, true)
+    }
+
+    fn follow(
+        self, id: BlockStoreIdentity, offset: u64, start: u64, end: u64, inventory: &[u8], delta: bool,
+    ) -> Option<(Self, [u8; DESCRIPTOR_LEN])> {
         let generation = self.generation.checked_add(1)?;
         let mut bytes = [0; DESCRIPTOR_LEN];
         bytes[..8].copy_from_slice(DESCRIPTOR_MAGIC);
@@ -77,7 +100,8 @@ impl Selector {
         bytes[24..32].copy_from_slice(&end.to_le_bytes());
         self.tip.write(&mut bytes[32..72]);
         if !inventory.is_empty() {
-            bytes[72..80].copy_from_slice(&(inventory.len() as u64).to_le_bytes());
+            let len = inventory.len() as u64 | if delta { DELTA } else { 0 };
+            bytes[72..80].copy_from_slice(&len.to_le_bytes());
             bytes[80..DESCRIPTOR_BODY_LEN].copy_from_slice(blake3::hash(inventory).as_bytes());
         }
         seal(id, &mut bytes);
@@ -201,6 +225,8 @@ pub(crate) struct Chain {
     selection: Selector,
     split_predecessor: Option<Selector>,
     newer_start: Option<u64>,
+    deltas: usize,
+    delta_window: Option<(u64, u64)>,
 }
 
 pub(crate) enum Step {
@@ -210,6 +236,14 @@ pub(crate) enum Step {
         next: u64,
     },
     Inventory {
+        start: u64,
+        end: u64,
+        metadata_end: u64,
+        len: usize,
+        digest: [u8; DIGEST_LEN],
+        epoch: u64,
+    },
+    Delta {
         start: u64,
         end: u64,
         metadata_end: u64,
@@ -233,6 +267,8 @@ impl Chain {
             selection,
             split_predecessor,
             newer_start: None,
+            deltas: 0,
+            delta_window: None,
         }
     }
 
@@ -288,7 +324,9 @@ impl Chain {
         let start = number(&bytes[16..24]);
         let end = number(&bytes[24..32]);
         let previous = descriptor_parent(bytes);
-        let checkpoint_len = number(&bytes[72..80]);
+        let encoded_len = number(&bytes[72..80]);
+        let delta = encoded_len & DELTA != 0;
+        let checkpoint_len = encoded_len & !DELTA;
         let checkpoint_digest = &bytes[80..DESCRIPTOR_BODY_LEN];
         if first && self.split_predecessor.is_some_and(|p| p.tip != previous) {
             return Err("raw span selector predecessor disagrees with descriptor");
@@ -301,25 +339,44 @@ impl Chain {
         if marked_only && (!reclaim || !first || checkpoint_len == 0) {
             return Err("ingest reclaim requires a marked checkpoint");
         }
+        if delta && (marked_only || checkpoint_len == 0 || checkpoint_len > MAX_DELTA_BYTES as u64
+            || self.deltas >= MAX_DELTAS || self.newer_start.is_some() || self.generation <= 2)
+        {
+            return Err("invalid detached inventory delta");
+        }
         if checkpoint_len != 0 {
             let metadata_end = inventory_end(at, checkpoint_len)
                 .filter(|&address| address <= self.limit)
                 .ok_or("selected raw checkpoint metadata leaves member")?;
-            if !first
+            if (!first && self.deltas == 0)
                 || checkpoint_len > MAX_CHECKPOINT_BYTES as u64
                 || (at < end && start < metadata_end)
                 || !valid_window(start, end, self.limit)
+                || self.delta_window.is_some_and(|window| window != (start, end))
             {
                 return Err("selected raw checkpoint window has invalid bounds");
             }
+            let digest = checkpoint_digest.try_into().unwrap();
+            if delta {
+                self.deltas += 1;
+                self.delta_window = Some((start, end));
+                self.tip = previous;
+                self.generation -= 1;
+                return Ok(Step::Delta { start, end, metadata_end, len: checkpoint_len as usize, digest });
+            }
+            let epoch = self.generation;
             self.generation = 1;
             return Ok(Step::Inventory {
                 start,
                 end,
                 metadata_end,
                 len: checkpoint_len as usize,
-                digest: checkpoint_digest.try_into().unwrap(),
+                digest,
+                epoch,
             });
+        }
+        if self.deltas != 0 {
+            return Err("detached inventory delta has no base checkpoint");
         }
         let (descriptor, next) =
             successor(start, end, self.limit).ok_or("raw span descriptor has invalid bounds")?;

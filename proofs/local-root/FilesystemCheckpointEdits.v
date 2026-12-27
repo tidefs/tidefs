@@ -1,0 +1,151 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import Lists.List Arith.PeanoNat.
+Import ListNotations.
+
+Section Checkpoint.
+Context {Row : Type}.
+
+(* The owner establishes a complete edit from one installed predecessor.
+   A retained segment is the exact ordered predecessor slice, and a changed
+   segment gets the same fallible staging as the full writer. The final
+   superblock and snapshot suffix are changed segments too. The model assumes
+   authenticated interval boundaries and does not model receipts or hashing. *)
+Inductive segment :=
+| Keep (prior live : list Row)
+| Replace (staged : option (list Row)).
+
+Definition complete (s : segment) : Prop :=
+  match s with
+  | Keep prior live => prior = live
+  | Replace _ => True
+  end.
+
+Definition scoped (s : segment) : option (list Row) :=
+  match s with
+  | Keep prior _ => Some prior
+  | Replace staged => staged
+  end.
+
+Definition full (s : segment) : option (list Row) :=
+  match s with
+  | Keep _ live => Some live
+  | Replace staged => staged
+  end.
+
+Fixpoint assemble (emit : segment -> option (list Row)) (runs : list segment) : option (list Row) :=
+  match runs with
+  | [] => Some []
+  | s :: tail =>
+      match emit s, assemble emit tail with
+      | Some rows, Some rest => Some (rows ++ rest)
+      | _, _ => None
+      end
+  end.
+
+Theorem complete_edit_preserves_order_and_refusal runs :
+  Forall complete runs -> assemble scoped runs = assemble full runs.
+Proof.
+  intro H. induction H as [|s tail Sound Complete IH].
+  - reflexivity.
+  - cbn [assemble]. rewrite IH.
+    destruct s as [prior live | staged]; cbn [complete scoped full] in *.
+    + now rewrite Sound.
+    + reflexivity.
+Qed.
+
+Theorem any_required_run_can_refuse runs :
+  In (Replace None) runs -> assemble scoped runs = None.
+Proof.
+  induction runs as [|s tail IH]; cbn [In assemble]; intros Found.
+  - contradiction.
+  - destruct Found as [-> | Found].
+    + reflexivity.
+    + rewrite (IH Found). destruct (scoped s); reflexivity.
+Qed.
+
+(* Binding the edit to an already authenticated root is separate from
+   the runtime's one selector. Uncertain selection returns no publication
+   to install; the owner still has to fence and recover. *)
+Inductive selection := NotSelected | Uncertain | Selected.
+
+Definition returned (same_predecessor : bool) (outcome : selection) runs :=
+  match same_predecessor, outcome with
+  | true, Selected => assemble scoped runs
+  | _, _ => None
+  end.
+
+Theorem returned_root_has_the_whole_transcript same outcome runs rows :
+  Forall complete runs -> returned same outcome runs = Some rows ->
+  same = true /\ outcome = Selected /\ assemble full runs = Some rows.
+Proof.
+  intros Complete Published. destruct same, outcome; cbn [returned] in Published;
+    try discriminate. rewrite (complete_edit_preserves_order_and_refusal runs Complete) in Published.
+  auto.
+Qed.
+End Checkpoint.
+
+Print Assumptions complete_edit_preserves_order_and_refusal.
+Print Assumptions any_required_run_can_refuse.
+Print Assumptions returned_root_has_the_whole_transcript.
+
+(* One predecessor pack contributes one row, irrespective of how many
+   members survive. The successor may split that row at a deletion or a
+   newly nonempty file. A held file is not a deletion. *)
+Section Membership.
+Context {Member : Type}.
+Variable survives : Member -> bool.
+
+Theorem pack_survivors_in_order left target right :
+  filter survives (left ++ target :: right) =
+  filter survives left ++ (if survives target then [target] else []) ++ filter survives right.
+Proof.
+  rewrite filter_app. cbn. now destruct (survives target).
+Qed.
+
+Theorem sole_removal_preserves_other_members left target right :
+  survives target = false ->
+  filter survives (left ++ target :: right) = filter survives left ++ filter survives right.
+Proof. intro H. rewrite pack_survivors_in_order, H. reflexivity. Qed.
+
+Theorem held_replacement_still_has_a_member left target right :
+  survives target = true -> In target (filter survives (left ++ target :: right)).
+Proof. intro H. apply filter_In. split; [apply in_or_app; right; now left|exact H]. Qed.
+
+(* The predecessor allocation bit is cleared only for a removed inode.
+   A distinct live inode keeps its earlier bit, even within the same word. *)
+Definition clear_bit (bits : nat -> bool) (removed i : nat) :=
+  if Nat.eq_dec removed i then false else bits i.
+
+Theorem removal_preserves_other_bits bits removed i :
+  removed <> i -> clear_bit bits removed i = bits i.
+Proof. intro H. unfold clear_bit. now destruct (Nat.eq_dec removed i). Qed.
+
+Theorem removed_bit_is_clear bits removed : clear_bit bits removed removed = false.
+Proof. unfold clear_bit. now destruct (Nat.eq_dec removed removed). Qed.
+End Membership.
+
+Print Assumptions pack_survivors_in_order.
+Print Assumptions sole_removal_preserves_other_members.
+Print Assumptions held_replacement_still_has_a_member.
+Print Assumptions removal_preserves_other_bits.
+Print Assumptions removed_bit_is_clear.
+
+(* A previously absent extent map has an empty predecessor interval.
+   A known following run, or the superblock at the tail, fixes the cut.
+   Consecutive insertions share the cut and are emitted in inode order. *)
+Section NewExtent.
+Context {Row : Type}.
+
+Definition insert_before (left new right : list Row) := left ++ new ++ right.
+
+Theorem new_extent_keeps_neighbors (left new right : list Row) :
+  assemble scoped [Keep left left; Replace (Some new); Keep right right] =
+  Some (insert_before left new right).
+Proof. cbn. now rewrite app_nil_r. Qed.
+
+Theorem consecutive_new_extents (left a b right : list Row) :
+  insert_before left a (b ++ right) = insert_before left (a ++ b) right.
+Proof. unfold insert_before. now rewrite app_assoc with (l := a). Qed.
+End NewExtent.
+Print Assumptions new_extent_keeps_neighbors.
+Print Assumptions consecutive_new_extents.

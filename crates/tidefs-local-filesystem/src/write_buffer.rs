@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use std::ops::Bound;
 use std::ops::Bound::{Excluded, Included, Unbounded};
 use std::sync::Arc;
+use tidefs_vfs_engine::{WriteImage, WriteInput};
 
 /// Configuration for the write-buffer coalescing byte threshold.
 #[derive(Debug, Clone)]
@@ -38,12 +39,42 @@ pub struct WriteBuffer {
 enum DirtyBytes {
     Local(Vec<u8>),
     Pinned(Arc<Vec<u8>>),
+    Shared(WriteImage),
 }
 
-type PinnedExtent = (u64, Arc<Vec<u8>>);
-const MAX_PREPARED_EXTENTS: usize = 4;
+type PinnedExtent = (u64, DirtyBytes);
+pub(crate) const MAX_PREPARED_EXTENTS: usize = 4;
 
 pub(crate) struct PinnedWriteExtents([Option<PinnedExtent>; MAX_PREPARED_EXTENTS]);
+
+#[cfg(target_os = "linux")]
+pub(crate) struct DirtyReadPlan {
+    first: [Option<std::ops::Range<usize>>; MAX_PREPARED_EXTENTS],
+    rest: Vec<std::ops::Range<usize>>,
+}
+
+#[cfg(target_os = "linux")]
+impl DirtyReadPlan {
+    /// Clean rows and the captured dirty intervals are each ordered. Jump
+    /// over earlier intervals when projecting a fragmented file.
+    pub(crate) fn gaps(&self, range: std::ops::Range<usize>, mut visit: impl FnMut(std::ops::Range<usize>)) {
+        let mut at = range.start;
+        let tail = self.rest.partition_point(|dirty| dirty.end <= at);
+        for dirty in self.first.iter().flatten().chain(&self.rest[tail..]) {
+            if at >= range.end || dirty.start >= range.end { break; }
+            if dirty.end <= at { continue; }
+            if at < dirty.start { visit(at..dirty.start); }
+            at = dirty.end;
+        }
+        if at < range.end { visit(at..range.end); }
+    }
+
+    pub(crate) fn needs_clean(&self, range: std::ops::Range<usize>) -> bool {
+        let mut needed = false;
+        self.gaps(range, |_| needed = true);
+        needed
+    }
+}
 
 impl PinnedWriteExtents {
     fn pins(&self) -> impl Iterator<Item = &PinnedExtent> + Clone {
@@ -51,15 +82,27 @@ impl PinnedWriteExtents {
     }
 
     pub(crate) fn segments(&self) -> impl Iterator<Item = (u64, &[u8])> + Clone {
-        self.pins().map(|(start, bytes)| (*start, bytes.as_slice()))
+        self.pins().map(|(start, bytes)| (*start, &bytes[..]))
     }
 }
 
 impl DirtyBytes {
+    fn same_pin(&self, pin: &Self) -> bool {
+        match (self, pin) {
+            (Self::Pinned(a), Self::Pinned(b)) => Arc::ptr_eq(a, b),
+            (Self::Shared(a), Self::Shared(b)) => a.same_allocation(b),
+            _ => false,
+        }
+    }
+
     fn make_mut(&mut self) -> &mut Vec<u8> {
+        if let Self::Shared(image) = self {
+            *self = Self::Local(image.to_vec());
+        }
         match self {
             Self::Local(bytes) => bytes,
             Self::Pinned(bytes) => Arc::make_mut(bytes),
+            Self::Shared(_) => unreachable!(),
         }
     }
 }
@@ -71,6 +114,7 @@ impl std::ops::Deref for DirtyBytes {
         match self {
             Self::Local(bytes) => bytes,
             Self::Pinned(bytes) => bytes.as_slice(),
+            Self::Shared(bytes) => bytes,
         }
     }
 }
@@ -110,6 +154,50 @@ impl WriteBuffer {
     /// Newer bytes overwrite older buffered bytes in the overlapping range.
     /// Zero-length writes are ignored.
     pub fn ingest(&mut self, buf: &[u8], offset: u64) -> usize {
+        self.ingest_input(WriteInput::Borrowed(buf), offset)
+    }
+
+    /// Lend only a fully covered, single immutable extent. A predecessor
+    /// or zero-fill must never be guessed to cover an intervening gap.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn shared_cover(&self, offset: u64, len: usize) -> Option<(&WriteImage, usize)> {
+        let (&start, DirtyBytes::Shared(image)) = self.segments.range(..=offset).next_back()? else { return None; };
+        let at = usize::try_from(offset.checked_sub(start)?).ok()?;
+        (len != 0 && at.checked_add(len)? <= image.len()).then_some((image, at))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn overlay_spill(&self, offset: u64, len: usize) -> usize {
+        if self.segments.len() <= MAX_PREPARED_EXTENTS || len == 0 { return 0; }
+        let start = self.first_segment_start_ending_after(offset);
+        self.segments.range(start..offset.saturating_add(len as u64)).count().saturating_sub(MAX_PREPARED_EXTENTS)
+    }
+
+    /// Charge only the requested bytes and intersections, never a complete
+    /// dirty allocation for a tiny read or its later copy-on-write fork.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn overlay_plan_bytes(&self, offset: u64, len: usize) -> usize {
+        self.overlay_spill(offset, len).saturating_mul(std::mem::size_of::<std::ops::Range<usize>>())
+    }
+
+    /// Capture into the funded reply itself while this exact owner turn
+    /// still protects the base. Only uncovered gaps may be filled later.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn capture_dirty(&self, offset: u64, buf: &mut [u8]) -> DirtyReadPlan {
+        let mut plan = DirtyReadPlan {
+            first: std::array::from_fn(|_| None),
+            rest: Vec::with_capacity(self.overlay_spill(offset, buf.len())),
+        };
+        for (at, (range, bytes)) in self.intersections(offset, buf.len()).enumerate() {
+            buf[range.clone()].copy_from_slice(bytes);
+            if let Some(slot) = plan.first.get_mut(at) { *slot = Some(range); }
+            else { plan.rest.push(range); }
+        }
+        plan
+    }
+
+    pub(crate) fn ingest_input(&mut self, input: WriteInput<'_>, offset: u64) -> usize {
+        let buf = input.bytes();
         if buf.is_empty() {
             return 0;
         }
@@ -141,9 +229,15 @@ impl WriteBuffer {
             next_bound = Excluded(segment_start);
         }
 
-        if candidate_starts.is_empty() {
-            self.segments.insert(offset, DirtyBytes::Local(buf.to_vec()));
-            self.total_bytes = self.total_bytes.saturating_add(buf.len());
+        if candidate_starts.is_empty() || (matches!(input, WriteInput::Shared(_))
+            && candidate_starts.as_slice() == [offset] && merged_end == write_end)
+        {
+            let data = match input {
+                WriteInput::Borrowed(bytes) => DirtyBytes::Local(bytes.to_vec()),
+                WriteInput::Shared(image) => DirtyBytes::Shared(image.clone()),
+            };
+            let replaced = self.segments.insert(offset, data).map_or(0, |old| old.len());
+            self.total_bytes = self.total_bytes.saturating_add(buf.len() - replaced);
             return self.total_bytes.saturating_sub(before_total);
         }
 
@@ -226,7 +320,12 @@ impl WriteBuffer {
 
     /// Returns `true` when the foreground byte-count threshold is crossed.
     pub fn should_flush(&self) -> bool {
-        !self.is_empty() && self.total_bytes >= self.config.flush_threshold_bytes
+        self.should_flush_after_growth(0)
+    }
+
+    pub(crate) fn should_flush_after_growth(&self, unique_bytes: u64) -> bool {
+        let total = (self.total_bytes as u64).saturating_add(unique_bytes);
+        total != 0 && total >= self.config.flush_threshold_bytes as u64
     }
 
     /// True when no dirty data is buffered.
@@ -290,16 +389,14 @@ impl WriteBuffer {
             if let DirtyBytes::Local(bytes) = segment {
                 *segment = DirtyBytes::Pinned(Arc::new(std::mem::take(bytes)));
             }
-            let DirtyBytes::Pinned(bytes) = segment else { unreachable!() };
-            *slot = Some((start, Arc::clone(bytes)));
+            *slot = Some((start, segment.clone()));
         }
         Some(PinnedWriteExtents(pins))
     }
 
     pub(crate) fn still_pins(&self, extents: &PinnedWriteExtents) -> bool {
         self.segments.len() == extents.pins().count()
-            && extents.pins().all(|(start, pin)| matches!(self.segments.get(start),
-                Some(DirtyBytes::Pinned(bytes)) if Arc::ptr_eq(bytes, pin)))
+            && extents.pins().all(|(start, pin)| self.segments.get(start).is_some_and(|bytes| bytes.same_pin(pin)))
     }
 
     /// Drain all segments, returning `(offset, data)` pairs and resetting
@@ -310,6 +407,7 @@ impl WriteBuffer {
             let bytes = match bytes {
                 DirtyBytes::Local(bytes) => bytes,
                 DirtyBytes::Pinned(bytes) => Arc::unwrap_or_clone(bytes),
+                DirtyBytes::Shared(bytes) => bytes.to_vec(),
             };
             (offset, bytes)
         }).collect();
@@ -383,44 +481,8 @@ impl WriteBuffer {
     /// covered by any segment) are filled with zeros. Returns `None` when
     /// no segment covers any part of the requested range.
     pub fn read_overlap(&self, read_offset: u64, read_len: usize) -> Option<Vec<u8>> {
-        let read_end = read_offset.saturating_add(read_len as u64);
-        let mut buf = vec![0u8; read_len];
-        let mut any_hit = false;
-
-        let start = self.first_segment_start_ending_after(read_offset);
-        for (&segment_offset, data) in self.segments.range(start..) {
-            if segment_offset >= read_end {
-                break;
-            }
-            let seg_end = Self::segment_end(segment_offset, data);
-            if segment_offset < read_end && seg_end > read_offset {
-                any_hit = true;
-                let copy_src_start = if segment_offset > read_offset {
-                    0usize
-                } else {
-                    (read_offset - segment_offset) as usize
-                };
-                let copy_dst_start = if segment_offset > read_offset {
-                    (segment_offset - read_offset) as usize
-                } else {
-                    0usize
-                };
-                let copy_src_end = if seg_end < read_end {
-                    data.len()
-                } else {
-                    (read_end - segment_offset) as usize
-                };
-                let copy_len = copy_src_end - copy_src_start;
-                let dst_slice = &mut buf[copy_dst_start..copy_dst_start + copy_len];
-                dst_slice.copy_from_slice(&data[copy_src_start..copy_src_end]);
-            }
-        }
-
-        if any_hit {
-            Some(buf)
-        } else {
-            None
-        }
+        let mut buf = vec![0; read_len];
+        self.overlay_range(read_offset, &mut buf).then_some(buf)
     }
 
     /// Return true when any buffered segment intersects the requested range.
@@ -476,48 +538,48 @@ impl WriteBuffer {
     /// range. Unlike `read_overlap`, this leaves non-dirty gaps untouched so
     /// callers can preserve bytes already loaded from the object store.
     pub fn overlay_range(&self, read_offset: u64, buf: &mut [u8]) -> bool {
-        if buf.is_empty() {
-            return false;
+        let mut any = false;
+        for (out, input) in self.intersections(read_offset, buf.len()) {
+            buf[out].copy_from_slice(input);
+            any = true;
         }
-        let read_end = read_offset.saturating_add(buf.len() as u64);
-        let mut any_hit = false;
-
-        let start = self.first_segment_start_ending_after(read_offset);
-        for (&segment_offset, data) in self.segments.range(start..) {
-            if segment_offset >= read_end {
-                break;
-            }
-            let seg_end = Self::segment_end(segment_offset, data);
-            if segment_offset < read_end && seg_end > read_offset {
-                any_hit = true;
-                let copy_src_start = if segment_offset > read_offset {
-                    0usize
-                } else {
-                    (read_offset - segment_offset) as usize
-                };
-                let copy_dst_start = if segment_offset > read_offset {
-                    (segment_offset - read_offset) as usize
-                } else {
-                    0usize
-                };
-                let copy_src_end = if seg_end < read_end {
-                    data.len()
-                } else {
-                    (read_end - segment_offset) as usize
-                };
-                let copy_len = copy_src_end - copy_src_start;
-                let dst_slice = &mut buf[copy_dst_start..copy_dst_start + copy_len];
-                dst_slice.copy_from_slice(&data[copy_src_start..copy_src_end]);
-            }
-        }
-
-        any_hit
+        any
     }
+
+    /// Each intersection has one output range and the exact borrowed
+    /// source bytes. Never reconstruct coverage separately from the copy.
+    pub(crate) fn intersections(&self, offset: u64, len: usize)
+        -> impl Iterator<Item = (std::ops::Range<usize>, &[u8])>
+    {
+        let end = offset.saturating_add(len as u64);
+        let first = self.first_segment_start_ending_after(offset);
+        self.segments.range(first..end).filter_map(move |(&start, data)| {
+            let src = offset.saturating_sub(start) as usize;
+            let stop = (end - start).min(data.len() as u64) as usize;
+            let dst = start.saturating_sub(offset) as usize;
+            (src < stop).then(|| (dst..dst + (stop - src), &data[src..stop]))
+        })
+    }
+
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_fragmented_reply_fills_only_captured_gaps() {
+        let mut buffer = WriteBuffer::new(WriteBufferConfig::default());
+        for at in (0..32).step_by(4) { buffer.ingest(b"AB", at); }
+        let mut bytes = [0; 28];
+        let plan = buffer.capture_dirty(1, &mut bytes);
+        buffer.ingest(&[b'X'; 32], 0);
+        for range in [0..7, 7..17, 17..28] {
+            plan.gaps(range, |gap| bytes[gap].fill(b'.'));
+        }
+        assert_eq!(&bytes, b"B..AB..AB..AB..AB..AB..AB..A");
+    }
 
     #[test]
     fn a_pinned_complete_image_keeps_its_exact_bytes_through_overwrite_and_truncate() {

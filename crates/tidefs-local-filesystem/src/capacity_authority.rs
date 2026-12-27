@@ -183,6 +183,21 @@ impl DatasetCapacityProjection {
         self.refresh_committed_accounting(accounting, pool);
     }
 
+    /// The serialized publication just committed the old epoch. Successor
+    /// bytes are already funded and must not disappear from statfs.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn retain_successor_bytes(&self, bytes: u64) -> Option<DatasetCapacitySnapshot> {
+        // Take the undo image on the selected side of the cut. Inverting
+        // a clamped statfs projection would lose committed allocations.
+        let selected = self.snapshot_for_rollback();
+        if selected.pending_bytes != 0 || selected.reserved_bytes != 0 { return None; }
+        let used = selected.used_bytes.checked_add(bytes)?;
+        if used > self.total_bytes() { return None; }
+        self.pending_bytes.store(bytes, Ordering::Release);
+        self.used_bytes.store(used, Ordering::Release);
+        Some(selected)
+    }
+
     /// Set the root-reserve byte count.
     #[cfg(test)]
     pub(crate) fn set_root_reserve_bytes(&self, bytes: u64) {

@@ -13,9 +13,13 @@ import shutil
 import signal
 import struct
 import subprocess as sp
+import sys
 import tempfile
 import time
 import uuid
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from raw_inventory_probe import span_tip
 
 RAW_CHOICE_BYTES = 216
 
@@ -725,37 +729,27 @@ def check_ordinary_choice_loss(opts, capture, phase):
 
 
 def selected_span(disk, *, offset=0, member_bytes=None):
-    # Inspect settled cuts only. A matching pair can select an ordinary
-    # span seal. The cold owner authenticates the descriptor and payload.
+    # This is a settled-tip witness; the cold owner authenticates and replays.
     with disk.open('rb') as image:
         fd = image.fileno()
-        available = os.fstat(fd).st_size - offset
-        if member_bytes is None:
-            member_bytes = available
-        if member_bytes > available:
-            raise RuntimeError(f'{disk}: truncated member')
-        limit = member_bytes - 262144  # trailing Pool label
         first, second = (os.pread(fd, 88, offset + at) for at in (274432, 278528))
-        if len(first) != 88 or first != second or first[:8] != b'TFRAWSEL':
+        if first != second:
             raise RuntimeError(f'{disk}: expected matching raw span selectors')
-        generation, tip = struct.unpack_from('<QQ', first, 8)
-        if generation < 2 or tip < 294912 or tip % 4096 or tip + 4096 > limit:
-            raise RuntimeError(f'{disk}: invalid raw span pointer: {generation=} {tip=}')
-        descriptor = os.pread(fd, 144, offset + tip)
-    if (len(descriptor) != 144 or descriptor[:8] != b'TFRAWDES' or
-            descriptor[8:16] != first[8:16] or descriptor[112:] != first[24:56]):
-        raise RuntimeError(f'{disk}: descriptor differs from selector at {tip=}')
-    size = struct.unpack_from('<Q', descriptor, 72)[0]
-    if size and (not 17 <= size <= 32 << 20 or tip + 4096 + size > limit):
-        raise RuntimeError(f'{disk}: invalid inventory extent: {tip=} {size=}')
-    return generation, tip, size
+        try:
+            tip = span_tip(fd, first, offset=offset, member_bytes=member_bytes)
+        except ValueError as error:
+            raise RuntimeError(f'{disk}: {error}') from error
+        if tip.kind == 'genesis':
+            raise RuntimeError(f'{disk}: expected a selected span descriptor')
+        return tip
 
 
-def verify_inventory_selectors(disk):
-    generation, tip, size = selected_span(disk)
-    if generation <= 2 or not size:
-        raise RuntimeError(f'{disk}: expected a selected online inventory: {generation=} {tip=} {size=}')
-    return generation, tip, size
+def verify_inventory_selectors(disk, *, allow_held=True):
+    tip = selected_span(disk)
+    allowed = ('full', 'held-full') if allow_held else ('full',)
+    if tip.generation <= 2 or tip.kind not in allowed:
+        raise RuntimeError(f'{disk}: expected a selected online inventory ({allowed}), got {tip}')
+    return tip
 
 
 def ordinary_native_checkpoint(opts):
@@ -765,8 +759,9 @@ def ordinary_native_checkpoint(opts):
     exact = 'M2:checkpoint-volume-2048-exact'
     boot(opts, 'volume-fence-reuse-clean-checkpoint', disk,
          expect=(exact, 'M2:standalone-reuse-4096-exact', 'M2:standalone-checkpoint-clean-export'))
-    epoch, tip, size = verify_inventory_selectors(disk)
-    print(f'Selected inventory: {epoch=} {tip=} {size=}', flush=True)
+    inventory = verify_inventory_selectors(disk, allow_held=False)
+    tip = inventory.offset
+    print(f'Selected inventory: {inventory}', flush=True)
     control = opts.artifacts / 'ublk-control.raw'
     shutil.copyfile(disk, control)
     boot(opts, 'volume-fence-reuse-checkpoint-ublk', control, expect=(exact,))
@@ -946,16 +941,12 @@ def sustained_inventory_cut(opts, disk, peer, phase):
         with member.open('rb') as image:
             entries = []
             for offset in (274432, 278528):
-                image.seek(offset)
-                magic, observed, tip = struct.unpack('<8sQQ', image.read(24))
-                image.seek(tip)
-                descriptor = image.read(80)
-                size = struct.unpack_from('<Q', descriptor, 72)[0]
+                tip = span_tip(image.fileno(), os.pread(image.fileno(), 88, offset))
                 selected = member == disk and offset == first and phase == 'first'
-                if (magic != b'TFRAWSEL' or descriptor[:8] != b'TFRAWDES' or
-                        bool(size) != selected or (member == disk and observed != generation - int(not selected))):
-                    raise RuntimeError(f'{member.name}: unexpected selection at {offset}: {observed=} {size=}')
-                entries.append((observed, tip))
+                allowed = ('full', 'held-full') if selected else ('sealed',)
+                if tip.kind not in allowed or (member == disk and tip.generation != generation - int(not selected)):
+                    raise RuntimeError(f'{member.name}: unexpected selection at {offset}: {tip}')
+                entries.append(tip)
             if not (member == disk and phase == 'first') and entries[0] != entries[1]:
                 raise RuntimeError(f'{member.name}: predecessor selectors disagree: {entries}')
             print(f'M2-host: {member.name} inventory cut selectors {entries}', flush=True)
@@ -1093,8 +1084,8 @@ def mixed_sustained(opts):
     # acknowledged prefixes on the next boot; do not credit it as reuse.
     inspect = selected_span if profile == 'concurrent-refusal' else verify_inventory_selectors
     for member in (disk, *peers):
-        generation, _, size = inspect(member)
-        print(f'M2:mixed-sustained-selector {generation} inventory_bytes={size}', flush=True)
+        tip = inspect(member)
+        print(f'M2:mixed-sustained-selector {tip.generation} inventory_bytes={tip.size} kind={tip.kind}', flush=True)
     cold_args = ''
     expected = ('M2:mixed-sustained-cold-exact',)
     if profile == 'concurrent-refusal':
@@ -2022,10 +2013,10 @@ def main():
             fields = dict(field.split('=') for field in next(s for s in seen if s.startswith(marker)).split()[1:])
             epochs = []
             for disk in disks:
-                epoch, _, size = selected_span(disk)
-                epochs.append((epoch, size))
+                epochs.append(selected_span(disk))
             chosen, old = sorted(epochs, reverse=True)
-            if chosen[0] != int(fields['generation']) or chosen[1] == 0 or chosen[0] <= old[0] or old[1] != 0:
+            if (chosen.generation != int(fields['generation']) or chosen.kind not in ('full', 'held-full')
+                    or chosen.generation <= old.generation or old.kind != 'sealed'):
                 raise RuntimeError(f'not a mixed inventory cut: {epochs}')
             print(f'M2-host: independent inventory epochs at cut {epochs}', flush=True)
             completed = int(fields['offset'])

@@ -17,6 +17,26 @@
 pub mod commit_group;
 pub mod transform_pipeline;
 #[cfg(target_os = "linux")]
+mod host_body;
+#[cfg(target_os = "linux")]
+pub use host_body::{HostBodyRefill, PendingHostBody, PreparingFile};
+#[cfg(target_os = "linux")]
+mod host_checkpoint;
+#[cfg(target_os = "linux")]
+pub use host_checkpoint::PendingHostCheckpoint;
+#[cfg(target_os = "linux")]
+mod hosted_read;
+#[cfg(target_os = "linux")]
+pub use hosted_read::{HostedMemberRead, HostedMemberRecord, HostedMemberPost, HostedReadStamp};
+#[cfg(target_os = "linux")]
+mod host_volume;
+#[cfg(target_os = "linux")]
+mod host_maintenance;
+#[cfg(target_os = "linux")]
+pub use host_maintenance::{ObservedIdleRepack, ObservedRepairTargets, PreparedIdleRepack, ReservedIdleRepack, RepairTargetRefresh, RepairStep, ReservedRepair};
+#[cfg(target_os = "linux")]
+pub use host_volume::{prepare_hosted_volume_write, HostedVolumeReads, HostedVolumeWrite};
+#[cfg(target_os = "linux")]
 mod sealed_pack;
 #[cfg(target_os = "linux")]
 pub use sealed_pack::{NamedPackDirectoryCandidate, PreparedNamedPack};
@@ -997,6 +1017,21 @@ pub struct RawReceiptIdentity {
     receipt: ObjectLocation,
 }
 
+/// A strictly read cold pair. This carries physical evidence only; its
+/// filesystem owner must still prove absence before requesting omission.
+#[cfg(target_os = "linux")]
+pub struct VerifiedColdFilePair {
+    owner: Arc<RawMutationGate>,
+    identity: RawReceiptIdentity,
+    selection: RawCanonicalSelection,
+    cutoff: u64,
+}
+
+#[cfg(target_os = "linux")]
+impl VerifiedColdFilePair {
+    pub fn key(&self) -> ObjectKey { self.identity.payload.key }
+}
+
 /// Live-process identity of the selected canonical pair, not a durable
 /// receipt. Capture is local; staging must freshly check the selector and
 /// exact member frames before using the pair.
@@ -1367,6 +1402,23 @@ impl ReplicatedRepairProgress {
     }
 }
 
+struct PreparedRepair {
+    class: IoClass,
+    key: ObjectKey,
+    previous_receipt: PlacementReceipt,
+    replacement_receipt: PlacementReceipt,
+    indices: Vec<usize>,
+    source_device_index: u32,
+    corrupt_device_index: u32,
+    source_payload: Vec<u8>,
+    obsolete_target: ObsoletePhysicalPlacement,
+    progress: ReplicatedRepairProgress,
+    #[cfg(target_os = "linux")]
+    target_lifetime: crate::store::ReceiptBoundPhysicalLifetime,
+    #[cfg(target_os = "linux")]
+    pending_entry: DeadObjectEntry,
+}
+
 /// Receipt publication state for a mutable erasure-coded read.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ErasureReadRepairStatus {
@@ -1464,6 +1516,14 @@ impl PlacementReceipt {
     }
 
     fn encode(&self) -> Result<Vec<u8>> {
+        let mut out = Vec::new();
+        self.append_wire(&mut out)?;
+        Ok(out)
+    }
+
+    // A hosted graph appends straight into one priced slab, retaining the
+    // actual byte boundaries rather than a second buffer per receipt.
+    fn append_wire(&self, out: &mut Vec<u8>) -> Result<()> {
         if self.targets.len() > u16::MAX as usize {
             return Err(StoreError::InvalidOptions {
                 reason: "placement receipt target count exceeds wire format",
@@ -1491,7 +1551,8 @@ impl PlacementReceipt {
             replay_receipt.targets.len() as u64,
             replay_policy.len() as u64,
         ) as usize;
-        let mut out = Vec::with_capacity(wire_size);
+        let start = out.len();
+        out.reserve_exact(wire_size);
         let mut wire = ReceiptEncoder(|bytes: &[u8]| out.extend_from_slice(bytes));
         wire.prefix(receipt_wire::Prefix {
             replay: true,
@@ -1518,8 +1579,8 @@ impl PlacementReceipt {
             });
         }
         encode_planner_replay_receipt(&mut wire, replay_receipt, &replay_policy);
-        debug_assert_eq!(out.len(), wire_size);
-        Ok(out)
+        debug_assert_eq!(out.len() - start, wire_size);
+        Ok(())
     }
 
     fn decode(raw: &[u8]) -> Option<Self> {
@@ -2715,14 +2776,19 @@ fn read_replacement_pair(
     Ok(Some((payload, receipt)))
 }
 
-/// Single-member lookup authority for a stable, disjoint dataset view.
+/// Member lookup authority for a stable, disjoint dataset view.
 /// The caller owns logical admission and must withdraw this source before
-/// changing that dataset, topology, or receipt visibility.
+/// changing that dataset, topology, or receipt visibility. Legacy detached
+/// reads can only pin a singleton; hosted reads retain the whole roster.
 pub struct DetachedMemberSource {
     raw: crate::store::RawReadSource,
     device_guid: [u8; 16],
     placement_epoch: u64,
     accounting: Arc<crate::device::SingleReadAccounting>,
+    #[cfg(target_os = "linux")]
+    worker_budget: crate::worker_budget::WorkerBudget,
+    #[cfg(target_os = "linux")]
+    mirror: Option<hosted_read::MirrorMate>,
 }
 
 /// Pins the raw generation before any location lookup. Holding it does not
@@ -2733,6 +2799,7 @@ pub struct DetachedMemberRead {
 }
 
 /// Exact indexed copies that backed a checked detached metadata read.
+#[derive(Clone)]
 pub struct DetachedMetadataStamp {
     source: std::sync::Weak<DetachedMemberSource>,
     key: ObjectKey,
@@ -2744,11 +2811,16 @@ impl DetachedMemberSource {
     /// Heap capacity of the source's owned path, not its shared owner state.
     #[must_use]
     pub fn path_capacity(&self) -> usize {
-        self.raw.path_capacity()
+        let primary = self.raw.path_capacity();
+        #[cfg(target_os = "linux")]
+        let primary = primary + self.mirror.as_ref().map_or(0, |mate| mate.raw.path_capacity());
+        primary
     }
 
     /// Attempt acquisition without the Pool owner; fail after raw reuse.
     pub fn pin(self: &Arc<Self>) -> Option<DetachedMemberRead> {
+        #[cfg(target_os = "linux")]
+        if self.mirror.is_some() { return None; }
         Some(DetachedMemberRead { source: Arc::clone(self), lease: self.raw.pin_shared()? })
     }
 }
@@ -3250,6 +3322,10 @@ pub struct PreparedMemberMetadata<const N: usize = 1> {
     epoch: u64,
     lease: crate::store::RawReadLease,
     accounting: Arc<crate::device::SingleReadAccounting>,
+    #[cfg(target_os = "linux")]
+    maintenance_reader: Option<Arc<std::fs::File>>,
+    #[cfg(target_os = "linux")]
+    maintenance_budget: crate::worker_budget::WorkerBudget,
     slots: [PreparedMemberMetadataSlot; N],
 }
 
@@ -3703,6 +3779,10 @@ pub struct Pool {
     canonical_root_selection_uncertain: bool,
     /// Shared fail-closed gate consulted by public raw-store mutations.
     raw_store_mutation_allowed: Arc<RawMutationGate>,
+    // Last independent file WRITE, not ownership of a grant or import.
+    // Only the Store may prove it is still the sole pre-selector hold.
+    #[cfg(target_os = "linux")]
+    prior_file: Option<(crate::host_io::ImportKey, crate::store::RawBodyKey)>,
     /// Pending removal result established after this Pool instance evacuated
     /// the target. The target remains attached until the mounted owner has
     /// advanced any receipt references embedded above Pool authority.
@@ -5813,6 +5893,8 @@ impl Pool {
             parity_workers: parity_workers::ParityWorkers::with_budget(options.worker_budget.clone()),
             worker_budget: options.worker_budget.clone(),
             raw_store_mutation_allowed,
+            #[cfg(target_os = "linux")]
+            prior_file: None,
             pending_device_removal: None,
             pending_removal_space_projection: None,
             device_removal_marker: None,
@@ -6792,6 +6874,8 @@ impl Pool {
             parity_workers: parity_workers::ParityWorkers::with_budget(options.worker_budget.clone()),
             worker_budget: options.worker_budget.clone(),
             raw_store_mutation_allowed,
+            #[cfg(target_os = "linux")]
+            prior_file: None,
             pending_device_removal: None,
             pending_removal_space_projection: None,
             device_removal_marker: None,
@@ -7036,6 +7120,15 @@ impl Pool {
     }
 
     fn ensure_writable(&self, operation: &'static str) -> Result<()> {
+        self.ensure_writable_owner(operation)?;
+        if self.raw_store_mutation_allowed.host_selecting() {
+            return Err(crate::store::io_error(operation, Path::new("raw selector"),
+                std::io::ErrorKind::WouldBlock.into()));
+        }
+        Ok(())
+    }
+
+    fn ensure_writable_owner(&self, operation: &'static str) -> Result<()> {
         if self.canonical_root_selection_uncertain {
             return Err(StoreError::InvalidOptions {
                 reason: "canonical root selection requires reopening the Pool",
@@ -7892,7 +7985,7 @@ impl Pool {
                 .ok_or(StoreError::NoSpace)?,
             PoolRedundancyPolicy::Erasure { .. } => claimed,
         };
-        self.check_write_admission(IoClass::Data, bytes)
+        self.check_buffered_admission(IoClass::Data, bytes)
     }
 
     /// Check whether a data write of `payload_len` bytes is admitted by the
@@ -7904,6 +7997,18 @@ impl Pool {
     /// reclaim, compaction, and allocator forward progress remain possible.
     pub fn check_write_admission(&self, class: IoClass, payload_len: u64) -> Result<()> {
         self.ensure_writable("pool write admission")?;
+        self.check_admission_policy(class, payload_len)
+    }
+
+    /// A quote does not issue member I/O. It observes the already debited
+    /// cursor even during an older grant's barrier. Keep the reopen fence,
+    /// redundancy, and watermark checks; only the publisher needs exclusion.
+    pub fn check_buffered_admission(&self, class: IoClass, payload_len: u64) -> Result<()> {
+        self.ensure_writable_owner("pool buffered admission")?;
+        self.check_admission_policy(class, payload_len)
+    }
+
+    fn check_admission_policy(&self, class: IoClass, payload_len: u64) -> Result<()> {
         if class == IoClass::Data && !self.has_data_placement_width()? {
             return Err(StoreError::InvalidOptions {
                 reason: "not enough eligible pool devices for redundancy policy",
@@ -9889,7 +9994,9 @@ impl Pool {
             key,
             sequence: 0,
             len: payload.len() as u64,
-            checksum: precomputed_checksum.unwrap_or_else(|| crate::store::checksum64(payload)),
+            checksum: precomputed_checksum.unwrap_or_else(|| {
+                crate::primitives::checksum(self.worker_budget(), payload.len(), || crate::store::checksum64(payload))
+            }),
         }))
     }
 
@@ -10053,7 +10160,9 @@ impl Pool {
             key,
             sequence: 0,
             len: payload.len() as u64,
-            checksum: precomputed_checksum.unwrap_or_else(|| crate::store::checksum64(payload)),
+            checksum: precomputed_checksum.unwrap_or_else(|| {
+                crate::primitives::checksum(self.worker_budget(), payload.len(), || crate::store::checksum64(payload))
+            }),
         })
     }
 
@@ -11384,7 +11493,10 @@ impl Pool {
                     // Pool fallback all use this same logical-payload
                     // checksum. Carry it in the existing keyed preflight map
                     // instead of sorting the batch into a second map.
-                    entry.insert((*payload, crate::store::checksum64(payload)));
+                    let checksum = crate::primitives::checksum(self.worker_budget(), payload.len(), || {
+                        crate::store::checksum64(payload)
+                    });
+                    entry.insert((*payload, checksum));
                 }
                 std::collections::btree_map::Entry::Occupied(entry)
                     if entry.get().0 == *payload => {}
@@ -11476,7 +11588,9 @@ impl Pool {
                         });
                     }
                 }
-                let checksum = crate::store::checksum64(&payload);
+                let checksum = crate::primitives::checksum(self.worker_budget(), payload.len(), || {
+                    crate::store::checksum64(&payload)
+                });
                 let key = parent.key;
                 let existing = match if let Some(credit) = staging.as_deref_mut() {
                     let Some(observation) = self.read_replacement_stage_input(key, &mut credit.read)? else { return Ok(None); };
@@ -13823,43 +13937,6 @@ impl Pool {
         self.get_with_receipt(&receipt)
     }
 
-    /// Borrow the sole raw Metadata member for independent reads under a
-    /// held Pool owner. A missing, unsupported or failed read is not an
-    /// authority result: retry it through the ordinary Pool read path.
-    pub fn singleton_metadata_read_probe(
-        &self,
-    ) -> Option<impl Fn(ObjectKey) -> Option<Vec<u8>> + Sync + '_> {
-        let [Device::Single(device)] = self.devices.as_slice() else { return None; };
-        if !self.has_single_raw_checkpoint_inventory()
-            || !self.pending_deletions.is_empty()
-            || device.status().state != DeviceState::Online
-        {
-            return None;
-        }
-        let read = device.store().borrow_checked_raw_read().ok()??;
-        let accounting = device.read_accounting();
-        let guid = self.device_guids[0];
-        let epoch = self.placement_epoch;
-        Some(move |key| {
-            if key == Self::canonical_root_key() {
-                return None;
-            }
-            let raw = accounting.observe(read.read(placement_receipt_object_key(key), 4096)).ok()??;
-            let receipt = decode_strict_receipt(&raw, key).ok()?;
-            let [target] = receipt.targets.as_slice() else { return None; };
-            if receipt.policy != (PoolRedundancyPolicy::Replicated { copies: 1 })
-                || receipt.epoch != epoch
-                || target.device_guid != guid
-                || receipt.payload_len > 1024 * 1024
-            {
-                return None;
-            }
-            let bytes = accounting.observe(read.read(key, receipt.payload_len)).ok()??;
-            verify_detached_payload(&bytes, &receipt).ok()?;
-            Some(bytes)
-        })
-    }
-
     fn verify_strict_receipt_target_copies(&self, receipt: &PlacementReceipt) -> Result<()> {
         self.verify_receipt_target_copies(receipt, 0, None)
     }
@@ -13944,6 +14021,10 @@ impl Pool {
             device_guid: self.device_guids[0],
             placement_epoch: self.placement_epoch,
             accounting: single.read_accounting(),
+            #[cfg(target_os = "linux")]
+            worker_budget: self.worker_budget.clone(),
+            #[cfg(target_os = "linux")]
+            mirror: None,
         }))
     }
 
@@ -14223,6 +14304,50 @@ impl Pool {
     fn prepare_current_member_metadata_slots<const N: usize>(
         &self, keys: [ObjectKey; N],
     ) -> Result<Option<([RawReceiptIdentity; N], PreparedMemberMetadata<N>)>> {
+        self.prepare_maintenance_slots(keys, DETACHED_MEMBER_METADATA_LIMIT)
+    }
+
+    /// Scrub has an independent image ceiling. Do not expand the manifest
+    /// limit for ordinary metadata capture, reclaim or detached reads.
+    #[cfg(target_os = "linux")]
+    pub fn prepare_host_scrub_record(&self, key: ObjectKey)
+        -> Result<Option<(RawReceiptIdentity, PreparedMemberMetadata)>>
+    {
+        Ok(self.prepare_host_scrub_slots([key])?.map(|([birth], read)| (birth, read)))
+    }
+
+    /// Two sibling chunk records share one bounded member pin and release
+    /// it before returning to the owner. There is no multi-member grant.
+    #[cfg(target_os = "linux")]
+    pub fn prepare_host_scrub_pair(&self, keys: [ObjectKey; 2])
+        -> Result<Option<([RawReceiptIdentity; 2], PreparedMemberMetadata<2>)>>
+    {
+        if keys[0] == keys[1] { return Ok(None); }
+        self.prepare_host_scrub_slots(keys)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn prepare_host_scrub_slots<const N: usize>(&self, keys: [ObjectKey; N])
+        -> Result<Option<([RawReceiptIdentity; N], PreparedMemberMetadata<N>)>>
+    {
+        if self.devices.len() != 1 { return Ok(None); }
+        if self.locked
+            || self.expected_device_count != 1
+            || self.properties.redundancy_policy != (PoolRedundancyPolicy::Replicated { copies: 1 })
+            || self.allocation_fenced_device_guid.is_some()
+            || self.requires_receipt_authority_recovery()
+            || self.class_map.get(IoClass::Data) != [0]
+            || !self.pending_deletions.is_empty()
+            || !self.devices[0].has_single_raw_receipt_slot()
+        {
+            return Ok(None);
+        }
+        self.prepare_maintenance_slots(keys, crate::host_io::MAX_IMAGE as u64)
+    }
+
+    fn prepare_maintenance_slots<const N: usize>(
+        &self, keys: [ObjectKey; N], limit: u64,
+    ) -> Result<Option<([RawReceiptIdentity; N], PreparedMemberMetadata<N>)>> {
         let [Device::Single(single)] = self.devices.as_slice() else { return Ok(None); };
         let member = self.devices[0].store();
         let mut births = [None; N];
@@ -14231,7 +14356,7 @@ impl Pool {
             let Some(birth) = self.raw_receipt_identity(IoClass::Data, key) else { return Ok(None); };
             let Some(payload) = member.leased_raw_record(key) else { return Ok(None); };
             let Some(copy) = member.leased_raw_record(placement_receipt_object_key(key)) else { return Ok(None); };
-            if payload.stored_len() > DETACHED_MEMBER_METADATA_LIMIT
+            if payload.stored_len() > limit
                 || copy.stored_len() > 4096 || !payload.precedes(&copy)
             {
                 return Ok(None);
@@ -14239,9 +14364,14 @@ impl Pool {
             births[index] = Some(birth);
             slots[index] = Some(PreparedMemberMetadataSlot { key, payload, copy });
         }
-        let Some(lease) = member.raw_read_source()?.and_then(|source| source.pin_shared()) else { return Ok(None); };
+        let Some(source) = member.raw_read_source()? else { return Ok(None); };
+        let Some(lease) = source.pin_shared() else { return Ok(None); };
         Ok(Some((births.map(Option::unwrap), PreparedMemberMetadata {
             device_guid: self.device_guids[0], epoch: self.placement_epoch,
+            #[cfg(target_os = "linux")]
+            maintenance_reader: source.hosted_file.clone(),
+            #[cfg(target_os = "linux")]
+            maintenance_budget: self.worker_budget().clone(),
             lease, accounting: single.read_accounting(), slots: slots.map(Option::unwrap),
         })))
     }
@@ -15706,7 +15836,7 @@ impl Pool {
 
         let missing = available.iter().filter(|row| row.is_none()).count();
         let result = if (1..=config.parity_shards).contains(&missing) {
-            self.parity_workers.run(&config, config.data_shards, |workers| {
+            self.parity_workers.reconstruct(&config, config.data_shards, |workers| {
                 reconstruct_receipt_stripe_with_workers(&config, &available, workers)
             })
         } else {
@@ -20306,6 +20436,24 @@ impl Pool {
         Ok(Some(limit))
     }
 
+    /// An owner-held derivative pair following a complete singleton cut.
+    /// A generation extension can be needed by just the very last write,
+    /// even when the dependency/root estimate needs no extension. Count it
+    /// once in that worst case; no concurrent follower is allowed here.
+    pub fn raw_checkpoint_suffix_cost(&self, len: u64, dependencies: usize) -> Result<u64> {
+        if !self.has_single_raw_checkpoint_inventory() || len == 0 { return Err(StoreError::NoSpace); }
+        let store = self.devices[0].store();
+        let count = dependencies.checked_add(2).ok_or(StoreError::NoSpace)?;
+        let last = self.next_placement_receipt_generation.checked_add(count as u64 - 1)
+            .ok_or(StoreError::NoSpace)?;
+        if last == u64::MAX { return Err(StoreError::NoSpace); }
+        let marker = if self.replacement_generations_fit(count) { 0 } else {
+            store.receipt_generation_append_cost(RECEIPT_GENERATION_HIGH_WATER_ENCODED_LEN as u64)
+        };
+        store.payload_append_cost(len).checked_add(self.placement_receipt_record_bytes()?)
+            .and_then(|bytes| bytes.checked_add(marker)).ok_or(StoreError::NoSpace)
+    }
+
     /// One fresh object's append demand in the same logical-byte units as
     /// `raw_data_append_credit`. Account for every strict receipt copy, even
     /// when a Data member does not contain one of the object's replicas.
@@ -20646,6 +20794,29 @@ impl Pool {
             return None;
         }
         self.raw_receipt_identity_at(key)
+    }
+
+    /// Compare a previously authenticated ordinary record during a parked
+    /// singleton append. No media read or publication authority is granted.
+    /// `None` must not cause a blocking fallback under the parked writer.
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub fn hosted_prior_receipt_identity(&self, class: IoClass, key: ObjectKey) -> Option<RawReceiptIdentity> {
+        if !matches!(class, IoClass::Data | IoClass::Metadata)
+            || !self.has_single_raw_checkpoint_inventory()
+            || !self.has_complete_raw_canonical_roster(IoClass::Data, Self::canonical_root_key(), &[0])
+            || self.mutation_requires_reopen()
+            || self.persisted_label_epoch != Some(self.placement_epoch)
+            || self.label_lifecycle.is_some()
+            || !self.devices[0].is_online_direct_member()
+            || key == Self::canonical_root_key()
+            || crate::is_pool_placement_scan_internal_key(key)
+            || self.raw_singleton_has_subject_handoff(key)
+        {
+            return None;
+        }
+        let (payload, receipt) = self.raw_primary_store().hosted_prior_evidence_locations(key)?;
+        Some(RawReceiptIdentity { member: self.device_guids[0], topology: self.placement_epoch, payload, receipt })
     }
 
     fn raw_receipt_identity_at(&self, key: ObjectKey) -> Option<RawReceiptIdentity> {
@@ -21982,6 +22153,87 @@ impl Pool {
         Ok((bytes, file_absence[0].intersection(&file_absence[1]).copied().collect()))
     }
 
+    /// Ordered, bounded discovery only. This is not a reachability proof.
+    #[cfg(target_os = "linux")]
+    pub fn cold_file_key_page(&self, after: Option<ObjectKey>, limit: usize) -> Vec<ObjectKey> {
+        if self.raw_canonical_selection().is_none() { return Vec::new(); }
+        self.devices[0].store().cold_file_key_page(after, limit.min(4))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn cold_file_pair_identity(&self, key: ObjectKey, cutoff: u64) -> Option<RawReceiptIdentity> {
+        if key == Self::canonical_root_key() || crate::is_pool_placement_scan_internal_key(key)
+            || crate::store::is_pool_pending_deletion_key(key) || self.raw_singleton_has_subject_handoff(key)
+        { return None; }
+        let (payload, receipt) = self.devices[0].store().cold_file_pair_locations(
+            key, placement_receipt_object_key(key), cutoff,
+        )?;
+        Some(RawReceiptIdentity { member: self.device_guids[0], topology: self.placement_epoch, payload, receipt })
+    }
+
+    /// A complete, independently verified candidate carried under the
+    /// current owner. Receiptless slots are not candidates and stay intact.
+    #[cfg(target_os = "linux")]
+    pub fn read_cold_file_pair(&self, key: ObjectKey, cutoff: u64) -> Result<Option<(VerifiedColdFilePair, Vec<u8>)>> {
+        let Some(selection) = self.raw_canonical_selection() else { return Ok(None); };
+        let Some(identity) = self.cold_file_pair_identity(key, cutoff) else { return Ok(None); };
+        let (bytes, receipt) = self.get_with_current_receipt(IoClass::Data, key)?.ok_or(StoreError::InvalidOptions {
+            reason: "cold file pair lost its exact verified receipt",
+        })?;
+        if receipt.epoch != self.placement_epoch || receipt.targets.len() != 1
+            || self.resolve_receipt_target(&receipt.targets[0]) != Some(0)
+            || self.cold_file_pair_identity(key, cutoff) != Some(identity)
+        {
+            return Ok(None);
+        }
+        let pair = VerifiedColdFilePair { owner: Arc::clone(&self.raw_store_mutation_allowed), identity, selection, cutoff };
+        Ok(Some((pair, bytes)))
+    }
+
+    /// The caller must retain the same owner across strict observation,
+    /// complete typed reachability proof and this call. No deletion handoff
+    /// or relocation fallback is authorized by a cold candidate.
+    #[cfg(target_os = "linux")]
+    pub fn retire_cold_file_pairs(
+        &mut self, pairs: &[VerifiedColdFilePair],
+    ) -> Result<u64> {
+        self.ensure_writable("retire cold file pairs")?;
+        let Some(selected) = self.raw_canonical_selection() else { return Ok(0); };
+        if !(1..=4).contains(&pairs.len()) || !self.has_raw_checkpoint_work_for_files()
+            || !pairs.windows(2).all(|window| window[0].key() < window[1].key())
+        { return Ok(0); }
+        if self.check_raw_pool_checkpoint_projection(Self::canonical_root_key(), |_| true)?.is_none() {
+            return Ok(0);
+        }
+        let mut request = blake3::Hasher::new_derive_key("TideFS cold file pair retirement v1");
+        let mut keys = Vec::with_capacity(pairs.len());
+        for pair in pairs {
+            let key = pair.key();
+            let identity = pair.identity;
+            if !Arc::ptr_eq(&pair.owner, &self.raw_store_mutation_allowed) || pair.selection != selected
+                || self.cold_file_pair_identity(key, pair.cutoff) != Some(identity)
+            {
+                return Ok(0);
+            }
+            request.update(key.as_bytes());
+            request.update(&identity.payload.sequence.to_le_bytes());
+            request.update(&identity.receipt.sequence.to_le_bytes());
+            keys.push((key, placement_receipt_object_key(key)));
+        }
+        let store = self.devices[0].store_mut();
+        // Consume a keyed attempt without taking the ordinary turn away
+        // from existing reclaim. No additional Data grant is requested.
+        let Some(attempt) = store.begin_raw_grant_checkpoint(*request.finalize().as_bytes(), 0) else { return Ok(0); };
+        // Keep every unrelated historical row. The selected candidate list
+        // is exact or this turn does not stage any bytes.
+        let Some(plan) = store.plan_raw_checkpoint_projection(&[], true, &[], &keys, None, false,
+            store.raw_mirror_omissions().clone(), &BTreeMap::new(), None, &[], None, true)? else { return Ok(0); };
+        if !plan.has_no_relocations() || !plan.omitted_keys().iter().copied().eq(pairs.iter().map(VerifiedColdFilePair::key)) {
+            return Ok(0);
+        }
+        store.install_raw_checkpoint(plan, &mut Vec::new(), Some(attempt)).map(|report| report.0)
+    }
+
     /// Allow file-only progress without consuming canonical nomination history.
     pub fn checkpoint_raw_preserving_named_history(
         &mut self,
@@ -22761,7 +23013,7 @@ impl<'a> PoolStore<'a> {
     ) -> Result<Option<Vec<u8>>> {
         match self.pool.raw_primary_store().get(key)? {
             Some(stored_frame) => {
-                let plaintext = pipeline.read_frame(&stored_frame, metadata)?;
+                let plaintext = pipeline.read_frame_with_budget(self.pool.worker_budget(), &stored_frame, metadata)?;
                 Ok(Some(plaintext))
             }
             None => Ok(None),
@@ -22953,7 +23205,7 @@ impl<'a> PoolStoreMut<'a> {
         dedup: &transform_pipeline::DedupDecision,
         pipeline: &transform_pipeline::TransformPipelineAuthority,
     ) -> Result<(StoredObject, transform_pipeline::StoredFrameMetadata)> {
-        let (frame, meta) = pipeline.write_frame(plaintext, dedup)?;
+        let (frame, meta) = pipeline.write_frame_with_budget(self.pool.worker_budget(), plaintext, dedup)?;
         let stored = self.pool.raw_primary_store_mut().put(key, &frame)?;
         Ok((stored, meta))
     }
@@ -45764,6 +46016,20 @@ impl Pool {
         source_device_index: u32,
         corrupt_device_index: u32,
     ) -> std::result::Result<ReplicatedRepairResult, ReplicatedRepairFailure> {
+        let repair = self.prepare_replicated_repair(class, key, expected_receipt, source_device_index, corrupt_device_index)?;
+        self.put_prepared_repair(repair)
+    }
+
+    // Both carriers use the exact same source verdict, payment and
+    // durable generation/death intent. No write can be lent earlier.
+    fn prepare_replicated_repair(
+        &mut self,
+        class: IoClass,
+        key: ObjectKey,
+        expected_receipt: &PlacementReceipt,
+        source_device_index: u32,
+        corrupt_device_index: u32,
+    ) -> std::result::Result<PreparedRepair, ReplicatedRepairFailure> {
         let mut progress = ReplicatedRepairProgress::new();
         self.ensure_writable("pool replicated repair")
             .map_err(|error| progress.failure(error))?;
@@ -45788,26 +46054,26 @@ impl Pool {
 
         let mut source = None;
         let mut corrupt_target = None;
-        for target in &evidence.targets {
+        for target in evidence.targets {
             if target.target.device_index == source_device_index {
                 if !matches!(target.outcome, ReplicatedTargetReadOutcome::Clean) {
                     return Err(progress.failure(StoreError::InvalidOptions {
                         reason: "replicated repair selected source is not receipt-clean",
                     }));
                 }
-                let payload = target.payload.clone().ok_or_else(|| {
+                let payload = target.payload.ok_or_else(|| {
                     progress.failure(StoreError::InvalidOptions {
                         reason: "replicated repair clean source payload is missing",
                     })
                 })?;
-                source = Some((target.target.clone(), payload));
+                source = Some((target.target, payload));
             } else if target.target.device_index == corrupt_device_index {
                 if matches!(
                     target.outcome,
                     ReplicatedTargetReadOutcome::Corrupt { .. }
                         | ReplicatedTargetReadOutcome::Unreadable
                 ) {
-                    corrupt_target = Some(target.target.clone());
+                    corrupt_target = Some(target.target);
                 } else {
                     return Err(progress.failure(StoreError::InvalidOptions {
                         reason: "replicated repair selected target is not corrupt",
@@ -46027,7 +46293,27 @@ impl Pool {
         self.persist_active_labels_if_needed()
             .map_err(|error| progress.failure(error))?;
 
-        let target_write = self.devices[corrupt_index].put(key, &source_payload);
+        Ok(PreparedRepair {
+            class, key, previous_receipt: evidence.receipt, replacement_receipt, indices,
+            source_device_index, corrupt_device_index, source_payload, obsolete_target, progress,
+            #[cfg(target_os = "linux")] target_lifetime,
+            #[cfg(target_os = "linux")] pending_entry,
+        })
+    }
+
+    fn put_prepared_repair(&mut self, repair: PreparedRepair)
+        -> std::result::Result<ReplicatedRepairResult, ReplicatedRepairFailure>
+    {
+        let write = self.devices[repair.obsolete_target.device_index].put(repair.key, &repair.source_payload);
+        self.finish_replicated_repair(repair, write)
+    }
+
+    fn finish_replicated_repair(&mut self, repair: PreparedRepair, target_write: Result<StoredObject>)
+        -> std::result::Result<ReplicatedRepairResult, ReplicatedRepairFailure>
+    {
+        let PreparedRepair { class, key, previous_receipt, replacement_receipt, indices, source_device_index,
+            corrupt_device_index, source_payload, obsolete_target, mut progress, .. } = repair;
+        let corrupt_index = obsolete_target.device_index;
         self.record_device_write_result(corrupt_index, source_payload.len(), target_write.is_ok());
         target_write.map_err(|error| progress.failure(error))?;
         self.devices[corrupt_index]
@@ -46106,7 +46392,7 @@ impl Pool {
         }
 
         Ok(ReplicatedRepairResult {
-            previous_receipt: expected_receipt.clone(),
+            previous_receipt,
             replacement_receipt,
             source_device_index,
             repaired_device_index: corrupt_device_index,

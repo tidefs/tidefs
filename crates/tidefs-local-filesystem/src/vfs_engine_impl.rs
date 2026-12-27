@@ -65,6 +65,7 @@ use tidefs_posix_semantics::apply_setgid_inheritance_for_create;
 use tidefs_posix_semantics::sticky_dir_allows_unlink_or_rename;
 
 use crate::namespace::rename::RenameAt2Flags;
+use tidefs_vfs_engine::{LocalRename, RenameBinding};
 use tidefs_dataset_lifecycle::{
     DatasetCatalog, DatasetFlags, DatasetId, DatasetType, SyncGuarantee,
 };
@@ -144,6 +145,8 @@ pub(super) fn map_errno(err: &FileSystemError) -> Errno {
         FileSystemError::AclValidationFailed { .. } => Errno::EINVAL,
         FileSystemError::IsDirectory { .. } => Errno::EISDIR,
         FileSystemError::DirectoryNotEmpty { .. } => Errno::ENOTEMPTY,
+        FileSystemError::RenameBindingChanged => Errno::ESTALE,
+        FileSystemError::DirtyAdmissionDeferred => Errno::EAGAIN,
         FileSystemError::NoSpace { .. } => Errno::ENOSPC,
         FileSystemError::NotFile { .. } => Errno::EINVAL,
         FileSystemError::QuotaExceeded {
@@ -301,6 +304,15 @@ impl VfsLocalFileSystem {
     #[inline]
     fn ensure_writable(&self) -> std::result::Result<(), Errno> {
         self.ensure_mounted_mutation_allowed("mutate mounted filesystem through VFS")?;
+        self.check_write_access_and_watermark()
+    }
+
+    fn ensure_data_writable(&self) -> std::result::Result<(), Errno> {
+        self.fs.borrow().ensure_data_admission("admit mounted data through VFS").map_err(|e| map_errno(&e))?;
+        self.check_write_access_and_watermark()
+    }
+
+    fn check_write_access_and_watermark(&self) -> std::result::Result<(), Errno> {
         if self.read_only {
             return Err(Errno::EROFS);
         }
@@ -458,10 +470,33 @@ impl VfsLocalFileSystem {
         open_flags: u32,
         enforce_access_mode: bool,
     ) -> std::result::Result<EngineFileHandle, Errno> {
-        self.file_handle_table
+        let fh = self.file_handle_table
             .borrow_mut()
             .register(inode, open_flags, enforce_access_mode)
-            .map_err(|e| e.to_errno())
+            .map_err(|e| e.to_errno())?;
+        #[cfg(target_os = "linux")]
+        if self.fs.host_io().is_some() && open_flags_allow_read(open_flags) {
+            if let Ok(live) = self.validate_file_handle(&fh) {
+                self.fs.register_hosted_read(inode, (fh.fh_id.0, live.generation));
+            }
+        }
+        Ok(fh)
+    }
+
+    fn retire_session_handle(&self, fh: &EngineFileHandle) -> Result<InodeId, Errno> {
+        // Delegate handle release to the release dispatch module.
+        let released = release_dispatch::engine_release(&self.file_handle_table, fh)?;
+        {
+            let mut tmpfiles = self.linkable_tmpfiles.borrow_mut();
+            if tmpfiles
+                .get(&released)
+                .is_some_and(|(_, id)| *id == fh.fh_id)
+            {
+                tmpfiles.remove(&released);
+            }
+        }
+        self.fs.discard_open_read(fh.fh_id.0);
+        Ok(released)
     }
 
     fn validate_file_handle(
@@ -685,9 +720,9 @@ impl VfsLocalFileSystem {
 
     fn exchange_cached_paths(
         &self,
-        old_record: &InodeAttr,
+        old_record: &RenameBinding,
         old_path: &str,
-        target_record: &InodeAttr,
+        target_record: &RenameBinding,
         new_path: &str,
     ) {
         let old_is_directory = old_record.kind.has_child_namespace();
@@ -3805,8 +3840,12 @@ impl SharedPoolDatasetOwner {
         if fs.mounted_dataset_id() != *tidefs_pool_runtime::ROOT_DATASET_ID.as_bytes() {
             return live_admin_error(1, "root filesystem is not mounted by this live owner");
         }
+        #[cfg(target_os = "linux")]
+        let (fs, scan) = self.hosted_content_scan(fs);
+        #[cfg(not(target_os = "linux"))]
+        let scan = fs.scrub_mounted_content();
         let retained_pool = fs.store.pool();
-        let report = match fs.scrub_mounted_content() {
+        let report = match scan {
             Ok(report) => report,
             Err(err) => {
                 let message = format!("pool scrub: mounted content scan failed: {err}");
@@ -5977,6 +6016,7 @@ impl PoolDatasetOwner {
                         None,
                         false,
                         crate::persistence::CheckpointPurpose::Ordinary,
+                        None,
                     )?
                     .root;
                 self.store.pool_mut().sync_all()?;
@@ -7637,17 +7677,18 @@ impl VfsLocalFileSystem {
         &self,
         fh: &EngineFileHandle,
         mut offset: u64,
-        data: &[u8],
+        input: tidefs_vfs_engine::WriteInput<'_>,
         append_override: Option<bool>,
     ) -> Result<u32, Errno> {
-        self.ensure_writable()?;
+        let data = input.bytes();
+        self.ensure_data_writable()?;
         let live = self.validate_file_handle(fh)?;
         if live.enforce_access_mode && !open_flags_allow_write(live.open_flags) {
             return Err(Errno::EBADF);
         }
         let append = append_override.unwrap_or(live.enforce_access_mode && live.open_flags & O_APPEND != 0);
-        if let Err(err) = self.fs.write_open_handle(
-            fh.inode_id, &mut offset, append, data, self.timestamp_policy,
+        if let Err(err) = self.fs.write_handle_input(
+            fh.inode_id, &mut offset, append, input, self.timestamp_policy,
         ) {
             let errno = map_errno(&err);
             if errno == Errno::EIO && vfs_op_diagnostics_enabled() {
@@ -7801,6 +7842,125 @@ fn read_directory_page(
 }
 
 // ── VfsEngine for VfsLocalFileSystem ──────────────────────────────────────
+
+pub(super) fn rename_flags(flags: u32) -> Result<RenameAt2Flags, Errno> {
+        // Map POSIX renameat2 flags to RenameAt2Flags.
+        // RENAME_WHITEOUT (4) is not yet supported.
+        const RENAME_NOREPLACE_BIT: u32 = 1;
+        const RENAME_EXCHANGE_BIT: u32 = 2;
+        const SUPPORTED_MASK: u32 = RENAME_NOREPLACE_BIT | RENAME_EXCHANGE_BIT;
+
+        if flags & !SUPPORTED_MASK != 0
+            || (flags & RENAME_NOREPLACE_BIT != 0 && flags & RENAME_EXCHANGE_BIT != 0)
+        {
+            return Err(Errno::EINVAL);
+        }
+
+        Ok(if flags & RENAME_EXCHANGE_BIT != 0 {
+            RenameAt2Flags::EXCHANGE
+        } else if flags & RENAME_NOREPLACE_BIT != 0 {
+            RenameAt2Flags::NOREPLACE
+        } else {
+            RenameAt2Flags::EMPTY
+        })
+}
+
+pub(super) fn rename_binding(record: &crate::InodeRecord) -> RenameBinding {
+    RenameBinding { inode_id: record.inode_id, kind: record.kind(), generation: record.generation,
+        version: record.metadata_version, nlink: record.nlink }
+}
+
+impl VfsLocalFileSystem {
+    fn resolve_rename(
+        &self,
+        old_parent: InodeId,
+        old_name: &[u8],
+        new_parent: InodeId,
+        new_name: &[u8],
+        flags: u32,
+        ctx: &RequestCtx,
+    ) -> std::result::Result<LocalRename, Errno> {
+        self.ensure_writable()?;
+        let old_parent_path = self.inode_path(old_parent)?;
+        let new_parent_path = self.inode_path(new_parent)?;
+        let old_path = build_child_path(&old_parent_path, old_name)?;
+        let new_path = build_child_path(&new_parent_path, new_name)?;
+
+        let renameat2_flags = rename_flags(flags)?;
+
+        let old_record = self
+            .fs
+            .borrow()
+            .stat(&old_path)
+            .map_err(|e| map_errno(&e))?;
+        let target_record = match self.fs.borrow().stat(&new_path) {
+            Ok(record) => Some(record),
+            Err(FileSystemError::NotFound { .. }) => None,
+            Err(error) => return Err(map_errno(&error)),
+        };
+        let retained_overwrite_inode = if renameat2_flags != RenameAt2Flags::EXCHANGE {
+            target_record.as_ref().and_then(|target| {
+                let has_live_handle = if target.kind() == NodeKind::Dir {
+                    self.has_active_dir_handle(target.inode_id)
+                } else {
+                    target.nlink <= 1
+                        && self
+                            .file_handle_table
+                            .borrow()
+                            .contains_inode(target.inode_id)
+                };
+                has_live_handle.then_some(target.inode_id)
+            })
+        } else {
+            None
+        };
+
+        // Sticky-bit check: when overwriting a target, the caller must
+        // pass the sticky-bit gate on the target's parent directory.
+        if renameat2_flags != RenameAt2Flags::EXCHANGE {
+            if let Some(target_record) = target_record.as_ref() {
+                let new_parent_record = self
+                    .fs
+                    .borrow()
+                    .stat(&new_parent_path)
+                    .map_err(|e| map_errno(&e))?;
+                if !sticky_dir_allows_unlink_or_rename(
+                    new_parent_record.mode,
+                    new_parent_record.uid,
+                    target_record.uid,
+                    ctx.uid,
+                ) {
+                    return Err(Errno::EPERM);
+                }
+            }
+        }
+
+        Ok(LocalRename { parents: None, old_parent, new_parent, old_path, new_path, flags,
+            source: rename_binding(&old_record), target: target_record.as_ref().map(rename_binding),
+            retain: retained_overwrite_inode })
+    }
+
+    fn settle_rename_paths(&self, edit: &LocalRename, success: bool) {
+        if !success {
+            // Pre-publication failure can restore the old namespace. A
+            // failed final barrier keeps the new one live and fenced.
+            self.reset_path_cache();
+            return;
+        }
+        if let Some(target) = edit.target.filter(|t| t.inode_id != edit.source.inode_id) {
+            if edit.flags == RenameAt2Flags::EXCHANGE.as_raw() {
+                self.exchange_cached_paths(&edit.source, &edit.old_path, &target, &edit.new_path);
+                return;
+            }
+            if target.kind.has_child_namespace() {
+                self.invalidate_cached_path_subtree(&edit.new_path);
+            } else {
+                self.remove_cached_path_if_matches(target.inode_id, &edit.new_path);
+            }
+        }
+        self.move_cached_path(edit.source.inode_id, edit.source.kind, &edit.old_path, &edit.new_path);
+    }
+}
 
 impl VfsEngine for VfsLocalFileSystem {
     // == Namespace operations ==============================================
@@ -8341,127 +8501,26 @@ impl VfsEngine for VfsLocalFileSystem {
         flags: u32,
         ctx: &RequestCtx,
     ) -> std::result::Result<(), Errno> {
-        self.ensure_writable()?;
-        let old_parent_path = self.inode_path(old_parent)?;
-        let new_parent_path = self.inode_path(new_parent)?;
-        let old_path = build_child_path(&old_parent_path, old_name)?;
-        let new_path = build_child_path(&new_parent_path, new_name)?;
-
-        // Map POSIX renameat2 flags to RenameAt2Flags.
-        // RENAME_WHITEOUT (4) is not yet supported.
-        const RENAME_NOREPLACE_BIT: u32 = 1;
-        const RENAME_EXCHANGE_BIT: u32 = 2;
-        const SUPPORTED_MASK: u32 = RENAME_NOREPLACE_BIT | RENAME_EXCHANGE_BIT;
-
-        if flags & !SUPPORTED_MASK != 0
-            || (flags & RENAME_NOREPLACE_BIT != 0 && flags & RENAME_EXCHANGE_BIT != 0)
-        {
-            return Err(Errno::EINVAL);
-        }
-
-        let renameat2_flags = if flags & RENAME_EXCHANGE_BIT != 0 {
-            RenameAt2Flags::EXCHANGE
-        } else if flags & RENAME_NOREPLACE_BIT != 0 {
-            RenameAt2Flags::NOREPLACE
-        } else {
-            RenameAt2Flags::EMPTY
+        let edit = self.resolve_rename(old_parent, old_name, new_parent, new_name, flags, ctx)?;
+        let result = {
+            let mut owner = self.fs.borrow_mut();
+            owner.renameat2_with_retained_overwrite(&edit.old_path, &edit.new_path,
+                rename_flags(flags)?, edit.retain)
+                .and_then(|()| owner.commit_mounted_rename_acknowledgement())
         };
+        self.settle_rename_paths(&edit, result.is_ok());
+        result.map_err(|error| map_errno(&error))
+    }
 
-        let old_record = self
-            .fs
-            .borrow()
-            .stat(&old_path)
-            .map_err(|e| map_errno(&e))?;
-        let target_record = self.fs.borrow().stat(&new_path).ok();
-        let retained_overwrite_inode = if renameat2_flags != RenameAt2Flags::EXCHANGE {
-            target_record.as_ref().and_then(|target| {
-                let has_live_handle = if target.kind() == NodeKind::Dir {
-                    self.has_active_dir_handle(target.inode_id)
-                } else {
-                    target.nlink <= 1
-                        && self
-                            .file_handle_table
-                            .borrow()
-                            .contains_inode(target.inode_id)
-                };
-                has_live_handle.then_some(target.inode_id)
-            })
-        } else {
-            None
-        };
+    fn prepare_local_rename(&self, old_parent: InodeId, old_name: &[u8],
+        new_parent: InodeId, new_name: &[u8], flags: u32, ctx: &RequestCtx,
+    ) -> Result<Option<LocalRename>, Errno> {
+        if !self.local_namespace_barrier(None)? { return Ok(None); }
+        self.resolve_rename(old_parent, old_name, new_parent, new_name, flags, ctx).map(Some)
+    }
 
-        // Sticky-bit check: when overwriting a target, the caller must
-        // pass the sticky-bit gate on the target's parent directory.
-        if renameat2_flags != RenameAt2Flags::EXCHANGE {
-            if let Some(target_record) = target_record.as_ref() {
-                let new_parent_record = self
-                    .fs
-                    .borrow()
-                    .stat(&new_parent_path)
-                    .map_err(|e| map_errno(&e))?;
-                if !sticky_dir_allows_unlink_or_rename(
-                    new_parent_record.mode,
-                    new_parent_record.uid,
-                    target_record.uid,
-                    ctx.uid,
-                ) {
-                    return Err(Errno::EPERM);
-                }
-            }
-        }
-
-        if let Err(error) = self.fs.borrow_mut().renameat2_with_retained_overwrite(
-            &old_path,
-            &new_path,
-            renameat2_flags,
-            retained_overwrite_inode,
-        ) {
-            // Pre-check failures do not mutate the cache, while an uncertain
-            // threshold-triggered publication can leave the new namespace
-            // live and fenced. Resetting the derived cache is safe for both.
-            self.reset_path_cache();
-            return Err(map_errno(&error));
-        }
-
-        if let Err(error) = self.fs.borrow_mut().commit_mounted_rename_acknowledgement() {
-            // A pre-publication failure restored the old namespace; a later
-            // failure may retain the new committed namespace. Rebuild derived
-            // paths from whichever state remains authoritative.
-            self.reset_path_cache();
-            return Err(map_errno(&error));
-        }
-
-        if renameat2_flags == RenameAt2Flags::EXCHANGE {
-            if let Some(target_record) = target_record.as_ref() {
-                if target_record.inode_id != old_record.inode_id {
-                    let old_attr = old_record.to_inode_attr();
-                    let target_attr = target_record.to_inode_attr();
-                    self.exchange_cached_paths(&old_attr, &old_path, &target_attr, &new_path);
-                    return Ok(());
-                }
-            }
-        } else if target_record
-            .as_ref()
-            .is_some_and(|target| target.inode_id != old_record.inode_id)
-        {
-            // Non-directory overwrite: the target inode is gone, but its
-            // path prefix does not anchor any child entries.  Remove only
-            // the target entry itself instead of scanning the entire cache.
-            if target_record
-                .as_ref()
-                .is_some_and(|t| t.kind().has_child_namespace())
-            {
-                self.invalidate_cached_path_subtree(&new_path);
-            } else {
-                self.remove_cached_path_if_matches(
-                    target_record.as_ref().unwrap().inode_id,
-                    &new_path,
-                );
-            }
-        }
-
-        self.move_cached_path(old_record.inode_id, old_record.kind(), &old_path, &new_path);
-        Ok(())
+    fn finish_local_rename(&self, edit: &LocalRename, success: bool) {
+        self.settle_rename_paths(edit, success);
     }
 
     fn link(
@@ -8675,19 +8734,29 @@ impl VfsEngine for VfsLocalFileSystem {
         Ok(fh)
     }
 
+    #[cfg(target_os = "linux")]
+    fn try_retire_linked(&self, fh: &EngineFileHandle) -> bool {
+        if self.read_only || self.fs.host_io().is_none() || self.dataset_root_path.is_some()
+            || !matches!(self.sync_guarantee, SyncGuarantee::Local)
+        { return false; }
+        let Ok(live) = self.validate_file_handle(fh) else { return false; };
+        let Ok(owner) = self.fs.try_borrow_checked() else { return false; };
+        // A dirty adapter epoch may survive FLUSH until explicit fsync.
+        // Only this owner can prove that there is no remaining file seal.
+        let inode = live.inode_id;
+        if owner.ensure_mounted_fence("release linked handle").is_err()
+            || owner.filesystem.forced_group.is_some() || owner.has_buffered_file_state(inode)
+            || owner.filesystem.state.inodes.get(&inode).is_none_or(|record| record.nlink == 0)
+        { return false; }
+        self.retire_session_handle(fh).is_ok()
+    }
+
+    fn abandon_release(&self, fh: &EngineFileHandle) -> Result<(), Errno> {
+        self.retire_session_handle(fh).map(|_| ())
+    }
+
     fn release(&self, fh: &EngineFileHandle) -> std::result::Result<(), Errno> {
-        // Delegate handle release to the release dispatch module.
-        let released = release_dispatch::engine_release(&self.file_handle_table, fh)?;
-        {
-            let mut tmpfiles = self.linkable_tmpfiles.borrow_mut();
-            if tmpfiles
-                .get(&released)
-                .is_some_and(|(_, id)| *id == fh.fh_id)
-            {
-                tmpfiles.remove(&released);
-            }
-        }
-        self.fs.discard_open_read(fh.fh_id.0);
+        let released = self.retire_session_handle(fh)?;
         if self.read_only {
             return Ok(());
         }
@@ -8746,41 +8815,6 @@ impl VfsEngine for VfsLocalFileSystem {
         self.read_impl(fh, offset, size, ctx, !without_atime)
     }
 
-    fn prepare_fixed_read(
-        &self,
-        fh: &EngineFileHandle,
-        offset: u64,
-        size: u32,
-        buffered: bool,
-        repeated_page_fill: bool,
-    ) -> std::result::Result<tidefs_vfs_engine::FixedRead, tidefs_vfs_engine::FixedReadRefusal> {
-        use tidefs_vfs_engine::FixedReadRefusal;
-        // The singleton fixed-read probe borrows the writer when its host
-        // worker is configured. Do not wait there ahead of the admitted
-        // predecessor route in read_impl (the ordinary FUSE fallback).
-        if self.read_only && self.fs.missing_member_wake.version(self.fs.dataset).is_some() {
-            return Err(FixedReadRefusal::Unavailable);
-        }
-        if self.timestamp_policy != TimestampPolicy::Noatime
-            || !(crate::content::MemberReadPlan::detached_request_size(size as usize)
-                || crate::content::MemberReadPlan::fixed_buffered_page(offset, size as usize, buffered))
-        {
-            return Err(FixedReadRefusal::Unavailable);
-        }
-        let live = self.validate_file_handle(fh).map_err(|_| FixedReadRefusal::Unavailable)?;
-        let direct_open = live.open_flags & tidefs_posix_semantics::O_DIRECT != 0;
-        if !open_flags_allow_read(live.open_flags) || direct_open == buffered
-            || (buffered && (!self.read_only || !self.retain_buffered_manifest
-                || open_flags_allow_write(live.open_flags)))
-        {
-            return Err(FixedReadRefusal::Unavailable);
-        }
-        self.fs.prepare_fixed_open_read(
-            fh.inode_id, (fh.fh_id.0, live.generation), offset, size as usize, self.read_only,
-            buffered, repeated_page_fill,
-        )
-    }
-
     fn record_read_access(
         &self,
         inode: InodeId,
@@ -8802,7 +8836,50 @@ impl VfsEngine for VfsLocalFileSystem {
         data: &[u8],
         _ctx: &RequestCtx,
     ) -> std::result::Result<u32, Errno> {
-        self.write_impl(fh, offset, data, None)
+        self.write_impl(fh, offset, tidefs_vfs_engine::WriteInput::Borrowed(data), None)
+    }
+
+    fn handle_incarnation(&self, fh: &EngineFileHandle) -> Result<u64, Errno> {
+        self.validate_file_handle(fh).map(|state| state.generation)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn try_page_fill_open(&self, original: &EngineFileHandle, _ctx: &RequestCtx)
+        -> Result<Option<EngineFileHandle>, Errno>
+    {
+        self.validate_file_handle(original)?;
+        if self.read_only || self.fs.host_io().is_none() || self.dataset_root_path.is_some()
+            || !open_flags_allow_write(original.open_flags) || open_flags_allow_read(original.open_flags)
+        { return Ok(None); }
+        let owner = self.fs.try_borrow_checked().map_err(|error| {
+            if error == Errno::EBUSY { Errno::EAGAIN } else { error }
+        })?;
+        owner.ensure_mounted_fence("open writeback-cache read").map_err(|e| map_errno(&e))?;
+        let inode = original.inode_id;
+        if inode.get() == 0 || !owner.inode_id_is_allocated(inode) { return Err(Errno::ENOENT); }
+        let Some(record) = owner.filesystem.state.inodes.get(&inode) else { return Ok(None); };
+        // Same named-inode check as OPEN. No speculative refill here:
+        // a missing row must go through the ordinary metadata reader.
+        open_dispatch::check_file_open_target(record.kind(), O_RDONLY)?;
+        self.register_file_handle(inode, O_RDONLY, true).map(Some)
+    }
+
+    fn local_file_barrier(&self, fh: &EngineFileHandle) -> Result<bool, Errno> {
+        self.ensure_session_unfenced("synchronize mounted file handle")?;
+        self.validate_file_handle(fh)?;
+        Ok(!self.read_only && matches!(self.sync_guarantee, SyncGuarantee::Local))
+    }
+
+    fn local_namespace_barrier(&self, dh: Option<&EngineDirHandle>) -> Result<bool, Errno> {
+        self.ensure_session_unfenced("synchronize mounted namespace")?;
+        if let Some(handle) = dh { self.validate_dir_handle(handle)?; }
+        Ok(!self.read_only && matches!(self.sync_guarantee, SyncGuarantee::Local))
+    }
+
+    fn write_image(&self, fh: &EngineFileHandle, offset: u64, image: &tidefs_vfs_engine::WriteImage,
+        append: Option<bool>, _ctx: &RequestCtx) -> Result<u32, Errno>
+    {
+        self.write_impl(fh, offset, tidefs_vfs_engine::WriteInput::Shared(image), append)
     }
 
     fn write_with_append(
@@ -8813,7 +8890,7 @@ impl VfsEngine for VfsLocalFileSystem {
         append: bool,
         _ctx: &RequestCtx,
     ) -> Result<u32, Errno> {
-        self.write_impl(fh, offset, data, Some(append))
+        self.write_impl(fh, offset, tidefs_vfs_engine::WriteInput::Borrowed(data), Some(append))
     }
 
     fn flush(&self, fh: &EngineFileHandle, ctx: &RequestCtx) -> std::result::Result<(), Errno> {
@@ -9078,7 +9155,7 @@ impl VfsEngine for VfsLocalFileSystem {
                     }
                 }
             } else {
-                match self.write_impl(dest_fh, offset_out + accepted, &chunk, Some(false)) {
+                match self.write_impl(dest_fh, offset_out + accepted, tidefs_vfs_engine::WriteInput::Borrowed(&chunk), Some(false)) {
                     Ok(n) => {
                         accepted += u64::from(n);
                         if (n as usize) < chunk.len() {
@@ -9513,7 +9590,7 @@ impl VfsEngine for VfsLocalFileSystem {
     }
 
     fn check_write_admission(&self, byte_count: u64) -> std::result::Result<(), Errno> {
-        self.ensure_writable()?;
+        self.ensure_data_writable()?;
         self.fs
             .borrow()
             .check_write_admission(byte_count)
@@ -28184,7 +28261,6 @@ impl SharedPoolDatasetOwner {
             &fs.filesystem.state.inodes,
             keyspace,
             &block_id,
-            Some(&fs.scrub_workers),
         ) {
             Ok(comparison) => comparison,
             Err(error) => {
@@ -28279,6 +28355,60 @@ impl SharedPoolDatasetOwner {
             ..LivePoolRepairProgress::default()
         };
 
+        // Refresh both target payloads rather than rereading only the
+        // previously clean source. Run the existing root preflights after
+        // rejoin, so none of their authorization spans the dropped guard.
+        #[cfg(target_os = "linux")]
+        let hosted_refresh = if let Some(host) = self.host_io() {
+            let refuse = || live_pool_repair_failure(
+                &identity, wants_json, "stale-comparison-evidence",
+                "repair source, hosted read custody or mounted authority changed before writeback",
+                LivePoolRepairProgress::default(),
+            );
+            match fs.store.pool().capture_repair_targets(&compared.receipt_evidence.receipt) {
+                Err(_) => return refuse(),
+                Ok(None) if host.lost() => return refuse(),
+                Ok(None) => None, // Keep strict behavior for ineligible layouts.
+                Ok(Some(read)) => {
+                    let generation = fs.store.generation();
+                    let inodes = std::sync::Arc::clone(&fs.filesystem.state.inodes);
+                    drop(fs);
+                    let observed = read.observe(host);
+                    fs = self.borrow_mut();
+                    if host.lost() { fs.arm_mutation_reopen_fence(); return refuse(); }
+                    if fs.store.pool().pool_guid() != identity.uuid
+                        || fs.store.generation() != generation || fs.object_keyspace() != keyspace
+                        || !std::sync::Arc::ptr_eq(&inodes, &fs.filesystem.state.inodes)
+                        || fs.ensure_mutation_allowed("repair mounted pool replica").is_err()
+                        || fs.store.pool().is_read_only() || fs.mounted_mutation_quiescence_failure().is_some()
+                    {
+                        return refuse();
+                    }
+                    fn source_bytes(
+                        rows: &tidefs_local_object_store::pool::ReplicatedReceiptEvidence,
+                        source: u32,
+                    ) -> Option<&[u8]> {
+                        rows.targets.iter().find(|row| row.target.device_index == source)
+                            .and_then(|row| row.payload())
+                    }
+                    match observed.and_then(|rows| rows.rejoin(fs.store.pool())) {
+                        Ok(Some(rows)) => {
+                            let original = source_bytes(&compared.receipt_evidence, source_device_index);
+                            let current = source_bytes(&rows, source_device_index);
+                            if original.is_none() || current != original { return refuse(); }
+                            Some(rows)
+                        }
+                        // Only a positively completed transform observation
+                        // with current bindings can use the strict reader.
+                        Ok(None) => None,
+                        Err(_) => return refuse(),
+                    }
+                }
+            }
+        } else { None };
+        #[cfg(not(target_os = "linux"))]
+        let hosted_refresh: Option<tidefs_local_object_store::pool::ReplicatedReceiptEvidence> = None;
+
         if let Err(error) = fs.authenticate_mounted_repair_prewrite_current_root(
             compared.object_key,
             &compared.receipt_evidence.receipt,
@@ -28312,16 +28442,21 @@ impl SharedPoolDatasetOwner {
             );
         }
 
-        // Refresh the complete mounted and receipt evidence immediately before
-        // writeback.  The owner lock prevents a concurrent mounted mutation,
-        // while the Pool repair entry point performs the final receipt and
-        // payload revalidation after this comparison.
-        let refreshed = match crate::scrub::compare_mounted_replicated_repair(
+        // Re-run the mounted classifier with the independent target
+        // observations. The owner has remained locked since rejoin, and
+        // the repair entry point still performs its final revalidation.
+        let refreshed = match crate::scrub::compare_mounted_replicated_repair_with(
             fs.store.pool(),
             &fs.filesystem.state.inodes,
             keyspace,
             &block_id,
-            Some(&fs.scrub_workers),
+            |key| match hosted_refresh {
+                Some(rows) if rows.receipt.object_key == key => Ok(Some(rows)),
+                Some(_) => Err(tidefs_local_object_store::StoreError::InvalidOptions {
+                    reason: "mounted repair subject changed before writeback",
+                }),
+                None => fs.store.pool().replicated_receipt_evidence(DeviceIoClass::Data, key),
+            },
         ) {
             Ok(comparison)
                 if comparison.object_key == compared.object_key
@@ -28352,13 +28487,44 @@ impl SharedPoolDatasetOwner {
             }
         };
 
-        let repair = match fs.store.pool_mut().repair_current_replicated_target(
-            DeviceIoClass::Data,
-            refreshed.object_key,
-            &refreshed.receipt_evidence.receipt,
-            source_device_index,
-            corrupt_device_index,
-        ) {
+        let guarded = |owner: &mut crate::PoolDatasetOwner| {
+            owner.store.pool_mut().repair_current_replicated_target(
+                DeviceIoClass::Data, refreshed.object_key, &refreshed.receipt_evidence.receipt,
+                source_device_index, corrupt_device_index,
+            )
+        };
+        #[cfg(not(target_os = "linux"))]
+        let writeback = guarded(&mut fs);
+        #[cfg(target_os = "linux")]
+        let writeback = if let Some(host) = self.host_io() {
+            use tidefs_local_object_store::pool::RepairStep;
+            let root = fs.filesystem.state.generation;
+            let inodes = std::sync::Arc::clone(&fs.filesystem.state.inodes);
+            let proof = fs.filesystem.metadata_base;
+            match fs.store.reserve_mounted_repair(host, &refreshed.receipt_evidence.receipt,
+                source_device_index, corrupt_device_index)
+            {
+                Ok(RepairStep::Pending(mut work)) => {
+                    // The grant belongs to the exact durable target death,
+                    // not the object key alone. During the provider wait the
+                    // pending entry and selected roots cannot be replaced.
+                    drop(fs);
+                    work.run();
+                    fs = self.borrow_mut();
+                    if fs.store.pool().pool_guid() != identity.uuid || fs.object_keyspace() != keyspace
+                        || root != fs.filesystem.state.generation || proof != fs.filesystem.metadata_base
+                        || !std::sync::Arc::ptr_eq(&inodes, &fs.filesystem.state.inodes)
+                        || fs.ensure_mounted_fence("repair mounted pool replica").is_err()
+                    {
+                        fs.abandon_hosted_checkpoint();
+                        Err(work.abandon())
+                    } else { fs.store.join_mounted_repair(work) }
+                }
+                Ok(RepairStep::Complete(repair)) => Ok(repair),
+                Err(failure) => Err(failure),
+            }
+        } else { guarded(&mut fs) };
+        let repair = match writeback {
             Ok(repair) => repair,
             Err(failure) => {
                 // Generation reservation, reclaim-intent enqueue, and target
@@ -28369,7 +28535,7 @@ impl SharedPoolDatasetOwner {
                 // publication completed or became uncertain, however, the
                 // embedded filesystem root can be stale and every later
                 // mutation must wait for reopen reconciliation.
-                if failure.receipt_publication
+                if fs.store.publication_requires_reopen() || failure.receipt_publication
                     != tidefs_local_object_store::pool::ReplicatedRepairReceiptPublicationState::NotAttempted
                 {
                     fs.arm_mutation_reopen_fence();

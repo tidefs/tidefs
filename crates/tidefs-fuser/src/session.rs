@@ -42,6 +42,546 @@ pub const MAX_WRITE_SIZE: usize = 16 * 1024 * 1024;
 /// up to MAX_WRITE_SIZE bytes in a write request, we use that value plus some extra space.
 const BUFFER_SIZE: usize = MAX_WRITE_SIZE + 4096;
 
+
+// TideFS local MIT patch. All storage is lazy. If the FIFO cannot retain a
+// frame, the receiver itself is an allocation-free tail until that frame
+// replays. In particular a received RELEASE always keeps its cleanup turn.
+#[cfg(target_os = "linux")]
+mod deferred {
+    use super::*;
+    use crate::request::ReadOrder;
+    use std::collections::VecDeque;
+    use std::time::Instant;
+
+    const COUNT: usize = 128;
+    // Let two disjoint write/flush pairs enter while a protected cut runs,
+    // without letting later healthy work keep the oldest mutation gated.
+    const EDIT_BYPASS: u8 = 4;
+    const ALIGN: usize = std::mem::align_of::<abi::fuse_in_header>();
+    use crate::NativeQueue;
+    const RECHECK: Duration = Duration::from_millis(10);
+
+    struct Frame {
+        raw: Vec<u8>,
+        received: usize,
+        sender: crate::channel::ChannelSender,
+        unique: u64,
+        scope: (u64, Option<u64>),
+        read_order: ReadOrder,
+        barrier: bool,
+        independent: bool,
+        namespace_view: bool,
+        queue: Option<NativeQueue>,
+        release: bool,
+        bypass: u8,
+        armed: bool,
+    }
+
+    impl Frame {
+        fn request(&mut self) -> Request<'_> {
+            let buf = aligned_sub_buf(&mut self.raw, ALIGN);
+            Request::new(self.sender.clone(), &buf[..self.received])
+                .expect("retained complete native frame")
+        }
+
+        fn settle(&mut self, interrupted: bool) -> io::Result<()> {
+            self.armed = false;
+            self.request().finish_undispatched(interrupted)
+        }
+    }
+
+    impl Drop for Frame {
+        fn drop(&mut self) {
+            // Includes stop, disconnect, DESTROY and early returns. The device
+            // may already be gone. Never retry a reply with uncertain delivery.
+            if self.armed { let _ = self.settle(false); }
+        }
+    }
+
+    #[derive(Default)]
+    pub(super) struct Frames {
+        fifo: VecDeque<Frame>,
+        // Owns the original aligned allocation. Its bytes count as the
+        // receiver, not as another queue allocation.
+        tail: Option<Frame>,
+        charged: usize,
+        yield_to_replay: bool,
+        #[cfg(test)]
+        fail_hold_allocation: bool,
+    }
+
+    impl Frames {
+        fn front(&self) -> Option<&Frame> { self.fifo.front().or(self.tail.as_ref()) }
+
+        pub(super) fn owns_receiver(&self) -> bool { self.tail.is_some() }
+
+        // The extra path is for an existing-handle READ crossing a file
+        // FSYNC, not a second general-purpose bypass queue. Inspect every
+        // older frame, including an older READ or a mandatory RELEASE.
+        fn read_passes_file_sync(&self, order: ReadOrder, older: usize) -> bool {
+            let ReadOrder::Read(read) = order else { return false; };
+            let mut saw_sync = false;
+            for frame in self.fifo.iter().take(older) {
+                let prior = match frame.read_order {
+                    ReadOrder::Read(prior) | ReadOrder::Local(prior) => prior,
+                    ReadOrder::FileSync(prior) => { saw_sync = true; prior }
+                    ReadOrder::Opaque => return false,
+                };
+                if prior.node == read.node || prior.handle.is_some() && prior.handle == read.handle {
+                    return false;
+                }
+            }
+            saw_sync
+        }
+
+        fn replay_index<FS: Filesystem>(&self, fs: &FS) -> Option<usize> {
+            if self.front().is_some_and(|frame| {
+                (frame.independent || !fs.defer_mutations())
+                    && (!frame.namespace_view || !fs.defer_namespace_views())
+                    && frame.queue.map_or(true, |queue| fs.native_ready(queue))
+            }) { return Some(0); }
+            if !self.fifo.iter().any(|frame| matches!(frame.read_order, ReadOrder::FileSync(_)))
+                || !fs.native_ready(NativeQueue::Read)
+            { return None; }
+            self.fifo.iter().chain(self.tail.iter()).enumerate().skip(1)
+                .find_map(|(index, frame)| self.read_passes_file_sync(frame.read_order, index).then_some(index))
+        }
+
+        pub(super) fn poll_plan<FS: Filesystem>(&self, fs: &FS, paused: bool, receive: usize)
+            -> Option<(bool, Instant)>
+        {
+            self.front()?;
+            // Keep reading disjoint work after one large frame parks. If a
+            // new frame cannot fit, keep it in the receiver and pause. Two
+            // maximum frames plus the one receiver is still the byte bound.
+            let full = self.owns_receiver() || self.fifo.len() >= COUNT || self.charged >= 2 * receive;
+            let replay = !paused && self.replay_index(fs).is_some();
+            let delay = if replay { Duration::ZERO } else { RECHECK };
+            Some((full || replay && self.yield_to_replay, Instant::now() + delay))
+        }
+
+        pub(super) fn reserve<FS: Filesystem>(fs: &mut FS, queue: Option<NativeQueue>) -> bool {
+            queue.map_or(true, |q| fs.native_ready(q)
+                && (q != NativeQueue::Write || fs.reserve_native_write()))
+        }
+
+        pub(super) fn ingress(&mut self, request: &Request<'_>, blocked: bool) -> bool {
+            debug_assert!(!self.owns_receiver());
+            if !self.fifo.is_empty() { self.yield_to_replay = true; }
+            if request.is_interrupt_or_destroy() { return false; }
+            if request.global_barrier() { return !self.fifo.is_empty(); }
+            if !request.independent_ingress() { return blocked || !self.fifo.is_empty(); }
+            if self.fifo.is_empty() { return false; }
+            if request.native_queue() == Some(NativeQueue::Read)
+                && self.fifo.iter().any(|frame| frame.barrier)
+                && self.read_passes_file_sync(request.read_order(), self.fifo.len())
+            { return false; }
+            // A prior truncate, lock, xattr, copy destination or handle
+            // operation on the same inode precedes later data, flush and
+            // release. LOOKUP conflicts on either rename parent. A held
+            // global barrier also orders every subsequent file operation.
+            let (node, _) = request.deferred_scope();
+            self.fifo.iter().any(|frame| frame.barrier || frame.scope.0 == node
+                || frame.scope.1 == Some(node))
+                || request.spends_mutation_bypass()
+                    && self.fifo.iter().find(|frame| !frame.independent).is_some_and(|head| head.bypass == 0)
+        }
+
+        // Charge dispatch, not a received frame held for lack of a reply
+        // slot. The budget lives with the oldest guarded frame even if an
+        // earlier independent frame replays or is cancelled.
+        pub(super) fn record_bypass(&mut self, request: &Request<'_>) {
+            if request.spends_mutation_bypass() {
+                if let Some(head) = self.fifo.iter_mut().find(|frame| !frame.independent) {
+                    head.bypass -= 1;
+                }
+            }
+        }
+
+        pub(super) fn hold(&mut self, receiver: &mut Vec<u8>, received: usize,
+            sender: crate::channel::ChannelSender) -> io::Result<()> {
+            let max = receiver.len();
+            let bytes = &aligned_sub_buf(receiver, ALIGN)[..received];
+            let request = Request::new(sender.clone(), bytes)
+                .ok_or_else(|| io::Error::other("lost native ingress frame"))?;
+            let unique = request.unique();
+            let scope = request.deferred_scope();
+            let read_order = request.read_order();
+            let barrier = request.global_barrier();
+            let independent = barrier || request.independent_ingress();
+            let namespace_view = request.namespace_view();
+            let queue = request.native_queue();
+            let release = request.mandatory_release();
+            let transfer = queue == Some(NativeQueue::Write) || release;
+            let len = if transfer { max } else { received + ALIGN - 1 };
+            drop(request);
+            debug_assert!(self.tail.is_none() && self.fifo.len() < COUNT);
+            let mut raw = Vec::new();
+            #[cfg(test)]
+            let no_storage = std::mem::take(&mut self.fail_hold_allocation);
+            #[cfg(not(test))]
+            let no_storage = false;
+            if no_storage || self.charged + len > 2 * max || self.fifo.try_reserve(1).is_err()
+                || raw.try_reserve_exact(len).is_err()
+            {
+                // No retry allocation or copy, even if queue metadata
+                // could not grow. The only live decoder buffer moves.
+                self.tail = Some(Frame { raw: std::mem::take(receiver), received, sender, unique,
+                    scope, read_order, barrier, independent, namespace_view, queue, release, bypass: EDIT_BYPASS, armed: true });
+                return Ok(());
+            }
+            raw.resize(len, 0);
+            if transfer {
+                std::mem::swap(&mut raw, receiver);
+            } else {
+                aligned_sub_buf(&mut raw, ALIGN)[..received].copy_from_slice(bytes);
+            }
+            self.charged += len;
+            self.fifo.push_back(Frame { raw, received, sender, unique,
+                scope, read_order, barrier, independent, namespace_view, queue, release, bypass: EDIT_BYPASS, armed: true });
+            Ok(())
+        }
+
+        pub(super) fn interrupt(&mut self, target: u64) -> io::Result<bool> {
+            if target == 0 { return Ok(false); }
+            let Some(index) = self.fifo.iter().position(|f| f.unique == target) else { return Ok(false); };
+            if self.fifo[index].release { return Ok(true); }
+            let mut frame = self.fifo.remove(index).expect("located interrupt target");
+            self.charged -= frame.raw.len();
+            // ENOENT means the kernel already withdrew this unique. The
+            // FIFO no longer owns it and must not kill unrelated requests.
+            if let Err(error) = frame.settle(true) {
+                if error.raw_os_error() != Some(ENOENT) { return Err(error); }
+            }
+            Ok(true)
+        }
+
+        pub(super) fn replay<FS: Filesystem>(&mut self, dispatch: &mut DispatchState<FS>, receiver: &mut Vec<u8>) {
+            self.yield_to_replay = false;
+            let Some(index) = self.replay_index(&dispatch.filesystem) else { return; };
+            let queue = self.fifo.get(index).or(self.tail.as_ref()).expect("ready ingress frame").queue;
+            if !Self::reserve(&mut dispatch.filesystem, queue) { return; }
+            let (mut frame, restore_receiver) = match self.fifo.remove(index) {
+                Some(frame) => {
+                    self.charged -= frame.raw.len();
+                    (frame, false)
+                }
+                None => (self.tail.take().expect("ready retained receiver"), true),
+            };
+            // From here normal request dispatch (including ACL and abort
+            // registration) owns the only reply. Never hold a parsed view.
+            frame.armed = false;
+            frame.request().dispatch(dispatch);
+            if queue == Some(NativeQueue::Write) { dispatch.filesystem.finish_native_write(); }
+            if restore_receiver { std::mem::swap(receiver, &mut frame.raw); }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::{ReplyData, ReplyEmpty, ReplyOpen, ReplyWrite};
+        use abi::fuse_opcode as Op;
+        use std::{fs::File, os::fd::OwnedFd, os::unix::net::UnixDatagram};
+
+        #[derive(Default)]
+        struct Fixture { gated: bool, read_full: bool, calls: Vec<u64> }
+
+        impl Filesystem for Fixture {
+            fn defer_mutations(&self) -> bool { self.gated }
+
+            fn native_ready(&self, queue: NativeQueue) -> bool {
+                queue != NativeQueue::Read || !self.read_full
+            }
+
+            fn open(&mut self, req: &Request<'_>, _: u64, _: i32, reply: ReplyOpen) {
+                self.calls.push(req.unique());
+                reply.opened(11, 0);
+            }
+
+            fn fsync(&mut self, req: &Request<'_>, _: u64, _: u64, _: bool, reply: ReplyEmpty) {
+                self.calls.push(req.unique());
+                reply.ok();
+            }
+
+            fn rename(&mut self, req: &Request<'_>, _: u64, _: &std::ffi::OsStr,
+                _: u64, _: &std::ffi::OsStr, _: u32, reply: ReplyEmpty) {
+                self.calls.push(req.unique());
+                reply.ok();
+            }
+
+            fn write(&mut self, req: &Request<'_>, _: u64, _: u64, _: i64, data: &[u8],
+                _: u32, _: i32, _: Option<u64>, reply: ReplyWrite) {
+                self.calls.push(req.unique());
+                reply.written(data.len() as u32);
+            }
+
+            fn read(&mut self, req: &Request<'_>, _: u64, _: u64, _: i64, _: u32,
+                _: i32, _: Option<u64>, reply: ReplyData) {
+                self.calls.push(req.unique());
+                reply.data(b"disjoint");
+            }
+
+            fn release(&mut self, req: &Request<'_>, _: u64, fh: u64, _: i32,
+                _: Option<u64>, _: bool, reply: ReplyEmpty) {
+                assert_eq!(fh, 73);
+                self.calls.push(req.unique());
+                reply.ok();
+            }
+
+            fn releasedir(&mut self, req: &Request<'_>, _: u64, fh: u64, _: i32, reply: ReplyEmpty) {
+                assert_eq!(fh, 73);
+                self.calls.push(req.unique());
+                reply.ok();
+            }
+        }
+
+        fn frame(buffer: &mut [u8], opcode: Op, unique: u64, node: u64, body: &[u8]) -> usize {
+            let size = 40 + body.len();
+            let raw = &mut aligned_sub_buf(buffer, ALIGN)[..size];
+            raw[..40].fill(0);
+            raw[..4].copy_from_slice(&(size as u32).to_ne_bytes());
+            raw[4..8].copy_from_slice(&(opcode as u32).to_ne_bytes());
+            raw[8..16].copy_from_slice(&unique.to_ne_bytes());
+            raw[16..24].copy_from_slice(&node.to_ne_bytes());
+            raw[40..].copy_from_slice(body);
+            size
+        }
+
+        fn dispatch() -> (DispatchState<Fixture>, crate::channel::ChannelSender, UnixDatagram) {
+            let (device, peer) = UnixDatagram::pair().unwrap();
+            peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+            let sender = Channel::new(Arc::new(File::from(OwnedFd::from(device)))).sender();
+            let mut dispatch = DispatchState::new(Fixture::default(), SessionACL::All, 0, false, None);
+            dispatch.initialized = true;
+            (dispatch, sender, peer)
+        }
+
+        fn receive_reply(peer: &UnixDatagram, id: u64) -> ([u8; 64], usize) {
+            let mut reply = [0; 64];
+            let len = peer.recv(&mut reply).unwrap();
+            assert!(len >= 16);
+            assert_eq!(u64::from_ne_bytes(reply[8..16].try_into().unwrap()), id);
+            assert_eq!(i32::from_ne_bytes(reply[4..8].try_into().unwrap()), 0);
+            (reply, len)
+        }
+
+        fn handle_body<const N: usize>(fh: u64) -> [u8; N] {
+            let mut args = [0; N];
+            args[..8].copy_from_slice(&fh.to_ne_bytes());
+            args
+        }
+
+        #[test]
+        fn existing_read_passes_parked_open_and_disjoint_file_sync() {
+            for (replay, retained) in [(false, false), (true, false), (true, true)] {
+                let (mut dispatch, sender, peer) = dispatch();
+                dispatch.filesystem.gated = true;
+                let mut held = Frames::default();
+                let mut receiver = vec![0; 512 + ALIGN - 1];
+                for (opcode, id, node, body) in [
+                    (Op::FUSE_OPEN, 1, 2, &[0; 8][..]),
+                    (Op::FUSE_FSYNC, 2, 3, &handle_body::<16>(31)[..]),
+                ] {
+                    let size = frame(&mut receiver, opcode, id, node, body);
+                    let req = Request::new(sender.clone(), &aligned_sub_buf(&mut receiver, ALIGN)[..size]).unwrap();
+                    assert!(held.ingress(&req, true));
+                    drop(req);
+                    held.hold(&mut receiver, size, sender.clone()).unwrap();
+                }
+                let before = held.charged;
+                let original = receiver.as_ptr();
+                held.fifo.front_mut().unwrap().bypass = 0;
+                let mut args = handle_body::<40>(41);
+                args[16..20].copy_from_slice(&32_u32.to_ne_bytes());
+                let size = frame(&mut receiver, Op::FUSE_READ, 3, 4, &args);
+                let req = Request::new(sender.clone(), &aligned_sub_buf(&mut receiver, ALIGN)[..size]).unwrap();
+                assert!(!held.ingress(&req, true));
+                if replay {
+                    dispatch.filesystem.read_full = true;
+                    assert!(!Frames::reserve(&mut dispatch.filesystem, req.native_queue()));
+                    drop(req);
+                    held.fail_hold_allocation = retained;
+                    held.hold(&mut receiver, size, sender.clone()).unwrap();
+                    assert_eq!(held.owns_receiver(), retained);
+                    assert_eq!(held.replay_index(&dispatch.filesystem), None);
+                    dispatch.filesystem.read_full = false;
+                    assert!(held.poll_plan(&dispatch.filesystem, false, receiver.len()).unwrap().0);
+                    held.replay(&mut dispatch, &mut receiver);
+                } else {
+                    assert!(Frames::reserve(&mut dispatch.filesystem, req.native_queue()));
+                    held.record_bypass(&req);
+                    req.dispatch(&mut dispatch);
+                }
+                let (reply, len) = receive_reply(&peer, 3);
+                assert_eq!(&reply[16..len], b"disjoint");
+                assert_eq!(held.charged, before);
+                assert_eq!(receiver.as_ptr(), original);
+                assert!(!held.owns_receiver());
+                assert_eq!(held.fifo.iter().map(|f| f.unique).collect::<Vec<_>>(), [1, 2]);
+                assert_eq!(held.fifo.front().unwrap().bypass, 0);
+                assert_eq!(dispatch.filesystem.calls, [3]);
+                dispatch.filesystem.gated = false;
+                for id in [1, 2] {
+                    held.replay(&mut dispatch, &mut receiver);
+                    receive_reply(&peer, id);
+                }
+                assert_eq!(dispatch.filesystem.calls, [3, 1, 2]);
+            }
+        }
+
+        #[test]
+        fn file_sync_exception_keeps_dependencies_global_cuts_and_edits_queued() {
+            for case in 0..8 {
+                let (mut dispatch, sender, peer) = dispatch();
+                dispatch.filesystem.gated = true;
+                let mut held = Frames::default();
+                let mut receiver = vec![0; 512 + ALIGN - 1];
+                let mut park = |opcode, id, node, body: &[u8]| {
+                    let size = frame(&mut receiver, opcode, id, node, body);
+                    held.hold(&mut receiver, size, sender.clone()).unwrap();
+                };
+                if case == 3 {
+                    let mut rename = 5_u64.to_ne_bytes().to_vec();
+                    rename.extend_from_slice(b"old\0new\0");
+                    park(Op::FUSE_RENAME, 1, 2, &rename);
+                } else {
+                    park(Op::FUSE_OPEN, 1, 2, &[0; 8]);
+                }
+                let sync = if case == 4 { Op::FUSE_FSYNCDIR } else { Op::FUSE_FSYNC };
+                park(sync, 2, 3, &handle_body::<16>(31));
+                if case == 5 { park(Op::FUSE_RELEASE, 4, 5, &handle_body::<24>(73)); }
+                let (node, fh) = match case {
+                    0 => (3, 41), // Same fsync inode, different handle.
+                    1 => (4, 31), // Same handle, even if the frame's inode differs.
+                    2 => (2, 41), // The deferred OPEN still owns this inode.
+                    5 => (4, 73), // A mandatory release keeps its handle alive.
+                    6 => (4, 0), // No existing handle is named.
+                    _ => (4, 41),
+                };
+                let opcode = if case == 7 { Op::FUSE_WRITE } else { Op::FUSE_READ };
+                let size = frame(&mut receiver, opcode, 3, node, &handle_body::<40>(fh));
+                let req = Request::new(sender.clone(), &aligned_sub_buf(&mut receiver, ALIGN)[..size]).unwrap();
+                assert!(held.ingress(&req, true), "case {case}");
+                drop(req);
+                held.hold(&mut receiver, size, sender.clone()).unwrap();
+                held.replay(&mut dispatch, &mut receiver);
+                assert!(dispatch.filesystem.calls.is_empty(), "case {case}");
+                assert!(held.interrupt(3).unwrap());
+                let mut reply = [0; 16];
+                assert_eq!(peer.recv(&mut reply).unwrap(), reply.len());
+                assert_eq!(i32::from_ne_bytes(reply[4..8].try_into().unwrap()), -libc::EINTR);
+                assert_eq!(u64::from_ne_bytes(reply[8..16].try_into().unwrap()), 3);
+                if case == 5 { assert!(held.interrupt(4).unwrap()); }
+                assert_eq!(held.fifo.iter().map(|f| f.unique).collect::<Vec<_>>(),
+                    if case == 5 { vec![1, 2, 4] } else { vec![1, 2] });
+            }
+        }
+
+        fn park_rename(held: &mut Frames, receiver: &mut Vec<u8>, sender: &crate::channel::ChannelSender) {
+            let mut args = 2_u64.to_ne_bytes().to_vec();
+            args.extend_from_slice(b"left\0right\0");
+            let size = frame(receiver, Op::FUSE_RENAME, 1, 1, &args);
+            let req = Request::new(sender.clone(), &aligned_sub_buf(receiver, ALIGN)[..size]).unwrap();
+            assert!(held.ingress(&req, true));
+            drop(req);
+            held.hold(receiver, size, sender.clone()).unwrap();
+        }
+
+        #[test]
+        fn finite_write_bypass_leaves_disjoint_read_live_until_the_wire_fills() {
+            let (mut dispatch, sender, peer) = dispatch();
+            let mut held = Frames::default();
+            let mut receiver = vec![0; 512 + ALIGN - 1];
+            dispatch.filesystem.gated = true;
+            park_rename(&mut held, &mut receiver, &sender);
+            let next = 2 + u64::from(EDIT_BYPASS);
+            let write_args = [0; std::mem::size_of::<abi::fuse_write_in>()];
+            for id in 2..next + 1 {
+                let size = frame(&mut receiver, Op::FUSE_WRITE, id, 3, &write_args);
+                let req = Request::new(sender.clone(), &aligned_sub_buf(&mut receiver, ALIGN)[..size]).unwrap();
+                assert_eq!(held.ingress(&req, true), id == next);
+                if id == next {
+                    drop(req);
+                    held.hold(&mut receiver, size, sender.clone()).unwrap();
+                } else {
+                    held.record_bypass(&req);
+                    req.dispatch(&mut dispatch);
+                    receive_reply(&peer, id); // No completion refunds the debit.
+                }
+            }
+            assert!(!held.poll_plan(&dispatch.filesystem, false, receiver.len()).unwrap().0);
+            let mut read_args = [0; std::mem::size_of::<abi::fuse_read_in>()];
+            read_args[16..20].copy_from_slice(&8_u32.to_ne_bytes());
+            let size = frame(&mut receiver, Op::FUSE_READ, next + 1, 4, &read_args);
+            let req = Request::new(sender.clone(), &aligned_sub_buf(&mut receiver, ALIGN)[..size]).unwrap();
+            assert!(!held.ingress(&req, true));
+            held.record_bypass(&req);
+            req.dispatch(&mut dispatch);
+            let (reply, len) = receive_reply(&peer, next + 1);
+            assert_eq!(&reply[16..len], b"disjoint");
+            held.replay(&mut dispatch, &mut receiver);
+            assert_eq!(held.front().map(|head| head.unique), Some(1));
+            dispatch.filesystem.gated = false;
+            for id in [1, next] {
+                held.replay(&mut dispatch, &mut receiver);
+                receive_reply(&peer, id);
+            }
+            assert!(held.front().is_none());
+        }
+
+        #[test]
+        fn mandatory_release_keeps_original_receiver_when_the_hold_cannot_allocate() {
+            for opcode in [Op::FUSE_RELEASE, Op::FUSE_RELEASEDIR] {
+                let (mut dispatch, sender, peer) = dispatch();
+                let mut held = Frames::default();
+                let mut receiver = vec![0; 512 + ALIGN - 1];
+                let max = receiver.len();
+                let original = receiver.as_ptr();
+                dispatch.filesystem.gated = true;
+                park_rename(&mut held, &mut receiver, &sender);
+                let mut args = [0; 24];
+                args[..8].copy_from_slice(&73_u64.to_ne_bytes());
+                let size = frame(&mut receiver, opcode, 2, 1, &args);
+                held.fail_hold_allocation = true;
+                held.hold(&mut receiver, size, sender).unwrap();
+                assert!(receiver.is_empty());
+                assert_eq!(held.tail.as_ref().unwrap().raw.as_ptr(), original);
+                assert!(held.poll_plan(&dispatch.filesystem, false, max).unwrap().0);
+                held.replay(&mut dispatch, &mut receiver);
+                assert!(dispatch.filesystem.calls.is_empty());
+                dispatch.filesystem.gated = false;
+                held.replay(&mut dispatch, &mut receiver);
+                receive_reply(&peer, 1);
+                assert!(receiver.is_empty());
+                held.replay(&mut dispatch, &mut receiver);
+                receive_reply(&peer, 2);
+                assert_eq!(dispatch.filesystem.calls, [1, 2]);
+                assert_eq!((receiver.as_ptr(), receiver.len()), (original, max));
+            }
+        }
+
+        #[test]
+        fn interrupt_cannot_retire_a_queued_release_without_its_callback() {
+            let (mut dispatch, sender, peer) = dispatch();
+            let mut held = Frames::default();
+            let mut receiver = vec![0; 512 + ALIGN - 1];
+            let original = receiver.as_ptr();
+            let mut args = [0; 24];
+            args[..8].copy_from_slice(&73_u64.to_ne_bytes());
+            let size = frame(&mut receiver, Op::FUSE_RELEASE, 2, 1, &args);
+            held.hold(&mut receiver, size, sender).unwrap();
+            assert_ne!(receiver.as_ptr(), original);
+            assert_eq!(held.front().unwrap().raw.as_ptr(), original);
+            assert!(held.interrupt(2).unwrap());
+            assert_eq!(held.front().map(|head| head.unique), Some(2));
+            held.replay(&mut dispatch, &mut receiver);
+            receive_reply(&peer, 2);
+            assert_eq!(dispatch.filesystem.calls, [2]);
+        }
+    }
+}
+
 struct DispatchDemand<'a>(&'a AtomicBool);
 
 impl<'a> DispatchDemand<'a> {
@@ -159,6 +699,10 @@ impl<FS: Filesystem> DispatchState<FS> {
 
     pub(crate) fn destroy_once(&mut self) {
         if self.destroy_result.is_none() {
+            #[cfg(target_os = "linux")]
+            if self.guest.is_none() {
+                self.readiness.loop_stopped.store(true, Ordering::Release);
+            }
             // If the callback unwinds, Drop must neither retry it nor mark
             // it successful. The background guard reports the panic.
             self.destroy_result = Some(Err(libc::EIO));
@@ -229,6 +773,39 @@ pub struct Session<FS: Filesystem> {
     mountpoint: PathBuf,
 }
 
+#[cfg(target_os = "linux")]
+fn native_mount_options(options: &[MountOption], ceiling: Option<u32>)
+    -> io::Result<std::borrow::Cow<'_, [MountOption]>>
+{
+    use std::borrow::Cow;
+    let Some(max) = ceiling else { return Ok(Cow::Borrowed(options)); };
+    if max == 0 || max as usize > MAX_WRITE_SIZE || options.iter().any(|option| match option {
+        MountOption::MaxRead(_) => true,
+        MountOption::CUSTOM(text) => text.split(',').any(|part| {
+            part.trim().split('=').next().is_some_and(|key| key.trim() == "max_read")
+        }),
+        _ => false,
+    }) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid or conflicting native FUSE I/O ceiling"));
+    }
+    let mut native = options.to_vec();
+    native.push(MountOption::MaxRead(max));
+    Ok(Cow::Owned(native))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn native_mount_sets_read_limit_without_accepting_an_override() {
+    let ordinary = [MountOption::RO];
+    assert_eq!(native_mount_options(&ordinary, None).unwrap().as_ref(), &ordinary);
+    assert_eq!(native_mount_options(&ordinary, Some(512 * 1024)).unwrap().as_ref(),
+        &[MountOption::RO, MountOption::MaxRead(512 * 1024)]);
+    for conflicting in [MountOption::MaxRead(1), MountOption::CUSTOM("default_permissions,max_read=1048576".into())] {
+        assert_eq!(native_mount_options(&[conflicting], Some(512 * 1024)).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput);
+    }
+}
+
 impl<FS: Filesystem> Session<FS> {
     /// Create a new session by mounting the given filesystem to the given mountpoint
     pub fn new(
@@ -237,6 +814,10 @@ impl<FS: Filesystem> Session<FS> {
         options: &[MountOption],
     ) -> io::Result<Session<FS>> {
         info!("Mounting {}", mountpoint.display());
+        #[cfg(target_os = "linux")]
+        let native_options = native_mount_options(options, filesystem.native_max_write())?;
+        #[cfg(target_os = "linux")]
+        let options = native_options.as_ref();
         // If AutoUnmount is requested, but not AllowRoot or AllowOther we enforce the ACL
         // ourself and implicitly set AllowOther because fusermount needs allow_root or allow_other
         // to handle the auto_unmount option
@@ -266,6 +847,8 @@ impl<FS: Filesystem> Session<FS> {
         stop: BorrowedFd<'_>,
     ) -> io::Result<()> {
         info!("Mounting {}", mountpoint.display());
+        let native_options = native_mount_options(options, filesystem.native_max_write())?;
+        let options = native_options.as_ref();
         let file = crate::mnt::mount_for_operator(mountpoint, options)?;
         Self::with_channel(filesystem, mountpoint, options, file, None).run_inner(Some(stop))
     }
@@ -371,25 +954,39 @@ impl<FS: Filesystem> Session<FS> {
         receive_gate: Option<TestReceiveGate<FS>>,
     ) -> io::Result<()> {
         let demand = self.dispatch.filesystem.request_demand();
-        // Buffer for receiving requests from the kernel. Only one is allocated and
-        // it is reused immediately after dispatching to conserve memory and allocations.
-        let mut buffer = vec![0; BUFFER_SIZE];
-        let buf = aligned_sub_buf(
-            buffer.deref_mut(),
-            std::mem::align_of::<abi::fuse_in_header>(),
-        );
+        // Ordinary requests use one reusable receive buffer. Only an
+        // undispatched frame buys temporary storage in the bounded FIFO.
+        let limit = BUFFER_SIZE;
         #[cfg(target_os = "linux")]
-        let (mut polling, mut prefer_kernel) = (false, false);
+        let limit = self.dispatch.filesystem.native_max_write().map_or(limit, |max| {
+            (max as usize).clamp(128 * 1024, MAX_WRITE_SIZE) + 4096
+        });
+        let alignment = std::mem::align_of::<abi::fuse_in_header>();
+        let mut buffer = vec![0; limit + alignment - 1];
+        #[cfg(target_os = "linux")]
+        let mut held = deferred::Frames::default();
+        #[cfg(target_os = "linux")]
+        let mut polling = false;
+        #[cfg(target_os = "linux")]
+        let complete_ready = |fs: &mut FS, ready| {
+            let _demand = demand.as_deref().map(DispatchDemand::enter);
+            fs.complete_ready(ready)
+        };
         loop {
             #[cfg(target_os = "linux")]
-            {
+            let completion = {
                 let sources = if self.dispatch.initialized && self.dispatch.destroy_result.is_none() {
                     self.dispatch.filesystem.completion_sources()
                 } else {
                     CompletionSources::default()
                 };
-                if !polling && (stop.is_some() || sources.read.is_some() || sources.write.is_some()
-                    || sources.deadline.is_some())
+                let paused = sources.pause_input && (sources.deadline.is_some()
+                    || sources.read.iter().chain(&sources.write).any(Option::is_some));
+                let plan = held.poll_plan(&self.dispatch.filesystem, paused, limit + alignment - 1);
+                if !polling
+                    && (plan.is_some() || stop.is_some() || sources.liveness.is_some()
+                        || sources.deadline.is_some()
+                        || sources.read.iter().chain(&sources.write).any(Option::is_some))
                 {
                     // A request can disappear between poll and read. Yield back
                     // to poll on EAGAIN, even after the last completion.
@@ -397,18 +994,31 @@ impl<FS: Filesystem> Session<FS> {
                     polling = true;
                 }
                 if polling {
-                    match self.ch.wait_for_event(stop, sources, prefer_kernel)? {
+                    match self.ch.wait_for_ingress(stop, sources, plan)? {
                         SessionEvent::Stop => break,
-                        SessionEvent::Kernel => prefer_kernel = false,
+                        SessionEvent::DeviceFault if held.owns_receiver() => {
+                            // No scratch read over the retained frame. The
+                            // held originals and filesystem take teardown.
+                            return Err(io::Error::other("FUSE device failed with a retained receive buffer"));
+                        }
+                        SessionEvent::DeviceFault => None,
+                        SessionEvent::Reconsider => {
+                            if !paused {
+                                let _demand = demand.as_deref().map(DispatchDemand::enter);
+                                held.replay(&mut self.dispatch, &mut buffer);
+                            }
+                            continue;
+                        }
+                        SessionEvent::Kernel(completion) => completion,
                         SessionEvent::Completion(ready) => {
-                            prefer_kernel = true;
-                            let _demand = demand.as_deref().map(DispatchDemand::enter);
-                            self.dispatch.filesystem.complete_ready(ready)?;
+                            complete_ready(&mut self.dispatch.filesystem, ready)?;
                             continue;
                         }
                     }
+                } else {
+                    None
                 }
-            }
+            };
             #[cfg(not(target_os = "linux"))]
             if let Some(fd) = stop {
                 if !self.ch.request_ready(fd)? {
@@ -421,6 +1031,7 @@ impl<FS: Filesystem> Session<FS> {
             }
             // Read the next request from the given channel to kernel driver
             // The kernel driver makes sure that we get exactly one request per read
+            let buf = &mut aligned_sub_buf(buffer.deref_mut(), alignment)[..limit];
             match self.ch.receive(buf) {
                 Ok(0) => {
                     return Err(io::Error::new(
@@ -432,7 +1043,46 @@ impl<FS: Filesystem> Session<FS> {
                     // Dispatch request
                     Some(req) => {
                         let _demand = demand.as_deref().map(DispatchDemand::enter);
+                        // Linux queues interrupts ahead of ordinary requests.
+                        // Do not carry a snapshot across an interrupt or destroy;
+                        // it can remove or replace the exact sources we polled.
+                        // With ordinary ingress, give each side one turn without
+                        // another poll or another receive buffer.
+                        #[cfg(target_os = "linux")]
+                        if let Some(ready) = completion.filter(|_| !req.is_interrupt_or_destroy()) {
+                            self.dispatch.filesystem.complete_ready(ready)?;
+                        }
+                        #[cfg(target_os = "linux")]
+                        if self.dispatch.initialized && self.dispatch.destroy_result.is_none() {
+                            if let Some(target) = req.deferred_target() {
+                                // Never cancel an adapter job through this FIFO.
+                                // A hit consumes the interrupt with the original
+                                // unique's EINTR; a miss uses normal EAGAIN/abort.
+                                if held.interrupt(target)? { continue; }
+                            }
+                            let queue = req.native_queue();
+                            if held.ingress(&req, self.dispatch.filesystem.defer_mutations())
+                                || (req.namespace_view() && self.dispatch.filesystem.defer_namespace_views())
+                                || !deferred::Frames::reserve(&mut self.dispatch.filesystem, queue)
+                            {
+                                drop(req);
+                                held.hold(&mut buffer, size, self.ch.sender())?;
+                                continue;
+                            }
+                            held.record_bypass(&req);
+                            req.dispatch(&mut self.dispatch);
+                            if queue == Some(crate::NativeQueue::Write) {
+                                self.dispatch.filesystem.finish_native_write();
+                            }
+                        } else {
+                            req.dispatch(&mut self.dispatch);
+                        }
+                        #[cfg(not(target_os = "linux"))]
                         req.dispatch(&mut self.dispatch);
+                        #[cfg(target_os = "linux")]
+                        if self.dispatch.destroy_result.is_some() {
+                            break;
+                        }
                     }
                     None => {
                         return Err(io::Error::new(
@@ -442,12 +1092,15 @@ impl<FS: Filesystem> Session<FS> {
                     }
                 },
                 Err(err) => match err.raw_os_error() {
-                    // Operation interrupted. Accordingly to FUSE, this is safe to retry
-                    Some(ENOENT) => continue,
-                    // Interrupted system call, retry
-                    Some(EINTR) => continue,
-                    // Explicitly try again
-                    Some(EAGAIN) => continue,
+                    // A request disappeared, read was interrupted, or the device
+                    // is no longer readable. Service the wake we already sampled.
+                    Some(ENOENT | EINTR | EAGAIN) => {
+                        #[cfg(target_os = "linux")]
+                        if let Some(ready) = completion {
+                            complete_ready(&mut self.dispatch.filesystem, ready)?;
+                        }
+                        continue;
+                    }
                     // Normal unmount. If abort errors were negotiated, an
                     // aborted Linux connection instead reports ECONNABORTED.
                     Some(ENODEV) => break,

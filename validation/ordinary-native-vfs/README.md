@@ -2253,3 +2253,8 @@ patch. The change fixes correctness and does not qualify performance.
 | Selector failures (`native-append-offset-fault.oiIzcv/candidate`) | `b1745d07a18d1a158c7018d0f2c0eb407e4a17de73fd7d3454754ac423c1e3f2` |
 | Sync-growth regression (`native-append-offset-linked-regression.7iSuty`) | `7e4986759f5f4bf48bb473288178360eaa5b3acf815f0ae5c53ee62a8ba836dc` |
 | Rebuilt module stage (`native-append-offset-build.LqlB98`) | `8a1d30b729a3b0c52fed7ddefdbe2dde78d1bd580be97d23e92d8cf30c3b21f8` |
+
+The ordinary inventory seed and ingest-marker fixtures require an unheld
+full inventory before their existing cut checks. They do not use a delta
+tip as evidence of a complete inventory. The separate `hosted-delta.py`
+fixture covers the explicitly selected-delta cases.

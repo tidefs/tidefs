@@ -7,6 +7,7 @@ use std::sync::Arc;
 #[derive(Clone, Debug, Default)]
 pub struct WorkerBudget {
     pool: Option<Arc<Budget>>,
+    // This field is for a host-only consumer with no Pool identity.
     #[cfg(target_os = "linux")]
     node: Option<Arc<node::SlotSet>>,
 }
@@ -16,16 +17,49 @@ mod node;
 
 #[derive(Debug)]
 struct Budget {
+    #[cfg(target_os = "linux")]
+    scrub_verified: AtomicUsize,
+    #[cfg(target_os = "linux")]
+    host: std::sync::OnceLock<HostBinding>,
     cap: usize,
-    active: AtomicUsize,
+    active: Arc<AtomicUsize>,
+    ordinary: Arc<AtomicUsize>,
+    #[cfg(target_os = "linux")]
+    foreground: [AtomicUsize; 3],
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+enum HostBinding {
+    Absent,
+    Broken(std::io::Error),
+    Bound {
+        node: Arc<node::SlotSet>,
+        primitives: Option<Box<crate::primitives::Pools>>,
+    },
+}
+
+#[cfg(target_os = "linux")]
+impl HostBinding {
+    fn new(opened: std::io::Result<Option<node::SlotSet>>, cap: usize) -> Self {
+        match opened {
+            Ok(None) => Self::Absent,
+            Err(error) => Self::Broken(error),
+            Ok(Some(node)) => Self::Bound {
+                primitives: (cap.min(node.len()) >= 2)
+                    .then(|| Box::new(crate::primitives::Pools::default())),
+                node: Arc::new(node),
+            },
+        }
+    }
 }
 
 impl Budget {
-    fn try_reserve(self: &Arc<Self>, count: usize, cap: usize) -> Option<(Arc<Self>, usize)> {
+    fn try_reserve(&self, count: usize, cap: usize) -> Option<(Arc<AtomicUsize>, usize)> {
         self.active.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |active| {
             active.checked_add(count).filter(|&next| next <= cap)
         }).ok()?;
-        Some((Arc::clone(self), count))
+        Some((Arc::clone(&self.active), count))
     }
 }
 
@@ -43,13 +77,31 @@ pub enum OptionalWorkerRefusal {
 /// Keep this reservation until the admitted work has joined.
 #[must_use]
 pub struct WorkerPermit {
-    pool: Option<(Arc<Budget>, usize)>,
+    // A cached executor must not keep the Pool that owns its cache alive.
+    pool: Option<(Arc<AtomicUsize>, usize)>,
+    ordinary: Option<Arc<AtomicUsize>>,
     #[cfg(target_os = "linux")]
     node: Option<(Arc<node::SlotSet>, u32)>,
 }
 
 impl WorkerBudget {
+    /// One point per verified hosted observation, not per receipt leg.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn observe_host_scrub(&self) {
+        if let Some(pool) = &self.pool {
+            pool.scrub_verified.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn hosted_scrub_observations(&self) -> Option<usize> {
+        self.pool.as_ref().map(|pool| pool.scrub_verified.load(Ordering::Relaxed))
+    }
+
     pub const MAX_WORKERS: u8 = 32;
+
+    #[cfg(target_os = "linux")]
+    const HOST_SLOTS: &'static str = "/run/tidefs/worker-slots";
 
     pub const fn unlimited() -> Self {
         Self {
@@ -62,42 +114,181 @@ impl WorkerBudget {
     pub fn new(cap: Option<u8>) -> Self {
         let pool = cap.map(|cap| Arc::new(Budget {
             cap: usize::from(cap.min(Self::MAX_WORKERS)),
-            active: AtomicUsize::new(0),
+            #[cfg(target_os = "linux")]
+            scrub_verified: AtomicUsize::new(0),
+            #[cfg(target_os = "linux")]
+            host: std::sync::OnceLock::new(),
+            active: Arc::new(AtomicUsize::new(0)),
+            ordinary: Arc::new(AtomicUsize::new(0)),
+            #[cfg(target_os = "linux")]
+            foreground: std::array::from_fn(|_| AtomicUsize::new(0)),
         }));
         Self { pool, ..Self::unlimited() }
     }
 
-    /// Join the fixed host slot set if an administrator has configured it.
-    /// A broken configured set must not be treated as an unlimited budget.
+    /// Construct once at import startup, before publishing any clones.
+    /// A valid explicit host policy always wins, including a zero limit.
+    /// Absent policy uses the same private slots as the host I/O provider.
+    /// A broken policy or unavailable roster never enables extra workers.
+    pub fn for_mounted(cap: Option<u8>) -> Self {
+        #[cfg(target_os = "linux")]
+        {
+            let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+            let automatic = cpus.saturating_sub(1).min(usize::from(Self::MAX_WORKERS));
+            let roster = node::SlotSet::open(std::path::Path::new(Self::HOST_SLOTS)).and_then(|policy| {
+                match policy {
+                    Some(node) => Ok(node),
+                    None => node::SlotSet::automatic(crate::host_io::worker_directory()?, automatic),
+                }
+            });
+            let node = match roster {
+                Ok(node) => node,
+                Err(error) => {
+                    eprintln!("worker admission: {error}; disabling additional workers");
+                    return Self::new(Some(0));
+                }
+            };
+            let limit = cap.map_or(cpus, usize::from).min(node.len());
+            let budget = Self::new(Some(limit as u8));
+            if let Some(pool) = &budget.pool {
+                pool.host.get_or_init(|| HostBinding::new(Ok(Some(node)), limit));
+            }
+            budget
+        }
+        #[cfg(not(target_os = "linux"))]
+        Self::new(cap)
+    }
+
+    /// Join the configured host roster before the first worker debit.
+    /// Every existing Pool clone sees the same attachment and demand.
     #[cfg(target_os = "linux")]
     pub fn with_host_slots(self) -> Self {
-        match self.with_node_slots(std::path::Path::new("/run/tidefs/worker-slots")) {
+        match self.attach_host_slots(std::path::Path::new(Self::HOST_SLOTS)) {
             Ok(budget) => budget,
             Err(error) => {
-                eprintln!("worker admission: /run/tidefs/worker-slots: {error}; using inline work");
-                Self::new(Some(0))
+                eprintln!("worker admission: {}: {error}; using inline work", Self::HOST_SLOTS);
+                // Pool clones already see Broken. A host-only consumer
+                // has no Pool identity in which to record the failure.
+                if self.pool.is_some() { self } else { Self::new(Some(0)) }
             }
         }
     }
 
     #[cfg(target_os = "linux")]
-    fn with_node_slots(mut self, directory: &std::path::Path) -> std::io::Result<Self> {
-        self.node = node::SlotSet::open(directory)?.map(Arc::new);
-        Ok(self)
+    fn attach_host_slots(&self, directory: &std::path::Path) -> std::io::Result<Self> {
+        if let Some(pool) = &self.pool {
+            let host = pool.host.get_or_init(|| HostBinding::new(node::SlotSet::open(directory), pool.cap));
+            if let HostBinding::Broken(error) = host {
+                return Err(std::io::Error::other(error.to_string()));
+            }
+            return Ok(self.clone());
+        }
+        let mut attached = self.clone();
+        if attached.node.is_none() {
+            attached.node = node::SlotSet::open(directory)?.map(Arc::new);
+        }
+        Ok(attached)
+    }
+
+    #[cfg(all(target_os = "linux", test))]
+    pub(crate) fn with_node_slots(self, directory: &std::path::Path) -> std::io::Result<Self> {
+        self.attach_host_slots(directory)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn host_binding(&self) -> Option<&HostBinding> { self.pool.as_ref()?.host.get() }
+
+    #[cfg(target_os = "linux")]
+    fn node(&self) -> Option<&Arc<node::SlotSet>> {
+        match self.host_binding() {
+            Some(HostBinding::Bound { node, .. }) => Some(node),
+            _ => self.node.as_ref(),
+        }
     }
 
     pub fn limit(&self, desired: usize) -> usize {
         let capped = self.pool.as_ref().map_or(desired, |pool| desired.min(pool.cap));
         #[cfg(target_os = "linux")]
-        if let Some(node) = &self.node {
+        if matches!(self.host_binding(), Some(HostBinding::Broken(_))) { return 0; }
+        #[cfg(target_os = "linux")]
+        if let Some(node) = self.node() {
             return capped.min(node.len());
         }
         capped
     }
 
     pub fn try_reserve(&self, count: usize) -> Option<WorkerPermit> {
+        if let Some(permit) = self.try_reserve_once(count) { return Some(permit); }
+        if count == 0 || count > self.limit(count) || !self.yield_idle_batch() { return None; }
+        self.try_reserve_once(count)
+    }
+
+    pub(crate) fn ordinary_workers(&self) -> usize {
+        self.pool.as_ref().map_or(0, |pool| pool.ordinary.load(Ordering::Acquire))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn host_foreground_posted(&self, lane: usize) {
+        if let Some(pool) = &self.pool { pool.foreground[lane].fetch_add(1, Ordering::Release); }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn host_foreground_settled(&self, lane: usize) {
+        if let Some(pool) = &self.pool { pool.foreground[lane].fetch_sub(1, Ordering::Release); }
+    }
+
+    // A snapshot, not an admission credit. The separate atomic samples
+    // need not represent a single instant across all three lanes.
+    pub(crate) fn posted_foreground(&self) -> [usize; 3] {
+        #[cfg(target_os = "linux")]
+        if let Some(pool) = &self.pool {
+            return std::array::from_fn(|lane| pool.foreground[lane].load(Ordering::Acquire));
+        }
+        [0; 3]
+    }
+
+    pub(crate) fn primitive_pressure(&self) -> bool {
+        let posted = self.posted_foreground().into_iter().sum::<usize>();
+        posted >= 2 || (posted != 0 && self.ordinary_workers() != 0)
+    }
+
+    pub(crate) fn primitive_should_retire(&self) -> bool {
+        self.ordinary_workers() != 0 || self.primitive_pressure()
+    }
+
+    fn yield_idle_batch(&self) -> bool {
+        // Never join an executor from work inside a Rayon scheduler.
+        rayon::current_thread_index().is_none()
+            && self.primitives().is_some_and(|pools| pools.yield_idle_batch())
+    }
+
+    /// One extra port of a mounted Pool. This is a submission credit, not
+    /// permission to run on the node. The host provider separately pays for
+    /// *execution*, including concurrent first ports of distinct imports.
+    /// Never wait for a primitive gang to terminate in the dispatch loop.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn try_reserve_port(&self) -> Option<WorkerPermit> {
+        if self.limit(1) == 0 { return None; }
+        let mut permit = WorkerPermit { pool: None, ordinary: None, node: None };
+        if let Some(pool) = &self.pool {
+            let Some(debit) = pool.try_reserve(1, pool.cap) else {
+                // The live I/O submitter never joins a CPU worker.
+                if let Some(pools) = self.primitives() { pools.port_refused(); }
+                return None;
+            };
+            permit.pool = Some(debit);
+            pool.ordinary.fetch_add(1, Ordering::Release);
+            permit.ordinary = Some(Arc::clone(&pool.ordinary));
+        }
+        Some(permit)
+    }
+
+    fn try_reserve_once(&self, count: usize) -> Option<WorkerPermit> {
+        #[cfg(target_os = "linux")]
+        if count != 0 && matches!(self.host_binding(), Some(HostBinding::Broken(_))) { return None; }
         let mut permit = WorkerPermit {
             pool: None,
+            ordinary: None,
             #[cfg(target_os = "linux")]
             node: None,
         };
@@ -105,8 +296,12 @@ impl WorkerBudget {
             permit.pool = Some(pool.try_reserve(count, pool.cap)?);
         }
         #[cfg(target_os = "linux")]
-        if let Some(node) = &self.node {
+        if let Some(node) = self.node() {
             permit.node = Some((Arc::clone(node), node.try_reserve(count)?));
+        }
+        if let Some(pool) = &self.pool {
+            pool.ordinary.fetch_add(count, Ordering::Release);
+            permit.ordinary = Some(Arc::clone(&pool.ordinary));
         }
         Some(permit)
     }
@@ -121,21 +316,63 @@ impl WorkerBudget {
 
     /// Attempt the same reservation, preserving the refusing scope for status.
     pub fn reserve_optional(&self) -> Result<WorkerPermit, OptionalWorkerRefusal> {
+        self.reserve_optional_workers(1)
+    }
+
+    /// Static ceiling; acquisition still requires both live debits.
+    pub(crate) fn optional_width(&self, desired: usize) -> usize {
+        if self.primitives().is_none() { return 0; }
+        desired.min(self.limit(usize::from(Self::MAX_WORKERS)).saturating_sub(1))
+    }
+
+    /// One Pool debit and one host mask for the whole gang. No partial spawn.
+    pub(crate) fn reserve_optional_workers(&self, count: usize) -> Result<WorkerPermit, OptionalWorkerRefusal> {
+        let result = self.reserve_optional_once(count);
+        if matches!(&result, Err(OptionalWorkerRefusal::PoolCredit | OptionalWorkerRefusal::HostCredit))
+            && count != 0 && self.optional_width(count) == count && self.yield_idle_batch()
+        {
+            return self.reserve_optional_once(count);
+        }
+        result
+    }
+
+    fn reserve_optional_once(&self, count: usize) -> Result<WorkerPermit, OptionalWorkerRefusal> {
         #[cfg(target_os = "linux")]
         {
             use OptionalWorkerRefusal::{HostCredit, PoolCredit, Unconfigured};
             let pool = self.pool.as_ref().ok_or(Unconfigured)?;
-            let node = self.node.as_ref().ok_or(Unconfigured)?;
+            let node = self.node().ok_or(Unconfigured)?;
+            if count == 0 { return Err(PoolCredit); }
             let cap = pool.cap.checked_sub(1).ok_or(PoolCredit)?;
             let mut permit = WorkerPermit {
-                pool: Some(pool.try_reserve(1, cap).ok_or(PoolCredit)?),
+                pool: Some(pool.try_reserve(count, cap).ok_or(PoolCredit)?),
+                ordinary: None,
                 node: None,
             };
-            permit.node = Some((Arc::clone(node), node.try_reserve_optional().ok_or(HostCredit)?));
+            permit.node = Some((Arc::clone(node), node.try_reserve_optional(count).ok_or(HostCredit)?));
             Ok(permit)
         }
         #[cfg(not(target_os = "linux"))]
-        Err(OptionalWorkerRefusal::Unconfigured)
+        {
+            let _ = count;
+            Err(OptionalWorkerRefusal::Unconfigured)
+        }
+    }
+}
+
+impl WorkerBudget {
+    // All process-local callers of this Pool use the same primitive lanes.
+    // A permit from another Pool or roster cannot back a handoff.
+    pub(crate) fn primitives(&self) -> Option<&crate::primitives::Pools> {
+        #[cfg(target_os = "linux")]
+        {
+            match self.host_binding()? {
+                HostBinding::Bound { primitives, .. } => primitives.as_deref(),
+                _ => None,
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        None
     }
 }
 
@@ -146,7 +383,10 @@ impl Drop for WorkerPermit {
             node.release(*mask);
         }
         if let Some((pool, count)) = &self.pool {
-            pool.active.fetch_sub(*count, Ordering::Relaxed);
+            if let Some(ordinary) = &self.ordinary {
+                ordinary.fetch_sub(*count, Ordering::Release);
+            }
+            pool.fetch_sub(*count, Ordering::Relaxed);
         }
     }
 }
@@ -173,10 +413,49 @@ mod tests {
         assert!(WorkerBudget::default().try_reserve(4).is_some());
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn posted_base_ports_report_shared_demand_without_spending_pool_credit() {
+        let budget = WorkerBudget::new(Some(2));
+        let sibling = budget.clone();
+        assert_eq!(budget.posted_foreground(), [0; 3]);
+        sibling.host_foreground_posted(2); // WRITE_INPUT port zero.
+        assert!(!budget.primitive_pressure());
+        budget.host_foreground_posted(0); // READ port zero on the same Pool.
+        assert_eq!(sibling.posted_foreground(), [1, 0, 1]);
+        assert!(sibling.primitive_pressure());
+        let ordinary = budget.try_reserve(2).expect("posted observations are not debits");
+        sibling.host_foreground_settled(2);
+        assert!(budget.primitive_pressure());
+        budget.host_foreground_settled(0);
+        assert!(!sibling.primitive_pressure());
+        drop(ordinary);
+        assert_eq!(sibling.posted_foreground(), [0; 3]);
+    }
+
     #[test]
     fn optional_worker_requires_a_configured_host() {
         assert!(WorkerBudget::new(Some(2)).try_reserve_optional().is_none());
         assert!(WorkerBudget::unlimited().try_reserve_optional().is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires Linux root-owned automatic worker directory"]
+    fn automatic_slots_share_the_last_slot_across_cpu_views() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let wide = super::node::SlotSet::automatic(root.path(), 5).unwrap();
+        let narrow = super::node::SlotSet::automatic(root.path(), 2).unwrap();
+        let paid = wide.try_reserve_optional(4).unwrap();
+        assert_eq!(narrow.try_reserve_optional(1), None);
+        let foreground = narrow.try_reserve(1).unwrap();
+        assert_eq!(wide.try_reserve(1), None);
+        narrow.release(foreground);
+        wide.release(paid);
+        assert!(narrow.try_reserve(2).is_some());
+        assert!(!root.path().join("limit").exists());
     }
 
     #[cfg(target_os = "linux")]
@@ -197,6 +476,13 @@ mod tests {
         };
         let restricted = roster(2);
         let owner = WorkerBudget::new(Some(4)).with_node_slots(&restricted).unwrap();
+        // A second socket charges the Pool but leaves the node locks
+        // to the provider. It cannot consume execution headroom twice.
+        let submit = owner.try_reserve_port().unwrap();
+        let all_node_slots = owner.try_reserve(2).unwrap();
+        let last_submit = owner.try_reserve_port().unwrap();
+        assert!(owner.try_reserve_port().is_none());
+        drop((all_node_slots, submit, last_submit));
         let optional = owner.try_reserve_optional().unwrap();
         let probe = |expected| {
             let status = Command::new(std::env::current_exe().unwrap())

@@ -242,3 +242,202 @@ path. Passing content scrub does not validate the latter.
 Keep this runtime off `master`. Retain the mounted carrier and capacity
 evidence. Do not extend unchecked checksum reuse or expect an executor
 handoff to make serial close faster.
+
+### Hosted member and checkpoint acceptance
+
+The fixture runs the production provider in a private mount namespace
+with a test-local runtime directory. The injection library is loaded in
+that provider, not the owner. Never enable fault injection in a running
+service. Use a disposable Linux QA VM with an empty scratch parent and
+an executable filesystem. The launcher requires root and private mounts.
+
+```
+for stage in write barrier tail complete-cut torn-cut hold-close hold-error hold-sync hold-preseal sync-cut; do
+    bash validation/mounted-close-member-write-failure/run.sh "$ctl" "$scratch" "$stage" || exit 1
+done
+```
+
+The `hold-*` and `sync-cut` modes sync three files, export and reimport.
+The first worker reaches the real close barrier or the preparation barrier
+of the following checkpoint. While it is still there a younger overwrite
+must return, a separate handle must see its bytes and an unrelated cold
+read must complete. Live terminal counts must advance on both the read
+and input lanes of the same provider. A held selector, a queued write or
+cached data alone cannot pass. Read the logged hold latency as a liveness
+measurement, not an archive throughput result.
+
+`hold-preseal` adds a direct `fsync` on the second file before releasing
+that first checkpoint. Its physical WRITE must return the execution slot
+without selecting, publishing, or completing the second syscall. After
+release, require both calls to succeed and no second WRITE on that lane.
+Check the two images again from a fresh import.
+
+`hold-error` injects a barrier failure after the younger write. The older
+close and younger sync must fail; neither image should survive. `sync-cut`
+kills the owner immediately after the older sync, while the younger file
+remains open and unsynced. Cold recovery must find only the older update.
+The other successful holds explicitly sync both and demand both images.
+
+### Mixed reads and two-member close cases
+
+These are source-only additions; no results are recorded yet. The same
+launcher and private provider accept these additional modes:
+
+```bash
+bash validation/mounted-close-member-write-failure/run.sh "$ctl" "$scratch" hold-mixed
+for leg in first second; do
+    for boundary in hold write before-sync after-sync tail; do
+        bash validation/mounted-close-member-write-failure/run.sh "$ctl" "$scratch" "mirror-$boundary-$leg" || exit 1
+    done
+done
+bash validation/mounted-close-member-write-failure/run.sh "$ctl" "$scratch" mirror-half-cut
+```
+
+`hold-mixed` seeds a fully allocated 64 KiB younger file. While the older
+close is parked, it overwrites 8 KiB at offset 4 KiB without extending the
+file. Three aligned reads bypass the kernel page cache. They must return
+exact bytes and independently advance the provider's expected READ counter:
+
+| Request during the hold | Required counter |
+| --- | --- |
+| Unrelated cold file | `read.member_terminal` |
+| A page wholly within the dirty extent | `read.window_terminal` |
+| A window spanning selected base bytes and a dirty page | `read.member_terminal` |
+
+Each request must leave the other READ counter unchanged. The older close
+must still be blocked after each result. The test then syncs the files and
+checks the exact images and names after a read-only reopen.
+
+The mirror modes create two fresh regular-file members. The interposer
+identifies each by its device and inode. It requires the first member's
+real `fdatasync` and full-range readback before the second member's first
+targeted write. Each run checks the exact sequence again after the old
+provider has drained.
+
+- `mirror-hold-*`: hold the selected member before its real `fdatasync`.
+  Close must still be pending and an unrelated file must remain readable.
+  After release, read the exact new bytes through a separate handle, then
+  sync and verify the exact names and data twice after reopen.
+- `mirror-write-*`, `mirror-before-sync-*`, `mirror-after-sync-*`, and
+  `mirror-tail-*`: refuse the marked write, refuse before the real sync,
+  return an error after the real sync, or make the subsequent readback
+  observe a damaged stop, respectively. Close and subsequent mutation
+  must return `EIO`. The read-only reopen must recover the original file
+  and guard, not the failed update.
+- `mirror-half-cut`: lose the owner after the first real sync and readback
+  but before the second member writes any byte. Require `ECONNABORTED` or
+  `ENOTCONN` from the pending close **before** releasing the provider.
+  Do not accept success or an injected `EIO` as evidence of owner loss.
+  Read-only recovery must return the original file and guard exactly.
+
+These cases check live ordering and process-cut recovery on the mounted
+carrier. They do not model hardware power loss or every torn-write pattern.
+
+### Strict mirrored filesystem FSYNC
+
+These source cases drive `fsync()` on a dirty regular file through the
+mounted filesystem. The seed and recovery imports are uninstrumented.
+Only these cases preload the fault import as well as the private provider:
+the provider owns prepare, selector and final full handoff I/O. The owner
+probe rejects an owner-side final handoff instead of injecting there.
+
+```bash
+for stage in mirror-fsync-handoff mirror-fsync-handoff-error mirror-fsync-handoff-cut; do
+    bash validation/mounted-close-member-write-failure/run.sh "$ctl" "$scratch" "$stage" || exit 1
+done
+```
+
+The provider trace must show both ordered prepares with an exact pending
+obsolete-lifetime row, followed by both selector syncs and readbacks. The
+provider probe matches those same row keys, lifetimes, and selected receipt
+generation in the attached records on disk. It allows the first member's
+real full `fsync` and exact readback, then parks before the second full `fsync`.
+The mounted syscall must still be pending at that point. A guarded
+fallback or an inventory-owned checkpoint cannot satisfy this witness.
+
+- `mirror-fsync-handoff` releases the real final sync and checks the new
+  data through a separate opened handle.
+- `mirror-fsync-handoff-error` returns `EIO` at the second final sync.
+  The application must see `EIO` from FSYNC and from a subsequent guard
+  sync and create. It must not be able to retry through a new publisher.
+- `mirror-fsync-handoff-cut` kills the mounted owner while that full sync
+  is parked. The blocked FSYNC must report `ECONNABORTED` or `ENOTCONN`
+  **before** the controller releases the gate.
+
+All three modes reopen read-only and require the exact newer file and
+unchanged guard twice. Both selectors were already durable at the hold;
+an unacknowledged FSYNC is not a rollback. These cases prove neither the
+durability of the second reclaim attachment on the negative arms nor
+physical power-loss behavior.
+
+No runs are recorded. The fixture requires a native hosted mount, a live
+shared provider, a settled eligible raw mirror, bounded checkpoint and
+receipt credit, and a quiet window with a current exact predecessor. It
+also requires the dynamic build to expose the provider's `pwrite64`,
+`pread64`, `fdatasync` and `fsync` to the interposer. Run the owner and
+provider from the same binary; a provider without the full-handoff mode
+rejects it instead of performing a data-only sync.
+Closing or succeeding without the complete trace fails the case; keep
+logs to distinguish a route refusal from a missing syscall probe.
+
+### Replace an open target across parents
+
+`hold-rename` and `hold-rename-cut` keep the source and victim open on a
+fresh mount. Replace `right/victim` with `left/older` after marking a new
+page in the source. Stop inside the first metadata barrier after its seal.
+Require the owner to report a selecting checkpoint and a held barrier.
+A separate overwrite, its readback and a cold read must complete before
+release. The old descriptor must still name the unlinked victim and return
+its original bytes; the destination must name the former source.
+
+The first case closes both descriptors and syncs before killing the owner.
+The cut case instead kills it immediately after checking the successful
+rename, with the victim still open and the younger write unselected.
+Reopen read-only, enumerate both parents and compare every named byte twice.
+A source name, an old destination payload or the younger update on the cut
+is a failure. The cut is not a last-close cleanup test.
+
+#### Replace an open target, then fail before the orphan receipt
+
+Use the same TIO4 `tidefsctl` binary for the owner and private provider.
+The fixture requires `b3sum` and the dynamic Linux member I/O symbols
+used by the interposer.
+
+```bash
+for stage in hold-rename-marker-error hold-rename-receipt-cut; do
+    bash validation/mounted-close-member-write-failure/run.sh "$ctl" "$scratch" "$stage" || exit 1
+done
+```
+
+Both cases run an actual cross-parent FUSE rename with an open victim.
+The provider first holds the canonical prepare, identified by its raw
+root, prepared receipt and zero stop. During the hold, a sibling write
+must be admitted, a dirty-only direct read must complete on the window
+lane, and an independent committed direct read must complete on the
+member lane. Exact bytes and the separate terminal counters are required.
+This does not test physical placement of a younger file close.
+
+After releasing prepare, the provider must sync and reread the two normal
+selectors and their witness. The controller reads the disposable member
+independently. It binds that same successor choice to the predecessor
+receipt birth and checks the exact new root against its receipt digest.
+While the provider is stopped again at the exact marker or receipt,
+a second previously unread file must return the correct bytes with a new
+member-read completion. No fault shim is loaded in the owner.
+
+- `hold-rename-marker-error` injects `EIO` before the provider's marker
+  append. The rename and a later sibling sync must fail; the selected
+  rename must still recover.
+- `hold-rename-receipt-cut` lets the provider sync the single-victim marker,
+  then kills the owner before the matching placement receipt. The pending
+  rename must disconnect before the provider is released. The provider
+  discharges the stopped request with an error without writing any bytes.
+
+Read-only recovery must select the same root and expose the source's
+identity and bytes at the destination, not the victim or the unselected
+younger write. A subsequent writable cold import must reconcile one
+orphan. The controller checks that the reclaim index and page selected
+by the new root contain exactly the displaced inode's tombstone and no
+other inode tombstone. A final read-only import checks the namespace
+again. This is process-cut evidence, not proof of physical erasure or
+hardware power-loss tolerance. These source cases have not been run.

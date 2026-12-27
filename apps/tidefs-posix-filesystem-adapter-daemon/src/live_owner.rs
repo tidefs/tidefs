@@ -116,13 +116,18 @@ struct LiveOwnerEndpoint {
 }
 
 impl LiveOwnerHandle {
-    pub(crate) fn wait_for_shutdown_or_tick(&self, timeout: Duration) {
-        if let Some((gate, ready)) = &self.export_completion.state.local_shutdown_wake {
-            // Only local admin shutdown notifies this wait. Other shutdown
-            // sources still get observed by the existing periodic checks.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn refill_wake(&self) -> Option<tidefs_local_object_store::host_io::RefillWake> {
+        self.export_completion.state.local_shutdown_wake.clone()
+    }
+
+    pub(crate) fn wait_for_shutdown_or_tick(&self, timeout: Duration, pressure: impl Fn() -> bool) {
+        if let Some((gate, ready)) = self.export_completion.state.local_shutdown_wake.as_deref() {
+            // Low runway and local admin shutdown share one management
+            // loop. Neither predicate can be missed on entry into sleep.
             let (_guard, _) = ready
                 .wait_timeout_while(gate.lock().unwrap(), timeout, |_| {
-                    !self.shutdown.load(Ordering::Acquire)
+                    !self.shutdown.load(Ordering::Acquire) && !pressure()
                 })
                 .unwrap();
         } else {
@@ -279,7 +284,7 @@ struct StandaloneExport {
 struct PoolExportCompletionState {
     result: Mutex<Option<Result<(), String>>>,
     ready: Condvar,
-    local_shutdown_wake: Option<(Mutex<()>, Condvar)>,
+    local_shutdown_wake: Option<Arc<(Mutex<()>, Condvar)>>,
     #[cfg(feature = "block-volume")]
     standalone_stop: Option<Mutex<StandaloneExport>>,
     #[cfg(feature = "block-volume")]
@@ -330,7 +335,7 @@ impl PoolExportCompletion {
     ) -> Result<Self, String> {
         let mut completion = Self::new();
         let state = Arc::get_mut(&mut completion.state).expect("new export completion is private");
-        state.local_shutdown_wake = Some((Mutex::new(()), Condvar::new()));
+        state.local_shutdown_wake = Some(Arc::new((Mutex::new(()), Condvar::new())));
         #[cfg(target_os = "linux")]
         {
             let primary_mount = mountpoint.map(FuseExportUnmount::capture).transpose()?;
@@ -359,7 +364,7 @@ impl PoolExportCompletion {
     }
 
     fn accept_shutdown(&self, shutdown: &AtomicBool) {
-        if let Some((gate, ready)) = &self.state.local_shutdown_wake {
+        if let Some((gate, ready)) = self.state.local_shutdown_wake.as_deref() {
             // Serialize publication with entry into the idle wait. The
             // caller only gets here after the ordinary shutdown checks.
             let _guard = gate.lock().unwrap();
@@ -4937,10 +4942,69 @@ fn pool_status(
         #[cfg(feature = "block-volume")]
         LiveOwnerAdmin::StandaloneBlock { .. } => None,
     };
+    #[cfg(target_os = "linux")]
+    let scrub_observations = match admin {
+        LiveOwnerAdmin::Fuse { pool_owner, .. } => pool_owner.hosted_scrub_observations(),
+        #[cfg(feature = "block-volume")]
+        LiveOwnerAdmin::StandaloneBlock { .. } => None,
+    };
     let access = pool_status_access(topology.read_only, reopen_required);
     if request.output.wants_json() {
         let mut status =
             pool_status_json(manifest, carrier_statfs, physical_capacity, &topology, access);
+        #[cfg(target_os = "linux")]
+        {
+            let service = match admin {
+                LiveOwnerAdmin::Fuse { pool_owner, .. } => pool_owner.host_io(),
+                #[cfg(feature = "block-volume")]
+                LiveOwnerAdmin::StandaloneBlock { .. } => None,
+            };
+            if let Some(service) = service {
+                let mut lanes = json!({});
+                for (lane, slots, held, terminal) in service.activity() {
+                    lanes[lane] = json!({"slots": slots, "held": held, "terminal": terminal});
+                    if lane == "read" {
+                        let (members, windows) = service.read_terminals();
+                        lanes[lane]["terminal"] = json!(members.saturating_add(windows));
+                        lanes[lane]["window_terminal"] = json!(windows);
+                        lanes[lane]["member_terminal"] = json!(members);
+                    }
+                }
+                status["host_io"] = json!({
+                    "provider_pid": service.provider_pid(), "lost": service.lost(),
+                    "selecting": service.checkpoint_active(), "installing": service.installing(),
+                    "lanes": lanes,
+                });
+                if let Some((ordinary, [read, write, write_input], [deferred, cold, warm])) = service.primitive_pressure_status() {
+                    status["host_io"]["primitive_pressure"] = json!({
+                        "ordinary_debits": ordinary,
+                        "posted": {"read": read, "write": write, "write_input": write_input},
+                        "deferrals": deferred, "cold_batches": cold, "warm_batches": warm,
+                    });
+                }
+            }
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(records) = scrub_observations {
+            status["host_scrub_verified_records"] = json!(records);
+        }
+        let primitive_counts = match admin {
+            LiveOwnerAdmin::Fuse { pool_owner, .. } => pool_owner.primitive_dispatches()
+                .map(|counts| (counts, pool_owner.parity_dispatches())),
+            #[cfg(feature = "block-volume")]
+            LiveOwnerAdmin::StandaloneBlock { .. } => None,
+        };
+        if let Some(([checksum, encode, decode, encrypt, decrypt, verify], parity)) = primitive_counts {
+            let mut counters = json!({
+                "checksum": checksum, "encode": encode, "decode": decode,
+                "encrypt": encrypt, "decrypt": decrypt, "verify": verify,
+            });
+            if let Some([generate, reconstruct]) = parity {
+                counters["parity_generate"] = json!(generate);
+                counters["parity_reconstruct"] = json!(reconstruct);
+            }
+            status["primitive_dispatches"] = counters;
+        }
         if let Some(error) = filesystem_close_error {
             status["filesystem_close_error"] = json!(error);
         }
@@ -5008,6 +5072,16 @@ fn pool_status(
             &topology,
             access,
         );
+        #[cfg(target_os = "linux")]
+        if let Some(records) = scrub_observations {
+            use std::fmt::Write as _;
+            let _ = write!(text, "\n  host scrub verified records since import: {records}");
+        }
+        if let Some([checksum, encode, decode, encrypt, decrypt, verify]) = primitive_counts {
+            use std::fmt::Write as _;
+            let _ = write!(text, "\n  worker dispatches since import: checksum={checksum} encode={encode} decode={decode} encrypt={encrypt} decrypt={decrypt} verify={verify}");
+        }
+
         {
             use std::fmt::Write;
             if let Some(error) = filesystem_close_error {

@@ -6,12 +6,12 @@ use super::{
     raw_inventory_wire::{Inventory, Kind, Row},
     raw_receipt_wire::{self, BlockStoreIdentity, DATA_START},
     raw_span_wire::{self, Chain, Selector, Step},
-    receipt::corrupt,
+    receipt::{corrupt, read_inventory_put, read_plain},
     record_wire::{record_overhead_for_format, RECORD_FORMAT_VERSION},
     unsupported, Member,
 };
 use core::ops::Range;
-use kernel::prelude::*;
+use kernel::{alloc::KBox, prelude::*};
 
 // A valid inventory with MAX_RECORDS rows and no omissions fits. Reject
 // larger allocations even when the descriptor has a matching digest.
@@ -27,8 +27,12 @@ pub(crate) struct Scan {
     pub(crate) receipt: Option<Row>,
     pub(crate) paired_root: Option<Row>,
     pub(crate) settled: bool,
+    // The newer *full* inventory occupies exactly the first sector of an
+    // authenticated adjacent selector pair. This is read evidence only.
+    pub(crate) linked_first_full_copy: bool,
     pub(crate) selection: Selector,
-    pub(crate) metadata_end: u64,
+    pub(crate) metadata: KVVec<Range<u64>>,
+    pub(crate) split_copies: Option<KBox<[[u8; raw_span_wire::SELECTOR_LEN]; 2]>>,
 }
 
 #[inline(never)]
@@ -44,10 +48,10 @@ pub(crate) fn select(
 ) -> Result<Scan> {
     let at = raw_receipt_wire::SPAN_SELECTOR;
     let mut copies = [None; 2];
-    let mut raw = [0; raw_span_wire::SELECTOR_LEN];
-    for (i, copy) in copies.iter_mut().enumerate() {
-        member.read_exact(at + i as u64 * raw_receipt_wire::ALIGN, &mut raw)?;
-        *copy = Selector::decode(&raw, id);
+    let mut raw = [[0; raw_span_wire::SELECTOR_LEN]; 2];
+    for (i, (copy, bytes)) in copies.iter_mut().zip(raw.iter_mut()).enumerate() {
+        member.read_exact(at + i as u64 * raw_receipt_wire::ALIGN, bytes)?;
+        *copy = Selector::decode(bytes, id);
     }
     let (span, predecessor) = raw_span_wire::select_pair(copies)
         .map_err(|why| corrupt(at, why))?
@@ -64,34 +68,60 @@ pub(crate) fn select(
             receipt: None,
             paired_root: None,
             settled,
+            linked_first_full_copy: false,
             selection: span,
-            metadata_end: 0,
+            metadata: KVVec::new(),
+            split_copies: None,
         });
     }
     let mut chain = Chain::new(id, span, predecessor, limit);
-    let offset = chain
-        .descriptor_offset()
-        .map_err(|why| corrupt(at, why))?
-        .ok_or(dirty())?;
-    let mut bytes = [0; raw_span_wire::DESCRIPTOR_LEN];
-    member.read_exact(offset, &mut bytes)?;
-    let step = chain.step(&bytes).map_err(|why| corrupt(offset, why))?;
-    let (start, end, metadata_end, len, digest) = match step {
-        Step::Inventory {
-            start,
-            end,
-            metadata_end,
-            len,
-            digest,
-        } => (start, end, metadata_end, len, digest),
-        Step::Sealed { .. } if allow_serial && settled => {
-            return read_serial(chain, member, limit, span, offset, step);
-        }
-        Step::Sealed { .. } => {
-            pr_info!("ordinary member: selected raw span needs serial recovery\n");
-            return Err(unsupported());
+    let mut deltas = KVVec::new();
+    let mut metadata: KVVec<Range<u64>> = KVVec::new();
+    let root_key = super::pool_keys_wire::canonical_root_key();
+    let overhead = record_overhead_for_format(RECORD_FORMAT_VERSION);
+    let mut recovery_bytes = 0u64;
+    let (offset, start, end, metadata_end, len, digest, epoch) = loop {
+        let offset = chain.descriptor_offset().map_err(|why| corrupt(at, why))?.ok_or(dirty())?;
+        let mut bytes = [0; raw_span_wire::DESCRIPTOR_LEN];
+        member.read_exact(offset, &mut bytes)?;
+        let step = chain.step(&bytes).map_err(|why| corrupt(offset, why))?;
+        match step {
+            Step::Delta { start, end, metadata_end, len, digest } => {
+                // The selected pointer, not the raw replay window, authorizes this read.
+                let mut payload = KVVec::from_elem(0u8, len, GFP_KERNEL)?;
+                member.read_exact(offset + raw_receipt_wire::ALIGN, payload.as_mut_slice())?;
+                if !checkpoint_digest_matches(payload.as_slice(), &digest)? {
+                    return Err(corrupt(offset, "selected detached inventory digest differs"));
+                }
+                let delta = Inventory::decode(payload.as_slice()).map_err(|why| corrupt(offset, why))?;
+                let (charge, entries) = delta.delta_rows(limit, offset..metadata_end,
+                    start..end, root_key, receipt_key, overhead, super::pool_keys_wire::placement_receipt_key)
+                    .map_err(|why| corrupt(offset, why))?;
+                recovery_bytes = recovery_bytes.checked_add(charge)
+                    .filter(|&bytes| bytes <= raw_span_wire::MAX_DELTA_RECOVERY_BYTES)
+                    .ok_or_else(|| corrupt(offset, "detached inventory exceeds selected recovery budget"))?;
+                metadata.push(metadata_end - charge..metadata_end, GFP_KERNEL)?;
+                for row in entries.into_iter().flatten() {
+                    deltas.push((delta.next, row), GFP_KERNEL)?;
+                }
+            }
+            Step::Inventory { start, end, metadata_end, len, digest, epoch } => {
+                break (offset, start, end, metadata_end, len, digest, epoch);
+            }
+            Step::Sealed { .. } if allow_serial && settled => {
+                return read_serial(chain, member, limit, span, offset, step);
+            }
+            Step::Sealed { .. } => {
+                pr_info!("ordinary member: selected raw span needs serial recovery\n");
+                return Err(unsupported());
+            }
         }
     };
+    metadata.push(offset..metadata_end, GFP_KERNEL)?;
+    sort(metadata.as_mut_slice(), |a, b| a.start < b.start);
+    if metadata.as_slice().windows(2).any(|p| p[0].end > p[1].start) {
+        return Err(corrupt(offset, "overlapping detached inventory metadata"));
+    }
     if len > MAX_INVENTORY_BYTES {
         return Err(unsupported());
     }
@@ -102,30 +132,45 @@ pub(crate) fn select(
         return Err(corrupt(at, "selected raw checkpoint digest differs"));
     }
     let inventory = Inventory::decode(payload.as_slice()).map_err(|why| corrupt(at, why))?;
+    // `Chain::step` has already checked that a present older selector
+    // matches the new descriptor's exact parent. A lost/malformed mate
+    // is not evidence that the publisher stopped after the first write.
+    let first = ((span.first_copy_offset() - raw_receipt_wire::SPAN_SELECTOR) / raw_receipt_wire::ALIGN) as usize;
+    let linked_first_full_copy = predecessor.is_some() && deltas.is_empty() && copies[first] == Some(span);
     if !inventory.omissions.is_empty() || inventory.len() > MAX_RECORDS {
         return Err(unsupported());
     }
     let mut receipt = None;
     let mut paired_root = None;
-    let root_key = super::pool_keys_wire::canonical_root_key();
     let mut seen = KVVec::new();
-    for row in inventory.rows(
-        limit,
-        offset..metadata_end,
-        start..end,
-        receipt_key,
-        record_overhead_for_format(RECORD_FORMAT_VERSION),
-    ) {
+    let mut delta_keys = KVVec::new();
+    for &(ceiling, row) in deltas.iter() {
+        if ceiling > inventory.next {
+            return Err(corrupt(row.start, "detached inventory exceeds the base birth ceiling"));
+        }
+        seen.push((row.start, row.end, row.sequence), GFP_KERNEL)?;
+        delta_keys.push(row.key, GFP_KERNEL)?;
+    }
+    sort(delta_keys.as_mut_slice(), |a, b| a < b);
+    if delta_keys.as_slice().windows(2).any(|p| p[0] == p[1]) {
+        return Err(corrupt(at, "duplicate detached key"));
+    }
+    let rows = inventory.len().checked_add(delta_keys.len()).filter(|&n| n <= MAX_RECORDS)
+        .ok_or_else(unsupported)?;
+    for row in inventory.rows(limit, offset..metadata_end, start..end, receipt_key, overhead) {
         let row = row.map_err(|why| corrupt(at, why))?;
+        let i = metadata.as_slice().partition_point(|r| r.end <= row.start);
+        if !deltas.is_empty() && (delta_keys.as_slice().binary_search(&row.key).is_ok()
+            || metadata.as_slice().get(i).is_some_and(|r| r.start < row.end))
+        {
+            return Err(corrupt(row.start, "detached inventory overlaps base records"));
+        }
         seen.push((row.start, row.end, row.sequence), GFP_KERNEL)?;
         if row.kind == Kind::Current {
-            if let Some(index) = &mut index {
-                index.push_current(&row)?;
-            }
+            if let Some(index) = &mut index { index.push_current(&row)?; }
         }
         if row.sequence.checked_add(1) == Some(selected_birth)
-            && row.key == root_key
-            && row.kind != Kind::Retired
+            && row.key == root_key && row.kind != Kind::Retired
         {
             paired_root = Some(row);
         }
@@ -135,9 +180,7 @@ pub(crate) fn select(
             }
             receipt = Some(row);
         }
-        if let Some(rows) = &mut retained {
-            rows.push(row, GFP_KERNEL)?;
-        }
+        if let Some(rows) = &mut retained { rows.push(row, GFP_KERNEL)?; }
     }
     let seen = seen.as_mut_slice();
     sort(seen, |a, b| a.2 < b.2);
@@ -148,18 +191,29 @@ pub(crate) fn select(
     if seen.windows(2).any(|p| p[0].1 > p[1].0) {
         return Err(corrupt(at, "overlapping raw checkpoint record ranges"));
     }
+    for &(_, row) in deltas.iter() {
+        let (header, range) = read_inventory_put(member, receipt_key, row)?;
+        if header.raw_window_epoch != 0 {
+            return Err(corrupt(row.start, "selected detached body is not an inventory-only frame"));
+        }
+        read_plain(member, header, range, row.len as usize)?;
+        if let Some(index) = &mut index { index.push_current(&row)?; }
+        if let Some(rows) = &mut retained { rows.push(row, GFP_KERNEL)?; }
+    }
     Ok(Scan {
         sealed: KVVec::new(),
         start,
         end,
-        epoch: span.generation,
+        epoch,
         next: inventory.next,
-        rows: inventory.len(),
+        rows,
         receipt,
         paired_root,
         settled,
+        linked_first_full_copy,
         selection: span,
-        metadata_end,
+        metadata,
+        split_copies: if settled { None } else { Some(KBox::new(raw, GFP_KERNEL)?) },
     })
 }
 
@@ -231,7 +285,9 @@ fn read_serial(
         receipt: None,
         paired_root: None,
         settled: true,
+        linked_first_full_copy: false,
         selection,
-        metadata_end: 0,
+        metadata: KVVec::new(),
+        split_copies: None,
     })
 }

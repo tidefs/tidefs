@@ -74,8 +74,7 @@ const MIN_NEW_DATA: u64 = 1024 * 1024;
 #[inline(never)]
 fn plan(
     rows: &mut [Row],
-    prefix: Range<u64>,
-    old_metadata: Range<u64>,
+    protected: &mut [Range<u64>],
     limit: u64,
     bytes: u64,
 ) -> Option<(u64, Range<u64>)> {
@@ -85,12 +84,9 @@ fn plan(
     }
     let mut at = DATA_START;
     let mut best = 0..0;
-    // Merge the already sorted rows with the two coarse reserved ranges.
-    let mut fixed = [prefix, old_metadata];
-    if fixed[0].start > fixed[1].start {
-        fixed.swap(0, 1);
-    }
-    let mut fixed = fixed.into_iter().filter(|r| !r.is_empty()).peekable();
+    // Merge the sorted rows with the prefix and all selected descriptors.
+    sort(protected, |a, b| a.start < b.start);
+    let mut fixed = protected.iter().filter(|r| !r.is_empty()).cloned().peekable();
     let mut rows = rows.iter().peekable();
     loop {
         let next = match (fixed.peek(), rows.peek()) {
@@ -142,8 +138,8 @@ fn data_gaps(rows: &mut [Row], limit: u64) -> Result<KVVec<Range<u64>>> {
     Ok(gaps)
 }
 
-fn exclude(mut gaps: KVVec<Range<u64>>, a: Range<u64>, b: Range<u64>) -> Result<KVVec<Range<u64>>> {
-    for fixed in [a, b] {
+fn exclude(mut gaps: KVVec<Range<u64>>, protected: &[Range<u64>]) -> Result<KVVec<Range<u64>>> {
+    for fixed in protected {
         if fixed.is_empty() {
             continue;
         }
@@ -172,12 +168,11 @@ fn exclude(mut gaps: KVVec<Range<u64>>, a: Range<u64>, b: Range<u64>) -> Result<
 fn plan_reuse(
     rows: &mut [Row],
     keep: &mut [Row],
-    prefix: Range<u64>,
-    metadata: Range<u64>,
+    protected: &[Range<u64>],
     limit: u64,
     bytes: u64,
 ) -> Result<Option<(u64, Range<u64>)>> {
-    let staging = exclude(data_gaps(rows, limit)?, prefix, metadata)?;
+    let staging = exclude(data_gaps(rows, limit)?, protected)?;
     let successor = data_gaps(keep, limit)?;
     let mut starts = KVVec::new();
     let mut right = 0;
@@ -249,7 +244,7 @@ fn plan_reuse(
 // A delete is a replay operation, not a row; a retire also keeps the old
 // birth but marks it retired. No object is omitted or relocated here.
 #[inline(never)]
-fn inventory(member: &Member, base: &WriteBase) -> Result<(KVVec<Row>, Range<u64>, Range<u64>)> {
+fn inventory(member: &Member, base: &WriteBase) -> Result<(KVVec<Row>, KVVec<Range<u64>>)> {
     let mut rows = KVVec::new();
     let root = pool_keys_wire::canonical_root_key();
     let receipt = pool_keys_wire::placement_receipt_key(root);
@@ -392,12 +387,9 @@ fn inventory(member: &Member, base: &WriteBase) -> Result<(KVVec<Row>, Range<u64
     } else {
         scan.start..stop
     };
-    let metadata = if serial {
-        0..0
-    } else {
-        scan.selection.tip.offset..scan.metadata_end
-    };
-    Ok((rows, protected, metadata))
+    let mut metadata = scan.metadata;
+    metadata.push(protected, GFP_KERNEL)?;
+    Ok((rows, metadata))
 }
 
 pub(crate) fn row_header(
@@ -478,7 +470,7 @@ fn rotate_inner(
                     <= raw_span_wire::data_append_credit(base.member_end - DATA_START, width)
         })
     };
-    let (mut rows, prefix, metadata) = inventory(member, base).inspect_err(|_| *started = true)?;
+    let (mut rows, mut protected) = inventory(member, base).inspect_err(|_| *started = true)?;
     let layout = Layout::for_member(base.member_end);
     let encoded_len = |n: usize| HEADER + layout.row_bytes() * n;
     let mut projected = project(member, base, rows.as_slice()).inspect_err(|_| *started = true)?;
@@ -490,8 +482,7 @@ fn rotate_inner(
         placement = plan_reuse(
             rows.as_mut_slice(),
             keep.as_mut_slice(),
-            prefix.clone(),
-            metadata.clone(),
+            protected.as_slice(),
             base.member_end,
             bytes,
         )?;
@@ -515,8 +506,7 @@ fn rotate_inner(
         .or_else(|| {
             plan(
                 rows.as_mut_slice(),
-                prefix,
-                metadata,
+                protected.as_mut_slice(),
                 base.member_end,
                 metadata_bytes,
             )

@@ -45,6 +45,8 @@ pub(crate) fn scope_filesystem_key(dataset: [u8; 16], key: [u8; 32]) -> [u8; 32]
     *blake3::hash(&transcript).as_bytes()
 }
 
+pub(crate) use super::record_wire::name_key as raw_name_key;
+
 pub(crate) fn canonical_root_key() -> [u8; 32] {
     record_wire::name_key(b"tidefs:canonical-pool-root:v1")
 }

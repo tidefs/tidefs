@@ -11,8 +11,12 @@ pub fn flush_file_handle(
     handle: &EngineFileHandle,
     ctx: &RequestCtx,
 ) -> Result<FlushEffect, Errno> {
-    engine.flush_with_effect(handle, ctx).map_err(|errno| match errno {
+    engine.flush_with_effect(handle, ctx).map_err(flush_errno)
+}
+
+pub(crate) fn flush_errno(errno: Errno) -> Errno {
+    match errno {
         Errno::ENOSPC | Errno::EINTR => errno,
         _ => Errno::EIO,
-    })
+    }
 }
