@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 set -euo pipefail
 if [[ $# -lt 2 || $# -gt 3 || $EUID != 0 ]]; then
-    echo "usage (root on a disposable Linux QA guest): $0 TIDEFSCTL SCRATCH_PARENT [write|barrier|tail|complete-cut|torn-cut|hold-close|hold-error|hold-sync|hold-preseal|hold-{create,stamp}[-cut|-error]|hold-rename|hold-rename-cut|hold-rename-marker-error|hold-rename-receipt-cut|hold-mixed|sync-cut|mirror-{hold,write,before-sync,after-sync,tail}-{first,second}|mirror-half-cut|mirror-fsync-handoff[-error|-cut]]" >&2
+    echo "usage (root on a disposable Linux QA guest): $0 TIDEFSCTL SCRATCH_PARENT [write|barrier|tail|complete-cut|torn-cut|hold-close|hold-error|hold-sync|hold-preseal|hold-{create,stamp}[-cut|-error]|hold-rename|hold-rename-cut|hold-rename-marker-error|hold-rename-receipt-cut|hold-mixed|sync-cut|mirror-{hold,write,before-sync,after-sync,tail}-{first,second}|mirror-half-cut|mirror-fsync-{handoff,create}[-error|-cut]]" >&2
     exit 2
 fi
 # Keep the instrumented service private, including on an aborted run.
@@ -36,7 +36,8 @@ case $stage in
         fault_stage=${fault_stage%-*}
         case $fault_stage in hold) fault_stage=hold-close ;; before-sync) fault_stage=barrier ;; esac ;;
     mirror-half-cut) injected=; mirror_leg=1; fault_stage=half-cut ;;
-    mirror-fsync-handoff|mirror-fsync-handoff-error|mirror-fsync-handoff-cut)
+    mirror-fsync-handoff|mirror-fsync-handoff-error|mirror-fsync-handoff-cut|\
+    mirror-fsync-create|mirror-fsync-create-error|mirror-fsync-create-cut)
         injected=; mirror_leg=1
         case $stage in *-error) sync_end=error ;; *-cut) sync_end=cut ;; *) sync_end=ok ;; esac ;;
     *) echo "unknown member failure stage: $stage" >&2; exit 2 ;;
@@ -53,6 +54,14 @@ if [[ -n "$mirror_leg" ]]; then
     members+=("$work/member2.img")
     create_layout=(--redundancy replicated=2)
 fi
+images=("${members[@]}")
+loops=()
+case ${TIDEFS_TEST_MIRROR_LOOP:-0} in
+    0) media=(--file-devices) ;;
+    1) [[ -n "$mirror_leg" ]] || { echo 'loop mode requires a mirror case' >&2; exit 2; }
+       media=() ;;
+    *) exit 2 ;;
+esac
 pool="close-member-${work##*.}"
 worker=
 service=
@@ -66,7 +75,7 @@ case ${TIDEFS_TEST_NO_RETENTION:-0} in
     1) anchor=/run/tidefs; test ! -L "$anchor"; mkdir -p -- "$anchor" ;;
     *) exit 2 ;;
 esac
-mount --bind "$work/runtime" "$anchor"
+runtime_target=$anchor; anchor=
 printf 'evidence: %s\n' "$work"
 ismounted(){
     [[ $(findmnt -rn -M "$mountpoint" -o SOURCE,FSTYPE) == 'tidefs fuse' ]]
@@ -88,11 +97,23 @@ finish(){
     # releases the last lock in this private runtime. Never detach a busy
     # anchor or signal an untracked process.
     for _ in {1..200}; do
+        [[ -n "$anchor" ]] || break
         if umount -- "$anchor" 2>"$work/umount.log"; then anchor=; break; fi
         sleep .1
     done
     if [[ -n "$anchor" ]]; then cat "$work/umount.log" >&2; rc=1; fi
-    if (( rc == 0 )); then rm -- "${members[@]}"; fi
+    # A test never takes a caller-supplied device. Detach only the original
+    # mappings after both owners have released the private runtime.
+    for i in "${!loops[@]}"; do
+        if [[ -z "$anchor" ]] && ! ismounted &&
+            found=$(losetup -j "${images[i]}" | cut -d: -f1) && [[ $found == "${loops[i]}" ]] &&
+            mounts=$(lsblk -nr -o MOUNTPOINTS "${loops[i]}") && [[ -z "$mounts" ]]; then
+            losetup -d "${loops[i]}" || rc=1
+        else
+            echo "refusing to detach unconfirmed mapping ${loops[i]}" >&2; rc=1
+        fi
+    done
+    if (( rc == 0 )); then rm -- "${images[@]}"; fi
     exit "$rc"
 }
 trap finish EXIT
@@ -144,8 +165,21 @@ if [[ -n "$rename_tail" ]]; then
     export S8_RENAME_TAIL_RELEASE="$work/rename-tail-release"
     unset S8_MIRROR_MEMBER S8_MIRROR_TARGET
 fi
-truncate -s 256M -- "${members[@]}"
-timeout 60 "$ctl" pool create --no-mount "$pool" --file-devices "${create_layout[@]}" --devices "${members[@]}" >"$work/create.log"
+truncate -s 256M -- "${images[@]}"
+if (( ${#media[@]} == 0 )); then
+    for image in "${images[@]}"; do
+        device=$(losetup --find --show "$image")
+        loops+=("$device")
+        [[ -b "$device" && $(blockdev --getsize64 "$device") == 268435456 ]]
+    done
+    # Wait for the udev probe locks before isolating /run.
+    udevadm settle --timeout=10
+    members=("${loops[@]}"); member=${members[0]}
+    printf 'loop members: %s %s\n' "${members[@]}"
+fi
+mount --bind "$work/runtime" "$runtime_target"
+anchor=$runtime_target
+timeout 60 "$ctl" pool create --no-mount "$pool" "${media[@]}" "${create_layout[@]}" --devices "${members[@]}" >"$work/create.log"
 # Production startup clears its environment. Start the real peer explicitly
 # in this namespace; passing LD_PRELOAD through an owner would hide fallback.
 (

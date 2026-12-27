@@ -17,10 +17,10 @@ pub(super) struct MirrorMate {
 
 impl Pool {
     pub(super) fn has_hosted_mirror_read_layout(&self) -> bool {
-        self.has_complete_raw_protection_mirror() && !self.mutation_requires_reopen()
+        let [left, right] = self.config.devices.as_slice() else { return false; };
+        left.backing.is_byte_addressable_pool_member() && left.backing == right.backing
+            && self.has_complete_raw_protection_mirror() && !self.mutation_requires_reopen()
             && self.persisted_label_epoch == Some(self.placement_epoch)
-            && self.config.devices.len() == 2
-            && self.config.devices.iter().all(|member| member.backing == DeviceBacking::RegularFileDev)
     }
 
     /// Capture the ordinary raw roster, not authority to recover a missing

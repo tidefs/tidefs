@@ -2604,6 +2604,8 @@ struct MountedCommitAttempt {
         Option<commit_group::CommitGroupTrigger>,
         bool,
     ),
+    #[cfg(target_os = "linux")]
+    volatile_metadata_end: u32,
     replay_undo: Option<intent_log::LivePoolReplayUndo>,
     replayed_data_inodes: Vec<InodeId>,
     published: bool,
@@ -21582,6 +21584,8 @@ impl PoolDatasetOwner {
                 group.trigger,
                 group.backpressure_active,
             ),
+            #[cfg(target_os = "linux")]
+            volatile_metadata_end: 0,
             replay_undo: None,
             replayed_data_inodes: Vec::new(),
             published: false,
@@ -21939,9 +21943,21 @@ impl PoolDatasetOwner {
             let retain_reclaim_evidence = canonical_reclaim_evidence_enabled(self.store.pool());
             #[cfg(target_os = "linux")]
             let posting = match turn {
-                Some(turn) if !had_intent_log_entries && !protect_snapshot_append
-                    && attempt.replay_undo.is_none() && queue_with_root => {
-                    self.hosted_checkpoint_tail()?.map(|tail| (turn, tail))
+                Some(turn) if !protect_snapshot_append && attempt.replay_undo.is_none() && queue_with_root => {
+                    if !had_intent_log_entries {
+                        self.hosted_checkpoint_tail()?.map(|tail| (turn, tail))
+                    } else if !post_only && intent_fold.is_none() && attempt.replayed_data_inodes.is_empty()
+                        && self.store.pool().has_complete_raw_protection_mirror()
+                        && matches!(self.hosted_checkpoint_tail()?, Some(HostedTail::Quiet))
+                    {
+                        // This mirror takes exclusive credit. No successor can
+                        // flush, replace, trim or append to the selecting log.
+                        self.filesystem.intent_log.volatile_metadata_end(self.store.pool().raw_primary_store())
+                            .map(|end| {
+                                attempt.volatile_metadata_end = end;
+                                (turn, HostedTail::Quiet)
+                            })
+                    } else { None }
                 }
                 _ => None,
             };
@@ -22005,7 +22021,7 @@ impl PoolDatasetOwner {
                     Err(error) => Err(error),
                 };
                 self.complete_mounted_selection(attempt, previous_accounting, result)?;
-                self.finish_mounted_commit(false, false)?;
+                self.finish_mounted_commit(had_intent_log_entries, false)?;
                 return Ok(MountedIssue::Complete);
             }
             let result = persist_state_with_runtime_at_transaction_and_snapshot_rewrites(

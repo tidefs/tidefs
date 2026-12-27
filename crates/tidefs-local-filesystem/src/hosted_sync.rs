@@ -734,6 +734,14 @@ impl PoolDatasetOwner {
                     return Err(FileSystemError::CorruptState { reason: "unexpected work after protected checkpoint" });
                 }
                 self.refresh_selected_space_accounting();
+                if attempt.volatile_metadata_end != 0 {
+                    if across_sibling || younger.is_some() || !self.store.pool().has_complete_raw_protection_mirror() {
+                        return Err(FileSystemError::CorruptState { reason: "lost exclusive mirror checkpoint" });
+                    }
+                    self.filesystem.intent_log.finish_volatile_metadata(
+                        self.store.pool().raw_primary_store(), attempt.volatile_metadata_end,
+                    )?;
+                }
                 if across_sibling {
                     // A fixed raw member cannot rotate. With no intent,
                     // replica or derivative debt, all remaining service

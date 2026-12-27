@@ -928,8 +928,8 @@ class Trial:
     def require_tio4(self):
         # The client and provider must match before the first slot, not
         # after an old peer has already attempted the replacement write.
-        contract = b'TIO4' + bytes([0x81, 40, 48, 8, 16, 178, 6, 1, 8, 6, 2, 66])
-        for index, mask, lane in ((9, 50, 'pre-WideRead READ'), (13, 2, 'Scrub'), (15, 6, 'Rebalance'), (13, 134, 'WideRead on Scrub')):
+        contract = b'TIO4' + bytes([0xc1, 40, 48, 8, 16, 178, 6, 1, 8, 6, 2, 66])
+        for index, mask, lane in ((4, 0x81, 'file-only handoff'), (9, 50, 'pre-WideRead READ'), (13, 2, 'Scrub'), (15, 6, 'Rebalance'), (13, 134, 'WideRead on Scrub')):
             obsolete = bytearray(contract)
             obsolete[index] = mask
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:

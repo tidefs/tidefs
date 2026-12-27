@@ -2208,6 +2208,18 @@ pub fn device_capacity_bytes(path: &Path) -> Result<u64, std::io::Error> {
     Ok(std::fs::metadata(path)?.len())
 }
 
+/// Positive size of an already retained Linux block member. Do not resolve
+/// the member name or move the file position shared with its owner.
+#[cfg(target_os = "linux")]
+pub fn retained_block_capacity_bytes(file: &fs::File) -> std::io::Result<u64> {
+    if !file.metadata()?.file_type().is_block_device() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    blkgetsize64(file).filter(|size| *size > 0).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, "unknown retained block capacity")
+    })
+}
+
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 fn blkgetsize64(file: &fs::File) -> Option<u64> {

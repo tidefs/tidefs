@@ -124,7 +124,7 @@ def tio4():
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
         conn.settimeout(3)
         conn.connect('/run/tidefs/host-io/register')
-        conn.sendall(b'TIO4' + bytes([0x81, 40, 48, 8, 16, 178, 6, 1, 8, 6, 2, 66]))
+        conn.sendall(b'TIO4' + bytes([0xc1, 40, 48, 8, 16, 178, 6, 1, 8, 6, 2, 66]))
         for lane in range(7):
             data, rights, flags, _ = conn.recvmsg(1, socket.CMSG_SPACE(4))
             assert data == bytes([lane]) and not flags & socket.MSG_CTRUNC, (lane, data, flags)

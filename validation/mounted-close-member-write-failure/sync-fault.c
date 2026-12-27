@@ -71,7 +71,9 @@ __attribute__((constructor)) static void setup(void)
     data_sync = dlsym(RTLD_NEXT, "fdatasync");
     if (!work || !ending || !role || !left || !right || !put || !get || !full_sync || !data_sync ||
         stat(left, &members[0]) || stat(right, &members[1]) ||
-        !S_ISREG(members[0].st_mode) || !S_ISREG(members[1].st_mode) ||
+        !(S_ISREG(members[0].st_mode) || S_ISBLK(members[0].st_mode)) ||
+        (members[0].st_mode & S_IFMT) != (members[1].st_mode & S_IFMT) ||
+        (S_ISBLK(members[0].st_mode) && members[0].st_rdev == members[1].st_rdev) ||
         (members[0].st_dev == members[1].st_dev && members[0].st_ino == members[1].st_ino)) _exit(72);
     provider = !strcmp(role, "provider");
     if ((!provider && strcmp(role, "owner")) ||
@@ -84,7 +86,8 @@ static int member_leg(int fd)
     int saved = errno, leg = -1;
     if (!fstat(fd, &s)) {
         for (int i = 0; i < 2; i++)
-            if (s.st_dev == members[i].st_dev && s.st_ino == members[i].st_ino) leg = i;
+            if (s.st_dev == members[i].st_dev && s.st_ino == members[i].st_ino &&
+                s.st_rdev == members[i].st_rdev && (s.st_mode & S_IFMT) == (members[i].st_mode & S_IFMT)) leg = i;
     }
     errno = saved;
     return leg;

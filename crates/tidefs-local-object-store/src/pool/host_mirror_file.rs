@@ -20,14 +20,11 @@ impl Pool {
     }
 
     pub(in crate::pool) fn has_host_mirror_file_layout(&self) -> bool {
-        self.has_complete_raw_protection_mirror()
-            && self.persisted_label_epoch == Some(self.placement_epoch)
+        self.has_hosted_mirror_read_layout()
             && self.label_lifecycle.is_none()
             && self.properties.low_watermark_bytes == 0
-            && self.config.devices.len() == 2
             && self.config.devices.iter().all(|member| {
-                member.backing == DeviceBacking::RegularFileDev
-                    && member.encryption.is_none() && member.compression.is_none()
+                member.encryption.is_none() && member.compression.is_none()
             })
     }
 

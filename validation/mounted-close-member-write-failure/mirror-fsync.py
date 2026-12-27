@@ -15,7 +15,8 @@ import time
 stage, phase, mount, owner, pool, ctl, provider, work = sys.argv[1:]
 root, work = Path(mount), Path(work)
 assert root.is_mount()
-assert stage in {'mirror-fsync-handoff', 'mirror-fsync-handoff-error', 'mirror-fsync-handoff-cut'}
+fresh = stage.startswith('mirror-fsync-create')
+assert stage in {f'mirror-fsync-{case}{end}' for case in ('create', 'handoff') for end in ('', '-error', '-cut')}
 BLOCK = 4096
 old, new, guard = [hashlib.shake_256(name).digest(BLOCK) for name in (b'old-fsync', b'new-fsync', b'guard-fsync')]
 arrived, release = work / 'arrived', work / 'release'
@@ -68,7 +69,8 @@ def expect_error(allowed, fn):
 
 
 def mounted_sync():
-    target = os.open(root / 'target', os.O_RDWR)
+    flags = os.O_RDWR | (os.O_CREAT | os.O_EXCL if fresh else 0)
+    target = os.open(root / 'target', flags, 0o600)
     observer = os.open(root / 'target', os.O_RDONLY)
     guard_fd = os.open(root / 'guard', os.O_RDONLY)
     pidfd = os.pidfd_open(int(owner))
@@ -118,6 +120,8 @@ def mounted_sync():
 
 if phase == 'seed':
     for name, image in (('target', old), ('guard', guard)):
+        if fresh and name == 'target':
+            continue
         with (root / name).open('xb', buffering=0) as fd:
             assert fd.write(image) == len(image)
             os.fsync(fd.fileno())

@@ -1609,6 +1609,39 @@ impl IntentLog {
             })
     }
 
+    /// The full live root includes these edits. This is not a replay rule:
+    /// the exclusive mirror turn may post only if normal retirement would
+    /// have no effect on *any* storage. The cursor also rejects trimmed logs.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn volatile_metadata_end(&self, store: &LocalObjectStore) -> Option<u32> {
+        let end = u32::try_from(self.next_entry_id).ok()?;
+        let dataset = *self.keyspace.dataset_id().as_bytes();
+        if end == 0 || self.requires_reopen || self.has_log_device() || self.has_extending_prefix()
+            || self.flushed_entry_count != 0 || self.entries.len() != end as usize
+            || store.filesystem_intent_authority(dataset).is_some()
+            || store.contains_key(self.keyspace.intent_log_head())
+        {
+            return None;
+        }
+        self.entries.iter().enumerate().all(|(index, entry)| {
+            entry.entry_id == index as u64
+                && matches!(entry.entry_kind, IntentLogEntryKind::NamespaceCreateIntent(_)
+                    | IntentLogEntryKind::MetadataSetattrIntent(_))
+                && !store.contains_key(self.keyspace.intent_log_entry(entry.entry_id))
+        }).then_some(end)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn finish_volatile_metadata(&mut self, store: &LocalObjectStore, end: u32) -> Result<()> {
+        if self.volatile_metadata_end(store) != Some(end) {
+            return Err(FileSystemError::CorruptState {
+                reason: "volatile metadata log changed during mirror publication",
+            });
+        }
+        self.forget_committed_entries();
+        Ok(())
+    }
+
     fn unflushed_entries(&self) -> &[IntentLogEntry] {
         self.entries.get(self.flushed_entry_count..).unwrap_or(&[])
     }
@@ -1764,6 +1797,11 @@ impl IntentLog {
             std::iter::once(keyspace.intent_log_entry(id)).chain(payload)
         }))?;
         self.requires_reopen = false;
+        self.forget_committed_entries();
+        Ok(())
+    }
+
+    fn forget_committed_entries(&mut self) {
         self.entries.clear();
         self.flushed_entry_count = 0;
         self.next_entry_id = 0;
@@ -1772,7 +1810,6 @@ impl IntentLog {
         self.used_bytes = 0;
         self.throttle_events = 0;
         self.segments_trimmed = 0;
-        Ok(())
     }
 
     pub(crate) fn requires_reopen(&self) -> bool {
@@ -5834,6 +5871,38 @@ mod tests {
             .unwrap());
         assert_eq!(log.len(), log.pending_flush_count());
         assert!(!log.has_only_volatile_creates_for_dir(ROOT_INODE_ID));
+        #[cfg(target_os = "linux")]
+        assert_eq!(log.volatile_metadata_end(&store), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn volatile_metadata_requires_an_unchanged_unflushed_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = LocalObjectStore::open_with_options(
+            dir.path(), tidefs_local_object_store::StoreOptions::test_fast(),
+        ).unwrap();
+        let mut log = IntentLog::new();
+        let append = |log: &mut IntentLog, store: &mut LocalObjectStore| {
+            let inode = special_inode(InodeId::new(105), NodeKind::File, S_IFREG | 0o640, 0);
+            let entry = IntentLogEntryKind::MetadataSetattrIntent(inode);
+            assert!(log.append(store, entry, test_root_anchor(), test_timestamp()).unwrap());
+        };
+        append(&mut log, &mut store);
+        assert_eq!(log.volatile_metadata_end(&store), Some(1));
+        append(&mut log, &mut store);
+        assert!(log.finish_volatile_metadata(&store, 1).is_err());
+        assert_eq!(log.len(), 2);
+        log.finish_volatile_metadata(&store, 2).unwrap();
+        assert!(log.is_empty());
+        assert_eq!(log.next_entry_id(), 0);
+        append(&mut log, &mut store);
+        log.flush(&mut store).unwrap();
+        assert!(log.finish_volatile_metadata(&store, 1).is_err());
+        assert_eq!(log.len(), 1);
+        log.clear(&mut store).unwrap();
+        sync_write_entry(&mut log, &mut store, 0);
+        assert_eq!(log.volatile_metadata_end(&store), None);
     }
 
     #[test]

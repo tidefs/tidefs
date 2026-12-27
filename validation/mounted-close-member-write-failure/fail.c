@@ -73,11 +73,12 @@ __attribute__((constructor)) static void setup(void)
     real_fsync = dlsym(RTLD_NEXT, "fsync");
     real_fdatasync = dlsym(RTLD_NEXT, "fdatasync");
     if (!arrived || !release_path || !real_pwrite64 || !real_pread64 || !real_fsync || !real_fdatasync || !path || !stage ||
-        stat(path, &member) || !S_ISREG(member.st_mode))
+        stat(path, &member) || !(S_ISREG(member.st_mode) || (other && S_ISBLK(member.st_mode))))
         _exit(80);
     if (other || leg) {
         if (!other || !leg || (strcmp(leg, "0") && strcmp(leg, "1")) ||
-            stat(other, &mate) || !S_ISREG(mate.st_mode) ||
+            stat(other, &mate) || (member.st_mode & S_IFMT) != (mate.st_mode & S_IFMT) ||
+            (S_ISBLK(member.st_mode) && member.st_rdev == mate.st_rdev) ||
             (member.st_dev == mate.st_dev && member.st_ino == mate.st_ino))
             _exit(80);
         mirrored = true;
@@ -133,10 +134,10 @@ static int member_leg(int fd)
     struct stat target;
     int saved = errno;
     int leg = -1;
-    if (!fstat(fd, &target) && S_ISREG(target.st_mode)) {
-        if (target.st_dev == member.st_dev && target.st_ino == member.st_ino)
+    if (!fstat(fd, &target) && (target.st_mode & S_IFMT) == (member.st_mode & S_IFMT)) {
+        if (target.st_dev == member.st_dev && target.st_ino == member.st_ino && target.st_rdev == member.st_rdev)
             leg = 0;
-        else if (mirrored && target.st_dev == mate.st_dev && target.st_ino == mate.st_ino)
+        else if (mirrored && target.st_dev == mate.st_dev && target.st_ino == mate.st_ino && target.st_rdev == mate.st_rdev)
             leg = 1;
     }
     errno = saved;

@@ -123,6 +123,33 @@ open victim again and distinguishes refusal before selection from failure
 after selection. A fresh required orphan record and its receipt follow
 the verified root. They are not dependencies that can be installed first.
 
+Use the same direct mirror route for two block members as for two
+development files. At `095e09ad19` both the read and file predicates
+excluded block devices. In a separate loop-backed writeback trial, 24
+renames issued 480 member syncs on the owner. Merely changing the Pool
+predicate would let the provider reject the final handoff **after** both
+selectors had changed. Require agreement at registration, then check
+barriers against the capacity of the retained descriptor, never a path
+or the block node's `st_size`. That costs one capacity query per block
+barrier. A failed query or uncertain write fences the attempted operation.
+Only a buffered regular-file prefix can prove an unwritten refusal.
+Do not extend this route to mixed media, a degraded roster or a different
+replica policy. Hold each member in turn and cut after only one succeeds;
+check the last full handoff, cold bytes and the complete copy row. Count
+member syncs as well as elapsed time: moving the same waits to a different
+thread cannot by itself satisfy the serial performance gate.
+
+A mirrored group may still contain creates and attribute edits that
+exist only in memory. Those edits already belong to the full root.
+The owner can send that checkpoint to the worker only if it can prove
+that clearing the group after success needs no retirement I/O. Require
+the entire prefix from entry zero, no log device, no raw entry or head,
+no selected intent and no payload. Keep the entries live under the
+exclusive turn. Recheck the cursor and absence of debt on return, after
+both final handoffs. A mismatch fences the import. A clean decline before
+issue still owes the original cleanup. This changes neither when a reply
+is due nor what a recovered log means.
+
 The ordinary paid close appends a complete replayable prefix with its
 stop. It cannot skip an earlier unverified append. A disjoint install on
 a raw singleton can instead use a reserved gap outside that prefix. An

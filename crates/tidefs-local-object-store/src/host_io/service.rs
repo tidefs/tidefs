@@ -133,13 +133,16 @@ fn width(lane: Lane, requested: usize) -> usize {
 // Scrub replacement writes and independent WRITE_INPUT preparation.
 const OPERATIONS: [Op; 8] = [Op::Prepare, Op::Read, Op::Install, Op::Sync, Op::Window, Op::Assemble, Op::Relocate, Op::WideRead];
 const REGISTRATION: usize = 9 + LANES.len();
+// Older providers understood the handoff plan but refused block media
+// after selecting both roots. Reject either mismatch before lending rights.
+const REQUIRED_FEATURES: u8 = 0x80 | 0x40; // operation masks, block handoff
 const MAX_ENDPOINTS: usize = 3 * MAX_PORTS + (LANES.len() - 3);
 
 fn contract(count: usize) -> io::Result<[u8; REGISTRATION]> {
     if !(1..=MAX_PORTS).contains(&count) { return Err(invalid("unknown host I/O width")); }
     let mut bytes = [0; REGISTRATION];
     bytes[..4].copy_from_slice(&MAGIC);
-    bytes[4..9].copy_from_slice(&[0x80 | count as u8, REQUEST as u8, REPLY as u8,
+    bytes[4..9].copy_from_slice(&[REQUIRED_FEATURES | count as u8, REQUEST as u8, REPLY as u8,
         (MAX_IMAGE >> 16) as u8, (barrier::LIMIT >> 10) as u8]);
     for lane in LANES {
         for op in OPERATIONS {
@@ -428,7 +431,7 @@ fn admit(mut stream: UnixStream, lanes: &[Arc<Queue>]) -> io::Result<()> {
             Err(error) => return Err(error),
         }
     }
-    let count = usize::from(request[4] & 0x7f);
+    let count = usize::from(request[4] & !REQUIRED_FEATURES);
     if request != contract(count)? {
         return Err(invalid("unknown host I/O registration"));
     }
@@ -613,7 +616,15 @@ fn perform(op: Op, ranges: [(u64, usize); 2], rights: [Option<OwnedFd>; 4],
         (Op::Sync, Some(plan)) => {
             let plan = Image::open(plan.into(), len)?;
             let prior = prior.map(|fd| Image::open(fd.into(), ranges[1].1)).transpose()?;
-            let limit = if meta.is_file() { meta.len() } else { i64::MAX as u64 };
+            let limit = if meta.is_file() {
+                meta.len()
+            } else {
+                let size = tidefs_pool_scan::retained_block_capacity_bytes(&member)?;
+                if ranges[1].0 + ranges[1].1 as u64 > size {
+                    return Err(invalid("barrier body outside block member"));
+                }
+                size
+            };
             let mut refused = false;
             let result = barrier::execute(&member, limit, &plan, prior.as_deref().map(|bytes| (ranges[1].0, bytes)), &mut refused);
             reply[14] = u8::from(refused && meta.is_file() && result.as_ref().is_err_and(|e| {

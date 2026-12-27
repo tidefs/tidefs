@@ -327,8 +327,12 @@ Each request must leave the other READ counter unchanged. The older close
 must still be blocked after each result. The test then syncs the files and
 checks the exact images and names after a read-only reopen.
 
-The mirror modes create two fresh regular-file members. The interposer
-identifies each by its device and inode. It requires the first member's
+The mirror modes default to two fresh regular-file members. In a disposable
+Linux guest, set `TIDEFS_TEST_MIRROR_LOOP=1` for the same cases, including
+strict FSYNC below, on two new loop devices. This requires `losetup`,
+`lsblk`, `udevadm` and `blockdev`. The runner creates both mappings on private images;
+it never accepts a device argument. Each interposer checks the member type,
+device, inode and device number. It requires the first member's
 real `fdatasync` and full-range readback before the second member's first
 targeted write. Each run checks the exact sequence again after the old
 provider has drained.
@@ -361,7 +365,7 @@ the provider owns prepare, selector and final full handoff I/O. The owner
 probe rejects an owner-side final handoff instead of injecting there.
 
 ```bash
-for stage in mirror-fsync-handoff mirror-fsync-handoff-error mirror-fsync-handoff-cut; do
+for stage in mirror-fsync-{handoff,create}{,-error,-cut}; do
     bash validation/mounted-close-member-write-failure/run.sh "$ctl" "$scratch" "$stage" || exit 1
 done
 ```
@@ -373,6 +377,11 @@ generation in the attached records on disk. It allows the first member's
 real full `fsync` and exact readback, then parks before the second full `fsync`.
 The mounted syscall must still be pending at that point. A guarded
 fallback or an inventory-owned checkpoint cannot satisfy this witness.
+
+Repeat the handoff cases with `create` in place of `handoff` to create the
+target on the fault mount. A root that includes a still-volatile create
+must finish both handoffs. Expect exactly the new name and bytes even
+when the last attachment sync fails or the caller loses its owner.
 
 - `mirror-fsync-handoff` releases the real final sync and checks the new
   data through a separate opened handle.

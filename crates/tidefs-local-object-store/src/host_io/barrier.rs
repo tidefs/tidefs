@@ -180,7 +180,7 @@ pub(super) fn execute(file: &File, limit: u64, plan: &Image, body: Option<Row<'_
         let (at, bytes) = body.ok_or_else(|| invalid("missing handoff frame"))?;
         let (start, pending) = prior[3];
         let (stop, zero) = prior[4];
-        if !file.metadata()?.is_file() || writes.iter().any(|row| !row.1.is_empty()) || pending.len() <= RECORD_HEADER_LEN
+        if writes.iter().any(|row| !row.1.is_empty()) || pending.len() <= RECORD_HEADER_LEN
             || start.checked_add(pending.len() as u64) != Some(at) || stop != at
             || zero != [0; RECORD_HEADER_LEN] || bytes.len() != pending.len() + RECORD_HEADER_LEN
             || !bytes.ends_with(zero) || at.checked_add(bytes.len() as u64).is_none_or(|end| end > limit)
