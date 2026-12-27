@@ -805,8 +805,22 @@ impl VfsLocalFileSystem {
         inode_id: InodeId,
         attr: &SetAttr,
     ) -> std::result::Result<(), Errno> {
+        let Some(intent_state) = Self::stage_metadata_setattr(fs, inode_id, attr)? else { return Ok(()); };
+        let committed = if intent_state == IntentLogReplyState::Refused {
+            fs.force_commit(())
+        } else {
+            fs.commit_mutation(())
+        };
+        committed.map_err(|e| map_errno(&e))
+    }
+
+    pub(super) fn stage_metadata_setattr(
+        fs: &mut PoolDatasetOwner,
+        inode_id: InodeId,
+        attr: &SetAttr,
+    ) -> std::result::Result<Option<IntentLogReplyState>, Errno> {
         if Self::metadata_setattr_is_noop(attr) {
-            return Ok(());
+            return Ok(None);
         }
 
         // Metadata-only setattr must mutate the live inode so it cannot
@@ -892,7 +906,7 @@ impl VfsLocalFileSystem {
         }
 
         if !changed {
-            return Ok(());
+            return Ok(None);
         }
 
         fs.begin_mutation("set VFS inode attributes")
@@ -912,12 +926,7 @@ impl VfsLocalFileSystem {
         fs.mark_inode_metadata_dirty(inode_id);
         Arc::make_mut(&mut fs.state.inodes).insert(inode_id, updated);
         fs.inode_cache.borrow_mut().invalidate(inode_id);
-        let committed = if intent_state == IntentLogReplyState::Refused {
-            fs.force_commit(())
-        } else {
-            fs.commit_mutation(())
-        };
-        committed.map_err(|e| map_errno(&e))
+        Ok(Some(intent_state))
     }
 
     fn create_metadata_only_node(
@@ -1203,6 +1212,52 @@ impl VfsLocalFileSystem {
         Ok(record)
     }
 
+    fn regular_create_mode(parent_record: &InodeRecord, mode: u32, gid: u32, umask: u32)
+        -> (u32, u32, Option<tidefs_posix_acl::PosixAcl>)
+    {
+        let parent_default_acl_entries = Self::parent_default_acl_entries(parent_record);
+        let child_permissions = Self::creation_permissions_for_parent(
+            parent_default_acl_entries.as_ref(),
+            mode,
+            umask,
+        );
+        let (child_mode, child_gid) = apply_setgid_inheritance_for_create(
+            parent_record.mode,
+            parent_record.gid,
+            S_IFREG | child_permissions,
+            gid,
+        );
+        (child_mode, child_gid, parent_default_acl_entries)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn explicit_time_edit(current: &InodeAttr, attr: &SetAttr) -> bool {
+        attr.valid & !(FATTR_ATIME | FATTR_MTIME | FATTR_FH | FATTR_CTIME) == 0
+            && ((attr.valid & FATTR_MTIME != 0 && current.posix.mtime_ns != attr.mtime_ns)
+                || (attr.valid & FATTR_CTIME != 0 && current.posix.ctime_ns != attr.ctime_ns))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn stage_local_create(fs: &mut PoolDatasetOwner, edit: &tidefs_vfs_engine::LocalCreate)
+        -> Result<(InodeId, Vec<InodeId>, IntentLogReplyState), Errno>
+    {
+        let parent = fs.state.inodes.get(&edit.parent.inode).ok_or(Errno::ESTALE)?;
+        if !parent.is_directory() { return Err(Errno::ENOTDIR); }
+        // Prefer the captured physical parent, not a fresh path walk.
+        // Only a mounted root alias may differ from the requested parent.
+        if edit.requested_parent != edit.parent.inode
+            && (edit.requested_parent != ROOT_INODE_ID
+                || fs.lookup(&edit.parent_path).map_err(|e| map_errno(&e))? != edit.parent.inode)
+        { return Err(Errno::ESTALE); }
+        let (dir, name) = edit.path.rsplit_once('/').ok_or(Errno::EINVAL)?;
+        if edit.parent_path != (if dir.is_empty() { "/" } else { dir }) { return Err(Errno::EINVAL); }
+        let name = name.as_bytes();
+        let (mode, gid, acl) = Self::regular_create_mode(parent, edit.mode, edit.gid, edit.umask);
+        let (record, ancestors, intent) = Self::stage_empty_regular_file(fs, edit.parent.inode,
+            &edit.parent_path, name, mode, edit.uid, gid, acl.as_ref())?;
+        Ok((record.inode_id, ancestors, intent))
+    }
+
     fn create_empty_regular_file(
         &self,
         parent_id: InodeId,
@@ -1215,6 +1270,36 @@ impl VfsLocalFileSystem {
         parent_default_acl_entries: Option<&tidefs_posix_acl::PosixAcl>,
     ) -> std::result::Result<InodeRecord, Errno> {
         let mut fs = self.fs.borrow_mut();
+        let (record, inode_ancestors, create_intent_state) = Self::stage_empty_regular_file(
+            &mut fs, parent_id, parent_path, name, mode, uid, gid, parent_default_acl_entries,
+        )?;
+        let committed = if create_intent_state == IntentLogReplyState::Refused {
+            fs.force_commit(record)
+        } else {
+            fs.commit_mutation(record)
+        };
+        let record = committed.map_err(|e| map_errno(&e))?;
+        Self::charge_empty_regular_file(&mut fs, &inode_ancestors);
+        self.path_cache
+            .borrow_mut()
+            .insert(record.inode_id, child_path.to_string());
+        Ok(record)
+    }
+
+    pub(super) fn charge_empty_regular_file(fs: &mut PoolDatasetOwner, ancestors: &[InodeId]) {
+        fs.state.quota_table.apply_delta(ancestors, crate::quota::allocation_grains_for_len(0), 1);
+    }
+
+    fn stage_empty_regular_file(
+        fs: &mut PoolDatasetOwner,
+        parent_id: InodeId,
+        parent_path: &str,
+        name: &[u8],
+        mode: u32,
+        uid: u32,
+        gid: u32,
+        parent_default_acl_entries: Option<&tidefs_posix_acl::PosixAcl>,
+    ) -> std::result::Result<(InodeRecord, Vec<InodeId>, IntentLogReplyState), Errno> {
         if fs
             .dir_entry_by_inode(parent_id, name, parent_path)
             .map_err(|e| map_errno(&e))?
@@ -1337,19 +1422,7 @@ impl VfsLocalFileSystem {
         fs.state
             .apply_parent_change_time(parent_id, tick, parent_change_time);
 
-        let committed = if create_intent_state == IntentLogReplyState::Refused {
-            fs.force_commit(record)
-        } else {
-            fs.commit_mutation(record)
-        };
-        let record = committed.map_err(|e| map_errno(&e))?;
-        fs.state
-            .quota_table
-            .apply_delta(&inode_ancestors, delta_bytes, 1);
-        self.path_cache
-            .borrow_mut()
-            .insert(record.inode_id, child_path.to_string());
-        Ok(record)
+        Ok((record, inode_ancestors, create_intent_state))
     }
 
     /// Return the configured sync guarantee for this dataset mount.
@@ -8196,6 +8269,57 @@ impl VfsEngine for VfsLocalFileSystem {
         Ok(self.fs.borrow().inode_attr(&record))
     }
 
+    #[cfg(target_os = "linux")]
+    fn prepare_local_create(&self, parent: InodeId, name: &[u8], mode: u32, flags: u32, ctx: &RequestCtx)
+        -> Result<Option<tidefs_vfs_engine::LocalCreate>, Errno>
+    {
+        if self.read_only || !matches!(self.sync_guarantee, SyncGuarantee::Local) { return Ok(None); }
+        self.ensure_writable()?;
+        let parent_path = self.inode_path(parent)?;
+        let path = build_child_path(&parent_path, name)?;
+        let fs = self.fs.borrow();
+        if !fs.store.pool().has_single_raw_filesystem_intent_lane() { return Ok(None); }
+        let id = self.parent_id_for_path(&fs, parent, &parent_path)?;
+        let Some(record) = fs.state.inodes.get(&id) else { return Ok(None); };
+        if !record.is_directory() { return Ok(None); }
+        if fs.dir_entry_by_inode(id, name, &parent_path).map_err(|e| map_errno(&e))?.is_some() {
+            // Including O_TRUNC: do not convert an existing open into a new name.
+            return if flags & O_EXCL != 0 { Err(Errno::EEXIST) } else { Ok(None) };
+        }
+        Ok(Some(tidefs_vfs_engine::LocalCreate {
+            requested_parent: parent, parent: (&fs.inode_attr(record)).into(),
+            parent_path, path, mode, flags, uid: ctx.uid, gid: ctx.gid, umask: ctx.umask,
+        }))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn finish_local_create(&self, inode: InodeId, path: String, flags: u32)
+        -> Result<(InodeAttr, EngineFileHandle), Errno>
+    {
+        let attr = self.getattr_by_ino(inode.get())?;
+        self.path_cache.borrow_mut().insert(inode, path);
+        let fh = self.register_file_handle(inode, flags, false)?;
+        Ok((attr, fh))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn local_attribute_barrier(&self, current: &InodeAttr, attr: &SetAttr,
+        fh: Option<&EngineFileHandle>) -> Result<bool, Errno>
+    {
+        // Never start a content drain for an unchanged time, a resize,
+        // a permission change or an implicit access. This is eligibility
+        // for the original forced publication, not an earlier reply.
+        if self.read_only || !matches!(self.sync_guarantee, SyncGuarantee::Local)
+            || !Self::explicit_time_edit(current, attr)
+        { return Ok(false); }
+        self.ensure_writable()?;
+        self.validate_optional_file_handle(current.inode_id, fh)?;
+        let fs = self.fs.borrow();
+        Ok(fs.store.pool().has_single_raw_filesystem_intent_lane()
+            && fs.inode_id_is_allocated(current.inode_id)
+            && fs.state.inodes.contains_key(&current.inode_id))
+    }
+
     fn create(
         &self,
         parent: InodeId,
@@ -8212,18 +8336,7 @@ impl VfsEngine for VfsLocalFileSystem {
             let fs = self.fs.borrow();
             self.parent_record_for_path(&fs, parent, &parent_path)?
         };
-        let parent_default_acl_entries = Self::parent_default_acl_entries(&parent_record);
-        let child_permissions = Self::creation_permissions_for_parent(
-            parent_default_acl_entries.as_ref(),
-            mode,
-            ctx.umask,
-        );
-        let (child_mode, child_gid) = apply_setgid_inheritance_for_create(
-            parent_record.mode,
-            parent_record.gid,
-            S_IFREG | child_permissions,
-            ctx.gid,
-        );
+        let (child_mode, child_gid, parent_default_acl_entries) = Self::regular_create_mode(&parent_record, mode, ctx.gid, ctx.umask);
         let existing = {
             let fs = self.fs.borrow();
             fs.dir_entry_by_inode(parent_record.inode_id, name, &parent_path)
@@ -8304,18 +8417,7 @@ impl VfsEngine for VfsLocalFileSystem {
             let fs = self.fs.borrow();
             self.parent_record_for_path(&fs, parent, &parent_path)?
         };
-        let parent_default_acl_entries = Self::parent_default_acl_entries(&parent_record);
-        let child_permissions = Self::creation_permissions_for_parent(
-            parent_default_acl_entries.as_ref(),
-            mode,
-            ctx.umask,
-        );
-        let (child_mode, child_gid) = apply_setgid_inheritance_for_create(
-            parent_record.mode,
-            parent_record.gid,
-            S_IFREG | child_permissions,
-            ctx.gid,
-        );
+        let (child_mode, child_gid, parent_default_acl_entries) = Self::regular_create_mode(&parent_record, mode, ctx.gid, ctx.umask);
 
         if self
             .fs

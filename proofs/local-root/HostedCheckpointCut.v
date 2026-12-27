@@ -216,3 +216,42 @@ Print Assumptions only_unissued.
 Print Assumptions no_second_issue.
 Print Assumptions refusal_preserves_head.
 End UnissuedPlan.
+
+(* CREATE and metadata SETATTR still demand the original root. A body
+   drain can run between authorization and application. The namespace
+   stamp includes the actual parent and permissions, not just its alias.
+   No successful create exposes a handle before selection. *)
+Module ForcedMetadata.
+Inductive edit := Create | Attributes.
+Inductive state := Authorized | Draining | Staged | Posted | Joined | Replied | Failed.
+(* Recheck allocation, the supported operation and the live admission
+   policy after paying for any intervening body, not at capture alone. *)
+Inductive step (expected observed : nat) (eligible funded : bool) : state -> state -> Prop :=
+| start : step expected observed eligible funded Authorized Draining
+| apply_once : eligible = true -> funded = true -> expected = observed ->
+     step expected observed eligible funded Draining Staged
+| offer : step expected observed eligible funded Staged Posted
+| checked : step expected observed eligible funded Posted Joined
+| guarded_checked : step expected observed eligible funded Staged Joined
+| finish : step expected observed eligible funded Joined Replied
+| fail s : s <> Replied -> s <> Failed -> step expected observed eligible funded s Failed.
+Definition visible k s := match k,s with
+| Create,Replied => true | Attributes,Replied => true | _,_ => false end.
+Definition revision s := match s with
+| Authorized => 0 | Draining => 1 | Staged => 2 | Posted => 3
+| Joined => 4 | Replied => 5 | Failed => 6 end.
+Theorem no_stale_mutation a b e f s : step a b e f s Staged -> a = b /\ e = true /\ f = true.
+Proof. intro H. inversion H; auto. Qed.
+Theorem no_reapply a b e f s t : step a b e f s t -> revision s < revision t.
+Proof. intro H. inversion H; subst; simpl; try lia.
+  destruct s; simpl in *; try contradiction; lia.
+Qed.
+Theorem after_verification a b e f k s t : step a b e f s t -> visible k t = true -> s = Joined.
+Proof. intros H. inversion H; subst; destruct k; simpl; congruence. Qed.
+Theorem loss_after_offer a b e f t : step a b e f Posted t -> t = Joined \/ t = Failed.
+Proof. intros H. inversion H; subst; auto. Qed.
+Print Assumptions no_stale_mutation.
+Print Assumptions no_reapply.
+Print Assumptions after_verification.
+Print Assumptions loss_after_offer.
+End ForcedMetadata.

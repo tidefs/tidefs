@@ -286,9 +286,11 @@ and flag fields, not file data. It does not construct or modify requests.
    member lane. Preserve the member image at this choice, before any
    subsequent timestamp callbacks. After release require the original
    WRITE reply and protected barrier terminal. A separate timestamp
-   SETATTR on that handle and its FSYNC may select a successor: check
-   the exact parent and unchanged child root. Otherwise allow only an
-   adjacent queue-only update. Reopen **both** the cut image and the
+   SETATTR on that handle and its FSYNC may select a successor. Only
+   charge the extra prepare and selector barriers after verifying the
+   ordered FUSE replies, the exact parent and the unchanged child root.
+   Otherwise require only the original final barrier and allow at most
+   an adjacent queue-only update. Reopen **both** the cut image and the
    final image with separate fresh services and read-only mounts, checking
    every file. The cut is a process-visible snapshot, not a power-loss
    simulation.

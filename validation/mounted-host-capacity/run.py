@@ -1330,30 +1330,42 @@ class Trial:
         done = self.status('a')
         self.record('wb-following-sync', expected=witness.hex(), observed=selectors(member)[0].hex(),
                     before=held, after=done)
-        require(not done['selecting'] and self.terminal(done, 'barrier') == self.terminal(held, 'barrier') + 1,
-                'original mapped WRITE did not complete its protected final sync exactly once')
+        require(not done['selecting'] and done['lanes']['barrier']['held'] == 0,
+                'worker still selecting after the mapped sync')
         self.kill_owner('a')
         current, left, right = selectors(member)
         require(current == left == right, 'unstable cut after mapped sync')
-        if current != witness:
-            # A kernel timestamp operation is a new edit, not part of
-            # FUSE_WRITE_CACHE. Prove its ordering and exact parent.
-            events = list(self.fuse_events(start))
-            ack = next(i for i, row in enumerate(events) if row[:3] == (b'A', chan, write_id))
-            time_edits = [row for row in events[ack+1:] if row[0] == b'Q' and row[1] == chan
-                          and row[3] == 4 and row[5] == mapped.ino and row[6] == writes[0][6]
-                          and row[7] == 0x460]  # FATTR_FH | MTIME | CTIME
-            if time_edits:
-                self.fuse_ack(start, 4, fd=chan)
-                self.fuse_ack(start, 20, fd=chan)
-                gen, _, _, rows, _ = root_refs(member, witness)
-                new_gen, parent, _, new_rows, _ = root_refs(member, current)
-                child = next(k for k in rows if k != ROOT_DATASET)
-                require(new_gen == gen + 1 and parent == u64(witness, 8) and
-                        u64(current, 0) == u64(witness, 0) + 1 and rows[child] == new_rows[child],
-                        'later kernel timestamp sync did not preserve the mapped choice as its parent')
-            else:
-                same_or_reclaim(member, witness, current)
+        # The WRITE owes exactly the outstanding final barrier. A later
+        # SETATTR on this handle may itself force a full publication. Only
+        # count its two barriers after proving both RPCs and the one-step
+        # successor; do not infer a timestamp edit from the terminal count.
+        expected = 1
+        events = list(self.fuse_events(start))
+        ack = next(i for i, row in enumerate(events) if row[:3] == (b'A', chan, write_id))
+        times = [(i, row) for i, row in enumerate(events) if row[0] == b'Q' and row[1] == chan
+                 and row[3] == 4 and row[5] == mapped.ino]
+        if times and current != witness:
+            require(len(times) == 1, 'ambiguous timestamp successor')
+            at, edit = times[0]
+            require(at > ack and edit[6] == writes[0][6] and edit[7] == 0x460,
+                    'timestamp operation did not follow mapped WRITE on the original handle')
+            self.fuse_ack(start, 4, fd=chan)
+            self.fuse_ack(start, 20, fd=chan)
+            time_ack = next(i for i, row in enumerate(events) if row[:3] == (b'A', chan, edit[2]))
+            require(time_ack > at and any(row[0] == b'Q' and row[1] == chan and row[3] == 20
+                    and row[5] == mapped.ino for row in events[time_ack + 1:]),
+                    'FSYNC did not follow timestamp SETATTR')
+            gen, _, _, rows, _ = root_refs(member, witness)
+            new_gen, parent, _, new_rows, _ = root_refs(member, current)
+            child = next(k for k in rows if k != ROOT_DATASET)
+            require(new_gen == gen + 1 and parent == u64(witness, 8) and
+                    u64(current, 0) == u64(witness, 0) + 1 and rows[child] == new_rows[child],
+                    'later kernel timestamp sync did not preserve the mapped choice as its parent')
+            expected += 2
+        elif current != witness:
+            same_or_reclaim(member, witness, current)
+        require(self.terminal(done, 'barrier') == self.terminal(held, 'barrier') + expected,
+                'wrong number of barriers for mapped WRITE and its verified successor')
         self.sibling_cold_choice = current
         return {'a': ('older:patched', 'younger'), 'c': ()}
 

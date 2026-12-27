@@ -21,9 +21,13 @@ root = Path(mount)
 assert phase == 'observe-cleanup' or root.is_mount()
 orphan_tail = stage in {'hold-rename-marker-error', 'hold-rename-receipt-cut'}
 rename = orphan_tail or stage in {'hold-rename', 'hold-rename-cut'}
-assert rename or stage in {'hold-close', 'hold-error', 'hold-sync', 'hold-preseal', 'hold-mixed', 'sync-cut'}
-selecting = rename or stage in {'hold-sync', 'sync-cut', 'hold-preseal'}
-cut = orphan_tail or stage in {'sync-cut', 'hold-rename-cut'}
+create = stage in {'hold-create', 'hold-create-cut', 'hold-create-error'}
+stamp = stage in {'hold-stamp', 'hold-stamp-cut', 'hold-stamp-error'}
+failed = stage in {'hold-error', 'hold-create-error', 'hold-stamp-error'}
+new_time = (1_550_000_000_123_456_789, 1_600_000_000_987_654_321)
+assert rename or create or stamp or stage in {'hold-close', 'hold-error', 'hold-sync', 'hold-preseal', 'hold-mixed', 'sync-cut'}
+selecting = rename or create or stamp or stage in {'hold-sync', 'sync-cut', 'hold-preseal'}
+cut = orphan_tail or stage in {'sync-cut', 'hold-rename-cut', 'hold-create-cut', 'hold-stamp-cut'}
 mixed = orphan_tail or stage == 'hold-mixed'
 arrived = Path(work) / 'arrived'
 release = Path(work) / 'release'
@@ -266,9 +270,18 @@ def sync_directory():
 
 def check_recovery():
     expected = seed.copy()
-    if stage != 'hold-error':
+    if not failed:
         expected['older'] = updates['older']
-    if stage != 'hold-error' and not cut:
+    if create and not failed:
+        expected['fresh'] = b''
+        fresh = (root / 'fresh').stat()
+        assert fresh.st_ino == int((Path(work) / 'created').read_text())
+        assert fresh.st_mode & 0o777 == 0o600 and fresh.st_nlink == 1
+    if stamp:
+        attr = source.stat()
+        expected_times = json.loads((Path(work) / 'prior-times').read_text()) if failed else list(new_time)
+        assert [attr.st_atime_ns, attr.st_mtime_ns] == expected_times, (attr, expected_times)
+    if not failed and not cut:
         expected['younger'] = updates['younger']
     if rename:
         expected['victim'] = expected.pop('older')
@@ -311,6 +324,9 @@ def hold():
     if orphan_tail:
         tail_read = os.open(root / 'tail-read', read_flags)
         tio4()
+    if stamp:
+        prior = os.fstat(older)
+        (Path(work) / 'prior-times').write_text(json.dumps([prior.st_atime_ns, prior.st_mtime_ns]))
     assert os.pwrite(older, updates['older'], 0) == 4096
     if orphan_tail:
         key = name_key(b'tidefs.local-filesystem.v1.orphan-index')
@@ -319,8 +335,14 @@ def hold():
         spec.rename(Path(work) / 'rename.keys')
     successor_sync = None
     with futures.ThreadPoolExecutor(max_workers=3) as clients:
-        blocked = (clients.submit(os.replace, source, destination) if rename
-                   else clients.submit(os.fsync if selecting else os.close, older))
+        if create:
+            blocked = clients.submit(os.open, root / 'fresh', os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+        elif stamp:
+            blocked = clients.submit(os.utime, older, ns=new_time)
+        elif rename:
+            blocked = clients.submit(os.replace, source, destination)
+        else:
+            blocked = clients.submit(os.fsync if selecting else os.close, older)
         try:
             deadline = time.monotonic() + 6
             while not arrived.exists():
@@ -329,7 +351,7 @@ def hold():
             during = status()
             assert during['selecting'] == selecting, during
             assert during['lanes']['barrier']['held'] == 1, during
-            if orphan_tail:
+            if orphan_tail or create or stamp:
                 with member.open('rb') as raw:
                     a, b, w = choices(raw.fileno())
                 assert len(a) == 216 and a == b and a != w and number(w, 0) == number(a, 0) + 1
@@ -429,13 +451,13 @@ def hold():
                 signal.pidfd_send_signal(owner_fd, signal.SIGKILL)
             os.close(owner_fd)
             return
-        if stage == 'hold-error':
+        if failed:
             try:
                 blocked.result(timeout=5)
             except OSError as error:
                 assert error.errno == errno.EIO, error
             else:
-                raise AssertionError('older close accepted injected barrier failure')
+                raise AssertionError(f'{stage} accepted injected barrier failure')
             try:
                 os.fsync(younger)
             except OSError as error:
@@ -443,7 +465,18 @@ def hold():
             else:
                 raise AssertionError('younger sync escaped failed selector')
         else:
-            blocked.result(timeout=5)
+            result = blocked.result(timeout=5)
+            if create or stamp:
+                with member.open('rb') as raw:
+                    assert choices(raw.fileno()) == [w] * 3
+                if create:
+                    assert os.fstat(result).st_size == 0
+                    (Path(work) / 'created').write_text(str(os.fstat(result).st_ino))
+                    if not cut:
+                        os.close(result)
+                else:
+                    attr = os.fstat(older)
+                    assert (attr.st_atime_ns, attr.st_mtime_ns) == new_time, attr
             if rename:
                 assert not source.exists()
                 assert destination.stat().st_ino == new_identity
@@ -488,7 +521,8 @@ if phase == 'seed':
         destination.parent.mkdir()
     for name, image in seed.items():
         with pathname(name).open('xb', buffering=0) as fd:
-            assert fd.write(image) == len(image)
+            n = os.write(fd.fileno(), image)
+            assert n == len(image), (name, n, len(image))
             os.fsync(fd.fileno())
     sync_directory()
 elif phase == 'write':

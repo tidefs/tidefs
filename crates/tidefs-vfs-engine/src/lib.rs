@@ -159,6 +159,21 @@ impl From<&InodeAttr> for RenameParent {
     }
 }
 
+/// A negative lookup and the directory used for permission checks. These
+/// are inputs to the mounted selector, not permission to install a name.
+#[cfg(target_os = "linux")]
+pub struct LocalCreate {
+    pub requested_parent: InodeId,
+    pub parent: RenameParent,
+    pub parent_path: String,
+    pub path: String,
+    pub mode: u32,
+    pub flags: u32,
+    pub uid: u32,
+    pub gid: u32,
+    pub umask: u32,
+}
+
 /// Move the paths already built during engine validation into the cut.
 /// No captured request buffer, borrowed caller or new directory lookup is
 /// needed to update derived paths after the selected root is known.
@@ -783,6 +798,22 @@ pub trait VfsEngine {
         mode: u32,
         ctx: &RequestCtx,
     ) -> Result<InodeAttr, Errno>;
+
+    /// Optional split at the same forced local checkpoint. Only a fresh
+    /// regular entry may defer registration of its session handle.
+    #[cfg(target_os = "linux")]
+    fn prepare_local_create(&self, _parent: InodeId, _name: &[u8], _mode: u32, _flags: u32,
+        _ctx: &RequestCtx) -> Result<Option<LocalCreate>, Errno> { Ok(None) }
+
+    #[cfg(target_os = "linux")]
+    fn finish_local_create(&self, _inode: InodeId, _path: String, _flags: u32)
+        -> Result<(InodeAttr, EngineFileHandle), Errno> { Err(Errno::EIO) }
+
+    /// Does this exact operation require the mounted raw metadata cut?
+    /// A false answer leaves the entire mutation with ordinary setattr.
+    #[cfg(target_os = "linux")]
+    fn local_attribute_barrier(&self, _inode: &InodeAttr, _attr: &SetAttr,
+        _fh: Option<&EngineFileHandle>) -> Result<bool, Errno> { Ok(false) }
 
     /// Create regular file `name` in `parent` with `mode` and `flags`.
     ///

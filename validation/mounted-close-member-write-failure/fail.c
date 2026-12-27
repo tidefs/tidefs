@@ -30,7 +30,7 @@ static _Thread_local struct {
     bool synced, damaged_stop;
 } flight = { .leg = -1 };
 enum fault_mode { WRITE_ERROR, BARRIER_ERROR, TAIL_ERROR, COMPLETE_CUT, TORN_CUT,
-                  HOLD_CLOSE, HOLD_SYNC, HOLD_FAIL, POST_SYNC_ERROR, HALF_CUT,
+                  HOLD_CLOSE, HOLD_SYNC, HOLD_SYNC_FAIL, HOLD_FAIL, POST_SYNC_ERROR, HALF_CUT,
                   RENAME_PROVIDER };
 static _Atomic enum fault_mode mode;
 static const unsigned char replay_stop[96];
@@ -96,6 +96,7 @@ __attribute__((constructor)) static void setup(void)
     else if (!strcmp(stage, "hold-close") || !strcmp(stage, "hold-mixed")) mode = HOLD_CLOSE;
     else if (!strcmp(stage, "hold-sync") || !strcmp(stage, "sync-cut")) mode = HOLD_SYNC;
     else if (!strcmp(stage, "hold-error")) mode = HOLD_FAIL;
+    else if (!strcmp(stage, "hold-sync-error")) mode = HOLD_SYNC_FAIL;
     else if (mirrored && !strcmp(stage, "after-sync")) mode = POST_SYNC_ERROR;
     else if (mirrored && target_leg == 1 && !strcmp(stage, "half-cut")) mode = HALF_CUT;
     else if (!mirrored && (!strcmp(stage, "rename-marker-error") || !strcmp(stage, "rename-receipt-cut"))) {
@@ -478,11 +479,11 @@ static int member_barrier(int fd, int (*sync)(int), const char *name)
         return sync(fd);
     if (mode == TAIL_ERROR)
         return change_stop_after_sync(fd, sync);
-    if (mode == HOLD_SYNC) {
+    if (mode == HOLD_SYNC || mode == HOLD_SYNC_FAIL) {
         // First complete the exact payload seal. Only the next barrier on
         // this member may be the file's metadata preparation; check that
         // the live owner really has the selecting ticket at that instant.
-        mode = HOLD_CLOSE;
+        mode = mode == HOLD_SYNC ? HOLD_CLOSE : HOLD_FAIL;
         atomic_store(&state, APPENDED);
         return sync(fd);
     }

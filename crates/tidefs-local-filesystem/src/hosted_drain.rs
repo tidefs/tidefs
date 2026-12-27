@@ -12,6 +12,7 @@ enum Target {
     File(InodeId, bool),
     Namespace(Option<InodeId>),
     Rename(Arc<tidefs_vfs_engine::LocalRename>),
+    Metadata(Arc<HostedMetadata>),
 }
 
 impl Target {
@@ -27,13 +28,14 @@ impl Target {
             }
             Self::Namespace(Some(inode)) => owner.directory_has_pending_sync_work(
                 owner.resolve_open_directory_sync(inode)?),
-            Self::Namespace(None) | Self::Rename(_) => true,
+            Self::Namespace(None) | Self::Rename(_) | Self::Metadata(_) => true,
         })
     }
 
     fn select(&self, owner: &SharedPoolDatasetOwner, turn: CheckpointTurn) -> Reply<HostedStep<Selection>> {
         match *self {
             Self::Rename(ref edit) => owner.select_rename(edit, turn),
+            Self::Metadata(ref edit) => owner.select_metadata(edit, turn),
             Self::File(inode, datasync) => owner.select_file_sync(inode, datasync, turn),
             Self::Namespace(directory) => owner.select_namespace_sync(directory, turn),
         }
@@ -118,6 +120,12 @@ impl SharedPoolDatasetOwner {
         -> Reply<HostedStep<HostedSync>>
     {
         self.begin_sync(Target::Rename(edit), turn)
+    }
+
+    pub fn post_metadata(&self, edit: Arc<HostedMetadata>, turn: CheckpointTurn)
+        -> Reply<HostedStep<HostedSync>>
+    {
+        self.begin_sync(Target::Metadata(edit), turn)
     }
 
     pub fn post_namespace_sync(&self, directory: Option<InodeId>, turn: CheckpointTurn)

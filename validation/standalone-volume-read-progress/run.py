@@ -478,7 +478,72 @@ def check_warmed_mapping(member, disk, at, leaf, pair_boundary=None, full_hole=N
         print('warm populated and sparse reads refused damaged map; restored bytes exact', flush=True)
 
 
-def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode, hold_payload_assembly, hold_serial_pack, short_flush_map, wide_flush_map, expected_generations, pack_during_sync, encode_during_sync, overflow_during_sync, serial_credit, credit_miss_pack, late_serial, pair_in_flight, early_follower, expired_turn, packed_pair_owner, staged_receipt, cross_leaf_receipt, same_leaf_receipt, interior_read, cross_leaf_map, absent_neighbor, mapped_padding, bottom_flush_width, short_map_occupied, first_follower_during_sync, pair_refused_reads, pair_refused_leader, disjoint_pair_read, short_mirror_map, terminal_hole, late_clean_flush, reserved_history_fault, foreground_history_fault, cold_pair, lone_ready):
+class HostedPayload:
+    """Stop the test's own READ lane on a loop member, never a shared host."""
+
+    def __init__(self, cli, row, env):
+        if os.path.lexists('/run/tidefs'):
+            raise RuntimeError('use a fresh private /run with no TideFS owners')
+        self.gate = row / 'lane-gate'
+        self.trace = None
+        self.workers = []
+        sp.run(['cc', '-std=c11', '-O2', '-Werror', '-Wall', '-Wextra',
+                Path(__file__).parents[1] / 'mounted-host-capacity/lane_gate.c', '-o', self.gate],
+               env=env, check=True, timeout=30)
+        # Constrain only this disposable provider to the same width-two
+        # guest CPU view as the cross-Pool capacity trial.
+        cpus = sorted(os.sched_getaffinity(0))[:4]
+        if len(cpus) != 4:
+            raise RuntimeError('four guest CPUs required for two READ workers')
+        stub = ('import os,sys; os.sched_setaffinity(0,set(map(int,sys.argv[2:]))); '
+                'os.execve(sys.argv[1],["tidefs-io"],{})')
+        self.provider = sp.Popen([sys.executable, '-IBc', stub, cli, *map(str, cpus)],
+                                 stdin=sp.DEVNULL, env=env)
+
+    def ready(self, cli):
+        pid = self.provider.pid
+        until = time.monotonic() + 8
+        while time.monotonic() < until:
+            assert self.provider.poll() is None, 'private provider exited'
+            if Path('/run/tidefs/host-io/register').is_socket() and Path(f'/proc/{pid}/exe').samefile(cli):
+                self.workers = [t.name for t in Path(f'/proc/{pid}/task').iterdir()
+                                if (t / 'comm').read_text().strip() == 'tidefs-Read']
+                if len(self.workers) == 2:
+                    return
+            time.sleep(.025)
+        raise AssertionError('missing two READ workers on private provider')
+
+    def line(self):
+        assert select([self.trace.stdout], [], [], 10)[0], 'READ lane gate timeout'
+        return self.trace.stdout.readline().split()
+
+    def arm(self, member):
+        assert self.provider.poll() is None
+        self.trace = sp.Popen([self.gate, 'v', str(self.provider.pid), '2', *self.workers, member],
+                              stdin=sp.PIPE, stdout=sp.PIPE, bufsize=0)
+        assert self.line() == [b'READY']
+
+    def held(self):
+        fields = self.line()
+        assert len(fields) == 7 and fields[:2] == [b'HELD', b'0'], fields
+        assert fields[2].decode() in self.workers and int(fields[6]) >= ALLOCATION, fields
+        print('held physical volume payload:', self.provider.pid, *[field.decode() for field in fields], flush=True)
+
+    def release(self):
+        assert self.trace.poll() is None and self.provider.poll() is None
+        self.trace.stdin.write(b'R')
+        assert self.line() == [b'RELEASED'] and self.trace.wait(timeout=5) == 0
+        self.trace = None
+
+    def close(self):
+        if self.trace is not None and self.trace.poll() is None:
+            self.trace.communicate(input=b'R', timeout=10)
+        if self.provider.poll() is None:
+            self.provider.terminate()
+            self.provider.wait(timeout=10)
+
+
+def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode, hold_payload_assembly, hold_serial_pack, short_flush_map, wide_flush_map, expected_generations, pack_during_sync, encode_during_sync, overflow_during_sync, serial_credit, credit_miss_pack, late_serial, pair_in_flight, early_follower, expired_turn, packed_pair_owner, staged_receipt, cross_leaf_receipt, same_leaf_receipt, interior_read, cross_leaf_map, absent_neighbor, mapped_padding, bottom_flush_width, short_map_occupied, first_follower_during_sync, pair_refused_reads, pair_refused_leader, disjoint_pair_read, short_mirror_map, terminal_hole, late_clean_flush, reserved_history_fault, foreground_history_fault, cold_pair, lone_ready, hosted_payload=False):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -529,6 +594,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
     owner = first = second = blocker = serial = queued = None
     peers = []
     issue_trace = None
+    hosted = None
     full_hole = hold_leaf and offset == ALLOCATION and primary_blocks * BLOCK in (ABSENT_LEAF // 2, ABSENT_LEAF) and not edit_primary
 
     def trace_requests(path):
@@ -644,6 +710,9 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         assert actor.wait(timeout=15) == 0
 
     try:
+        if hosted_payload:
+            hosted = HostedPayload(cli, row, clean_env)
+            hosted.ready(cli)
         for path in images:
             members.append(sp.check_output([
                 "losetup", "--find", "--show", path,
@@ -1570,7 +1639,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         if full_hole:
             leaf_reads = row / 'leaf-reads'
             probed_env['TIDEFS_TEST_VOLUME_NODE_READS'] = str(leaf_reads)
-        devices = attach(probed_env, "probe")
+        devices = attach(env if hosted else probed_env, "probe")
         crossing_terminal_hole = terminal_hole and offset == ABSENT_LEAF - BLOCK
         if crossing_terminal_hole:
             dev = trace_requests(devices['primary'])
@@ -1719,17 +1788,24 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             serial_before = [max(pool_root_generations(path)) for path in images]
         else:
             serial_before = None
-        arm.touch(exist_ok=False)
+        if hosted:
+            hosted.arm(member)
+        else:
+            arm.touch(exist_ok=False)
         if short_flush_map:
             (row / 'short-map-arm').touch(exist_ok=False)
         first.stdin.write(b"g")
         first.stdin.flush()
         assert select([first.stdout], [], [], 5)[0]
         assert first.stdout.readline() == b"issuing\n"
-        deadline = time.monotonic() + 15
-        while time.monotonic() < deadline and not held.exists() and first.poll() is None:
-            time.sleep(.01)
-        assert held.exists() and first.poll() is None, "no held standalone member read"
+        if hosted:
+            hosted.held()
+        else:
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline and not held.exists() and first.poll() is None:
+                time.sleep(.01)
+            assert held.exists(), "no held standalone member read"
+        assert first.poll() is None, "primary returned during hold"
         if short_flush_map:
             assert (row / 'short-map').exists(), 'packing started before the injected short map read'
         if exhaust_while_pinned:
@@ -2043,7 +2119,10 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         assert not select([first.stdout], [], [], 0)[0], "primary replied before release"
         if serial_before is not None:
             assert [max(pool_root_generations(path)) for path in images] == [n + int(overlap and write_sibling) for n in serial_before]
-        os.write(gate, b"g")
+        if hosted:
+            hosted.release()
+        else:
+            os.write(gate, b"g")
         assert select([first.stdout], [], [], 15)[0]
         if fault_flush_map or edit_fault:
             assert first.stdout.readline() == b'refused\n'
@@ -2206,6 +2285,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 except sp.TimeoutExpired:
                     process.kill()
                     process.wait(timeout=10)
+        if hosted:
+            hosted.close()
         os.close(gate)
         for device in members:
             sp.run(["losetup", "--detach", device], check=True, timeout=10)
@@ -2221,6 +2302,8 @@ if __name__ == "__main__":
         parser.add_argument("cli", type=Path)
         parser.add_argument("scratch", type=Path)
         parser.add_argument("--require-overlap", action="store_true")
+        parser.add_argument('--hosted-payload', action='store_true',
+                            help='hold a 64 KiB payload splice on a private test provider (disposable guest only)')
         decode_hold = parser.add_mutually_exclusive_group()
         decode_hold.add_argument('--hold-read-decode', choices=('wait', 'overlap'),
                                  help='hold clean read span decoding after release of a member leaf read')
@@ -2395,6 +2478,12 @@ if __name__ == "__main__":
         parser.add_argument('--first-follower-during-sync', action='store_true',
                             help='hold the empty-map follower with flush-pack-follower instrumentation')
         args = parser.parse_args()
+        if args.hosted_payload:
+            allowed = {'cli', 'scratch', 'require_overlap', 'primary_blocks', 'hosted_payload', 'write_sibling'}
+            if not args.require_overlap or args.primary_blocks not in (1, 8) or any(
+                v != parser.get_default(k) for k, v in vars(args).items() if k not in allowed
+            ):
+                parser.error('--hosted-payload requires --require-overlap and the ordinary 1 or 8 block payload case')
         if args.cold_pair and (args.flush_pair != 'success' or any(
             value != parser.get_default(name) for name, value in vars(args).items()
             if name not in ('cli', 'scratch', 'cold_pair', 'flush_pair', 'pair_mirror')
@@ -2692,4 +2781,4 @@ if __name__ == "__main__":
             args.first_flush_pair, args.hold_pair_encoding, args.hold_pair_map, args.pair_map_level,
             FLUSH_BOUNDARIES.get(args.pair_map_split), args.hold_edit_decode, args.hold_read_decode, args.hold_payload_assembly,
             args.hold_serial_pack, args.short_flush_map, args.wide_flush_map, args.expect_generations, args.pack_during_sync, args.encode_during_sync,
-            args.overflow_during_sync, args.serial_credit, args.credit_miss_pack, args.late_serial, args.pair_in_flight, args.early_follower, args.expired_turn, args.packed_pair_owner, args.staged_receipt, args.cross_leaf_receipt, args.same_leaf_receipt, args.interior_read, args.cross_leaf_map, args.absent_neighbor, args.mapped_padding, args.bottom_flush_width, args.short_map_occupied, args.first_follower_during_sync, args.pair_refused_reads, args.pair_refused_leader, args.disjoint_pair_read, args.short_mirror_map, args.terminal_hole, args.late_clean_flush, args.reserved_history_fault, args.foreground_history_fault, args.cold_pair, args.lone_ready)
+            args.overflow_during_sync, args.serial_credit, args.credit_miss_pack, args.late_serial, args.pair_in_flight, args.early_follower, args.expired_turn, args.packed_pair_owner, args.staged_receipt, args.cross_leaf_receipt, args.same_leaf_receipt, args.interior_read, args.cross_leaf_map, args.absent_neighbor, args.mapped_padding, args.bottom_flush_width, args.short_map_occupied, args.first_follower_during_sync, args.pair_refused_reads, args.pair_refused_leader, args.disjoint_pair_read, args.short_mirror_map, args.terminal_hole, args.late_clean_flush, args.reserved_history_fault, args.foreground_history_fault, args.cold_pair, args.lone_ready, args.hosted_payload)

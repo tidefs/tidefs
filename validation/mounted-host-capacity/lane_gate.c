@@ -15,6 +15,7 @@
 #include <linux/ptrace.h>
 #include <sys/signalfd.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -55,7 +56,10 @@ static int match(const struct ptrace_syscall_info *s) {
     if (mode == 'p' && (sync_step > 1 || s->entry.nr != (unsigned long long)
                          (sync_step == 0 ? SYS_fdatasync : SYS_fsync))) return -1;
     if (mode == 'i' && (s->entry.nr != SYS_fcntl || s->entry.args[1] != F_GET_SEALS)) return -1;
-    if ((mode == 'h' || mode == 'r') && (s->entry.nr != SYS_splice || !s->entry.args[1] || !s->entry.args[4])) return -1;
+    if ((mode == 'h' || mode == 'r' || mode == 'v') && (s->entry.nr != SYS_splice || !s->entry.args[1] || !s->entry.args[4])) return -1;
+    // A standalone volume payload is a full 64 KiB allocation. Do
+    // not release the sibling at the preceding map or receipt read.
+    if (mode == 'v' && s->entry.args[4] < 65536) return -1;
     if (s->entry.args[0] > INT_MAX) return -1;
     char path[80];
     snprintf(path, sizeof(path), "/proc/%d/fd/%d", owner, (int)s->entry.args[0]);
@@ -121,7 +125,7 @@ static void drain(void) {
                        (unsigned long long)info.entry.nr,
                        mode == 'w' ? (unsigned long long)info.entry.args[3] : 0ULL,
                        mode == 'w' ? (unsigned long long)info.entry.args[2] :
-                       (mode == 'h' || mode == 'r') ? (unsigned long long)info.entry.args[4] : 0ULL);
+                       (mode == 'h' || mode == 'r' || mode == 'v') ? (unsigned long long)info.entry.args[4] : 0ULL);
             } else {
                 trace(PTRACE_SYSCALL, tid, 0);
             }
@@ -133,9 +137,9 @@ static void drain(void) {
 
 int main(int argc, char **argv) {
     // mode owner width TIDs... target(s) (member paths, or 32-byte hex for hot)
-    if (argc < 6 || (strcmp(argv[1], "r") && strcmp(argv[1], "h") && strcmp(argv[1], "w") &&
+    if (argc < 6 || (strcmp(argv[1], "r") && strcmp(argv[1], "v") && strcmp(argv[1], "h") && strcmp(argv[1], "w") &&
                      strcmp(argv[1], "i") && strcmp(argv[1], "p") && strcmp(argv[1], "s")))
-        reject("usage: gate r|h|w|i|p|s PROVIDER WIDTH TID... TARGET...");
+        reject("usage: gate r|h|w|i|p|s|v PROVIDER WIDTH TID... TARGET...");
     mode = argv[1][0];
     owner = number(argv[2]);
     if (strcmp(argv[3], "1") && strcmp(argv[3], "2")) reject("bad width");
@@ -146,8 +150,12 @@ int main(int argc, char **argv) {
     for (int i = 0; i < nt; i++) {
         const char *target = argv[4 + nw + i];
         if (mode != 'h' && mode != 'i') {
-            if (stat(target, &targets[i].object) || !S_ISREG(targets[i].object.st_mode))
-                die("stat disposable member");
+            struct stat *st = &targets[i].object;
+            if (stat(target, st)) die("stat disposable member");
+            if (mode == 'v') {
+                if (nt != 1 || !S_ISBLK(st->st_mode) || major(st->st_rdev) != 7)
+                    reject("expected one disposable loop member");
+            } else if (!S_ISREG(st->st_mode)) reject("expected disposable regular file");
         } else {
             if (strlen(target) != 2 * sizeof(marker)) reject("wrong fixture marker size");
             for (size_t j = 0; j < sizeof(marker); j++)

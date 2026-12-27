@@ -1055,7 +1055,10 @@ impl Edit {
     }
 }
 
+use tidefs_local_filesystem::HostedMetadata;
+
 enum Boundary {
+    Metadata(Arc<HostedMetadata>),
     Rename(Arc<tidefs_vfs_engine::LocalRename>),
     Directory { ino: u64, fh: u64, datasync: bool, ctx: RequestCtx },
     ReleaseDirectory { fh: u64 },
@@ -1093,13 +1096,29 @@ impl Projection {
     }
 }
 
+enum CutReply {
+    Empty(ReplyEmpty),
+    Create(ReplyCreate),
+    Attributes(ReplyAttr),
+}
+
+impl CutReply {
+    fn error(self, errno: Errno) {
+        match self {
+            Self::Empty(reply) => reply.reply_errno(errno),
+            Self::Create(reply) => reply.reply_errno(errno),
+            Self::Attributes(reply) => reply.reply_errno(errno),
+        }
+    }
+}
+
 // Count only outstanding edits at ingress. Removing a younger completion
 // never pays off the cut. Only one projection and checkpoint can be live.
 struct Cut {
     unique: u64,
     before: usize,
     boundary: Boundary,
-    reply: ReplyEmpty,
+    reply: CutReply,
     started: Instant,
     retry: Option<Instant>,
 }
@@ -1125,13 +1144,18 @@ impl CutProgress {
             return match boundary {
                 Boundary::Directory { ino, fh, datasync, ctx } => adapter.dispatch_fsyncdir(ctx, *ino, *fh, *datasync),
                 Boundary::Filesystem(ctx) => adapter.dispatch_syncfs(ctx),
-                Boundary::Rename(_) => Err(Errno::EROFS),
+                Boundary::Rename(_) | Boundary::Metadata(_) => Err(Errno::EROFS),
                 Boundary::ReleaseDirectory { .. } => unreachable!(),
             }.map(|()| HostedStep::Complete);
         }
         let Some(turn) = host.try_checkpoint() else { return Ok(HostedStep::Busy); };
-        if let Boundary::Rename(edit) = boundary {
-            return match owner.post_rename(Arc::clone(edit), turn)? {
+        if matches!(boundary, Boundary::Rename(_) | Boundary::Metadata(_)) {
+            let post = match boundary {
+                Boundary::Rename(edit) => owner.post_rename(Arc::clone(edit), turn)?,
+                Boundary::Metadata(edit) => owner.post_metadata(Arc::clone(edit), turn)?,
+                _ => unreachable!(),
+            };
+            return match post {
                 HostedStep::Pending(work) => {
                     self.checkpoint = Some(work);
                     Ok(HostedStep::Pending(()))
@@ -1164,7 +1188,7 @@ impl CutProgress {
                     let _guards = adapter.write_cache_reconciliation.lock_all();
                     Projection::Mount(adapter.capture_mount_dirty())
                 }
-                Boundary::Rename(_) | Boundary::ReleaseDirectory { .. } => unreachable!(),
+                Boundary::Rename(_) | Boundary::Metadata(_) | Boundary::ReleaseDirectory { .. } => unreachable!(),
             };
             self.projection = Some(projection);
         }
@@ -1227,9 +1251,12 @@ impl Requests {
     fn ordered(&self, index: usize) -> bool {
         let job = &self.edits[index];
         if self.edits[..index].iter().any(|prior| prior.target.ino() == job.target.ino()) { return false; }
-        if self.cuts.iter().any(|cut| index >= cut.before && matches!(&cut.boundary,
-            Boundary::Rename(edit) if edit.source.inode_id.get() == job.target.ino()
-                || edit.target.is_some_and(|row| row.inode_id.get() == job.target.ino()))) { return false; }
+        if self.cuts.iter().any(|cut| index >= cut.before && match &cut.boundary {
+            Boundary::Rename(edit) => edit.source.inode_id.get() == job.target.ino()
+                || edit.target.is_some_and(|row| row.inode_id.get() == job.target.ino()),
+            Boundary::Metadata(edit) => edit.affects(job.target.ino()),
+            _ => false,
+        }) { return false; }
         if matches!(job.kind, EditKind::Write(Write { requires_cut: false, .. })) {
             let inode = InodeId::new(job.target.ino());
             return !self.progress.projection.as_ref().is_some_and(|cut| cut.covers(job.target.ino()))
@@ -1281,7 +1308,7 @@ impl Requests {
         let mut earlier = self.cuts.iter().take_while(|cut| index >= cut.before);
         if let Some(cut) = earlier.next() {
             return index == 0 && earlier.next().is_none()
-                && !matches!(&cut.boundary, Boundary::Rename(_))
+                && !matches!(&cut.boundary, Boundary::Rename(_) | Boundary::Metadata(_))
                 && self.progress.checkpoint.as_ref().is_some_and(HostedSync::selecting);
         }
         let [prior] = &self.edits[..index] else { return false; };
@@ -1290,7 +1317,7 @@ impl Requests {
     }
 
     fn cut(&mut self, unique: u64, boundary: Boundary, reply: ReplyEmpty) {
-        self.cuts.push_back(Cut { unique, before: self.edits.len(), boundary, reply,
+        self.cuts.push_back(Cut { unique, before: self.edits.len(), boundary, reply: CutReply::Empty(reply),
             started: Instant::now(), retry: None });
     }
 
@@ -1298,14 +1325,34 @@ impl Requests {
     // killpriv and on every inode whose rename is still provisional.
     pub(super) fn editing_attributes(&self, ino: u64) -> bool {
         self.edits.iter().any(|edit| edit.target.ino() == ino)
-            || self.cuts.iter().any(|cut| matches!(&cut.boundary,
-                Boundary::Rename(edit) if edit.source.inode_id.get() == ino
+            || self.cuts.iter().any(|cut| match &cut.boundary {
+                Boundary::Rename(edit) => edit.source.inode_id.get() == ino
                     || edit.target.is_some_and(|binding| binding.inode_id.get() == ino)
-                    || edit.old_parent.get() == ino || edit.new_parent.get() == ino))
+                    || edit.old_parent.get() == ino || edit.new_parent.get() == ino,
+                Boundary::Metadata(edit) => edit.affects(ino),
+                _ => false,
+            })
     }
 
-    pub(super) fn renaming(&self) -> bool {
-        self.cuts.iter().any(|cut| matches!(cut.boundary, Boundary::Rename(_)))
+    pub(super) fn provisional_metadata(&self) -> bool {
+        self.cuts.iter().any(|cut| matches!(cut.boundary, Boundary::Rename(_) | Boundary::Metadata(_)))
+    }
+
+    pub(super) fn create(&mut self, unique: u64, adapter: &mut FuseVfsAdapter,
+        plan: tidefs_vfs_engine::LocalCreate, reply: ReplyCreate, started: Instant,
+    ) {
+        let edit = HostedMetadata::Create(plan, Default::default());
+        self.cuts.push_back(Cut { unique, before: self.edits.len(), boundary: Boundary::Metadata(Arc::new(edit)),
+            reply: CutReply::Create(reply), started, retry: None });
+        self.finish_cut(adapter, false);
+    }
+
+    pub(super) fn attributes(&mut self, unique: u64, adapter: &mut FuseVfsAdapter,
+        edit: HostedMetadata, reply: ReplyAttr, started: Instant,
+    ) {
+        self.cuts.push_back(Cut { unique, before: self.edits.len(), boundary: Boundary::Metadata(Arc::new(edit)),
+            reply: CutReply::Attributes(reply), started, retry: None });
+        self.finish_cut(adapter, false);
     }
 
     pub(super) fn rename(&mut self, unique: u64, adapter: &mut FuseVfsAdapter,
@@ -1348,9 +1395,47 @@ impl Requests {
             None => result,
         };
         let cut = self.cuts.pop_front().expect("settled checkpoint cut");
-        match cut.boundary {
-            Boundary::Rename(edit) => adapter.finish_hosted_rename(&edit, result, cut.reply),
-            _ => reply_empty_ok_or_errno(cut.reply, result),
+        match (cut.boundary, cut.reply) {
+            (Boundary::Rename(edit), CutReply::Empty(reply)) => adapter.finish_hosted_rename(&edit, result, reply),
+            (Boundary::Metadata(edit), CutReply::Create(reply)) => {
+                crate::observability::HIST_CREATE.record(cut.started.elapsed());
+                let parent = match &*edit {
+                    HostedMetadata::Create(plan, _) => plan.requested_parent.get(),
+                    _ => return reply.reply_errno(Errno::EIO),
+                };
+                let dispatch = result.and_then(|()| {
+                    let HostedMetadata::Create(plan, inode) = Arc::try_unwrap(edit).map_err(|_| Errno::EIO)?
+                        else { return Err(Errno::EIO); };
+                    adapter.finish_hosted_create(plan, inode.into_inner().ok_or(Errno::EIO)?)
+                });
+                match dispatch {
+                    Ok(dispatch) => adapter.reply_named_create(reply, dispatch),
+                    Err(errno) => {
+                        crate::observability::FuseErrorCode::from_errno(errno, "create", parent).emit();
+                        reply.reply_errno(errno);
+                    }
+                }
+            }
+            (Boundary::Metadata(edit), CutReply::Attributes(reply)) => {
+                let HostedMetadata::Attributes(stamp, _, ctx) = &*edit else { return reply.reply_errno(Errno::EIO); };
+                let current = result.and_then(|()| adapter.engine.lock().unwrap().getattr(stamp.inode, None, ctx));
+                if fuse_op_diagnostics_enabled() {
+                    eprintln!("tidefs-diagnostic: fuse setattr end unique={} ino={} status={} errno={:?} elapsed_ms={}",
+                        cut.unique, stamp.inode.get(), if current.is_ok() { "ok" } else { "err" },
+                        current.as_ref().err(), cut.started.elapsed().as_millis());
+                }
+                match current {
+                    Ok(attr) => {
+                        adapter.invalidate_inode_metadata_after_engine_write(stamp.inode.get());
+                        let out = crate::workers_meta::fuse_attr_out(stamp.inode.get(), &attr.posix, attr.kind);
+                        reply.attr(&Duration::ZERO, &file_attr_from_fuse_attr(&out.attr));
+                    }
+                    Err(errno) => reply.reply_errno(errno),
+                }
+            }
+            (Boundary::Metadata(_), reply) => reply.error(Errno::EIO),
+            (_, CutReply::Empty(reply)) => reply_empty_ok_or_errno(reply, result),
+            (_, reply) => reply.error(Errno::EIO),
         }
     }
 
@@ -1410,7 +1495,7 @@ impl Requests {
             let started = at == 0 && (self.progress.projection.is_some() || self.progress.checkpoint.is_some());
             if !started && !matches!(self.cuts[at].boundary, Boundary::ReleaseDirectory { .. }) {
                 let cut = self.cuts.remove(at).expect("located cut");
-                cut.reply.reply_errno(Errno::EINTR);
+                cut.reply.error(Errno::EINTR);
             }
             return true;
         }

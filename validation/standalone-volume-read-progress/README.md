@@ -5,6 +5,30 @@ Run this fixture as root in a disposable Linux 7.0 or newer guest with
 The scratch directory must be private and on an ordinary local filesystem.
 The fixture creates and removes only its own loop member and ublk devices.
 
+## Hold the shared READ worker
+
+Use a new guest with at least four CPUs, a private `/run` with no
+`/run/tidefs`, and permission to trace the test service. For example:
+
+```sh
+python3 validation/standalone-volume-read-progress/run.py \
+  /path/to/tidefsctl /var/tmp --hosted-payload --primary-blocks 8 --require-overlap
+```
+
+The fixture gives its own production provider a four-CPU view. It requires
+two READ workers and stops one at `splice` from this trial's loop member,
+before the first payload-sized transfer. The primary must still be waiting
+when the sibling returns. Repeat with `--primary-blocks 1` for the single
+block case or add `--write-sibling` for a synchronous sibling write. All
+cases check exact bytes through the devices after a fresh attachment.
+These are progress tests. Do not use the forced CPU view for timing.
+
+## Owner-side read control
+
+An interposer in the standalone owner cannot stop the shared provider's
+native transfer. Use the command below only for an owner that issues the
+member read itself:
+
 ```sh
 python3 validation/standalone-volume-read-progress/run.py \
   /path/to/tidefsctl /var/tmp --primary-blocks 8 --require-overlap

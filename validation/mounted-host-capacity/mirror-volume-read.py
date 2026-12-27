@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-"""Source fixture for an isolated, mounted, named ublk volume on a raw mirror."""
+"""Check physical READs for an isolated, mounted, named ublk volume on a raw mirror."""
 import argparse
 import errno
 import hashlib

@@ -1,6 +1,6 @@
 # Mounted two-member volume READ regression
 
-Source only; no result is recorded. Use a disposable Linux guest with ublk,
+Use a disposable Linux guest with ublk,
 a private TideFS runtime and one production host I/O provider. Create a fresh
 `replicated=2` Pool on two regular files. Import it writable as a FUSE mount
 and attach a fresh **named** volume to that mounted owner, not a standalone

@@ -305,7 +305,7 @@ mod hosted_sibling_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod hosted_rename_tests;
 #[cfg(target_os = "linux")]
-pub use hosted_sync::{HostedAccess, HostedStep, HostedSync};
+pub use hosted_sync::{HostedAccess, HostedMetadata, HostedStep, HostedSync};
 #[cfg(target_os = "linux")]
 pub use hosted_reads::{HostedOverlay, HostedRead, HostedReadData, HostedReadPoll, HostedReadPost};
 pub mod crash_hooks;

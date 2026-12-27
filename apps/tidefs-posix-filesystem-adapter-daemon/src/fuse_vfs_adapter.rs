@@ -21,6 +21,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 #[cfg(target_os = "linux")]
 mod foreground;
 
+enum AttrStep {
+    Ready(FuseAttrOut),
+    #[cfg(target_os = "linux")]
+    Publish(tidefs_vfs_engine::RenameParent, SetAttr),
+}
+
 struct ReadReply<'a> {
     reply: &'a mut Option<ReplyData>,
     #[cfg(target_os = "linux")]
@@ -5532,6 +5538,16 @@ impl FuseVfsAdapter {
         attr: &SetAttr,
         fh: Option<u64>,
     ) -> Result<FuseAttrOut, Errno> {
+        match self.setattr_step(ctx, ino, attr, fh, false)? {
+            AttrStep::Ready(out) => Ok(out),
+            #[cfg(target_os = "linux")]
+            AttrStep::Publish(..) => unreachable!("serial setattr cannot post"),
+        }
+    }
+
+    fn setattr_step(&self, ctx: &RequestCtx, ino: u64, attr: &SetAttr,
+        fh: Option<u64>, _allow_post: bool) -> Result<AttrStep, Errno>
+    {
         let _timer = crate::observability::LatencyTimer::new(&crate::observability::HIST_METADATA);
         let mutation_requested = attr.valid
             & (FATTR_SIZE
@@ -5564,7 +5580,7 @@ impl FuseVfsAdapter {
                     && is_timestamp_only_setattr(attr)
                     && self.is_writeback_seen_inode(ino) =>
             {
-                return Ok(orphan_timestamp_attr_out(ino, attr, ctx));
+                return Ok(AttrStep::Ready(orphan_timestamp_attr_out(ino, attr, ctx)));
             }
             Err(Errno::ENOENT | Errno::ESTALE) => return Err(Errno::ESTALE),
             Err(errno) => return Err(errno),
@@ -5649,6 +5665,12 @@ impl FuseVfsAdapter {
             effective_attr.ctime_ns = system_time_to_ns(SystemTime::now())
                 .max(current_attr.posix.ctime_ns.saturating_add(1));
         }
+        #[cfg(target_os = "linux")]
+        if _allow_post && attr.valid & FATTR_SIZE == 0
+            && e.local_attribute_barrier(&current_attr, &effective_attr, engine_fh.as_ref())?
+        {
+            return Ok(AttrStep::Publish((&current_attr).into(), effective_attr));
+        }
         let updated = if effective_attr.valid == 0 {
             e.getattr(inode_id, engine_fh.as_ref(), ctx)?
         } else {
@@ -5671,11 +5693,7 @@ impl FuseVfsAdapter {
             self.invalidate_inode_metadata_after_engine_write(ino);
         }
 
-        Ok(crate::workers_meta::fuse_attr_out(
-            ino,
-            &updated.posix,
-            updated.kind,
-        ))
+        Ok(AttrStep::Ready(crate::workers_meta::fuse_attr_out(ino, &updated.posix, updated.kind)))
     }
 
     fn fence_fuse_resize(&self, ino: u64, old_size: u64, new_size: u64) -> Option<(u64, u64)> {
@@ -6227,37 +6245,62 @@ impl FuseVfsAdapter {
         .unwrap()
         {
             Ok((attr, fh)) => {
-                if engine_open_flags & libc::O_TRUNC as u32 != 0 {
-                    self.invalidate_daemon_caches_after_engine_data_mutation(
-                        attr.inode_id.get(),
-                        0,
-                        u64::MAX,
-                    );
-                }
                 self.record_dentry_child_mutation(parent, name);
-                self.dentry_invalidations
-                    .lock()
-                    .unwrap()
-                    .observe_inode(attr.inode_id.get());
-                self.populate_getattr_cache(attr.inode_id.get(), &attr);
-                let fuse_open_flags = self.fuse_open_flags_for_request(engine_open_flags);
-                let adapter_fh = self.file_handles.lock().unwrap().register_open(
-                    attr.inode_id.get(), engine_open_flags, fh, fuse_open_flags, false,
-                );
-                Self::emit_open_lifecycle_observation(OpenLifecycleObservation::opened(
-                    attr.inode_id.get(),
-                    adapter_fh,
-                    fh,
-                ));
-                self.remember_writeback_inode(attr.inode_id.get());
-                Ok(VfsCreateDispatch {
-                    attr,
-                    adapter_fh,
-                    fuse_open_flags,
-                })
+                Ok(self.install_created_handle(attr, fh, engine_open_flags))
             }
             Err(errno) => Err(errno),
         }
+    }
+
+    fn install_created_handle(&self, attr: InodeAttr, fh: EngineFileHandle, engine_open_flags: u32)
+        -> VfsCreateDispatch
+    {
+        if engine_open_flags & libc::O_TRUNC as u32 != 0 {
+            self.invalidate_daemon_caches_after_engine_data_mutation(
+                attr.inode_id.get(),
+                0,
+                u64::MAX,
+            );
+        }
+        self.dentry_invalidations
+            .lock()
+            .unwrap()
+            .observe_inode(attr.inode_id.get());
+        self.populate_getattr_cache(attr.inode_id.get(), &attr);
+        let fuse_open_flags = self.fuse_open_flags_for_request(engine_open_flags);
+        let adapter_fh = self.file_handles.lock().unwrap().register_open(
+            attr.inode_id.get(), engine_open_flags, fh, fuse_open_flags, false,
+        );
+        Self::emit_open_lifecycle_observation(OpenLifecycleObservation::opened(
+            attr.inode_id.get(),
+            adapter_fh,
+            fh,
+        ));
+        self.remember_writeback_inode(attr.inode_id.get());
+        VfsCreateDispatch { attr, adapter_fh, fuse_open_flags }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn prepare_hosted_create(&self, ctx: &RequestCtx, parent: u64, name: &[u8], mode: u32, flags: u32)
+        -> Result<Option<tidefs_vfs_engine::LocalCreate>, Errno>
+    {
+        self.check_not_read_only()?;
+        Self::validate_open_flags(flags)?;
+        let identity = self.permission_mount_identity()?;
+        let engine = self.engine.lock().unwrap();
+        let parent = InodeId::new(parent);
+        check_parent_write_execute_mutation_preflight(&**engine, parent, ctx, &identity)?;
+        engine.prepare_local_create(parent, name, mode, Self::engine_open_flags(flags), ctx)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn finish_hosted_create(&self, plan: tidefs_vfs_engine::LocalCreate, created: InodeId)
+        -> Result<VfsCreateDispatch, Errno>
+    {
+        let name = plan.path.rsplit('/').next().ok_or(Errno::EIO)?.as_bytes();
+        self.record_dentry_child_mutation(plan.requested_parent.get(), name);
+        let (attr, fh) = self.engine.lock().unwrap().finish_local_create(created, plan.path, plan.flags)?;
+        Ok(self.install_created_handle(attr, fh, plan.flags))
     }
 
     pub fn dispatch_read(
@@ -10708,7 +10751,7 @@ impl Filesystem for FuseVfsAdapter {
 
     #[cfg(target_os = "linux")]
     fn defer_namespace_views(&self) -> bool {
-        self.foreground.as_ref().is_some_and(foreground::Requests::renaming)
+        self.foreground.as_ref().is_some_and(foreground::Requests::provisional_metadata)
     }
 
     #[cfg(target_os = "linux")]
@@ -10964,6 +11007,25 @@ impl Filesystem for FuseVfsAdapter {
                 sa.valid
             );
         }
+        #[cfg(target_os = "linux")]
+        let step = if !self.guest_transport && !self.read_only && self.foreground.is_some() {
+            self.setattr_step(&ctx, ino, &sa, fh, true)
+        } else {
+            self.dispatch_fuse_setattr(&ctx, req.unique(), ino, &sa, fh).map(AttrStep::Ready)
+        };
+        #[cfg(target_os = "linux")]
+        let result = match step {
+            Ok(AttrStep::Publish(stamp, update)) => {
+                let mut jobs = self.foreground.take().expect("hosted metadata carrier");
+                let edit = tidefs_local_filesystem::HostedMetadata::Attributes(stamp, update, ctx);
+                jobs.attributes(req.unique(), self, edit, reply, start);
+                self.foreground = Some(jobs);
+                return;
+            }
+            Ok(AttrStep::Ready(out)) => Ok(out),
+            Err(errno) => Err(errno),
+        };
+        #[cfg(not(target_os = "linux"))]
         let result = self.dispatch_fuse_setattr(&ctx, req.unique(), ino, &sa, fh);
         if diagnostic {
             eprintln!(
@@ -11698,6 +11760,23 @@ impl Filesystem for FuseVfsAdapter {
             Self::classify_fuse_create(req.unique(), parent, req.uid(), req.gid(), req.pid());
 
         let requested_open_flags = flags as u32;
+        #[cfg(target_os = "linux")]
+        if !self.guest_transport && !self.read_only && self.foreground.is_some() {
+            match self.prepare_hosted_create(&ctx, parent, name.as_bytes(), mode, requested_open_flags) {
+                Ok(Some(plan)) => {
+                    let mut jobs = self.foreground.take().expect("hosted create carrier");
+                    jobs.create(req.unique(), self, plan, reply, _start);
+                    self.foreground = Some(jobs);
+                    return;
+                }
+                Ok(None) => (),
+                Err(errno) => {
+                    crate::observability::HIST_CREATE.record(_start.elapsed());
+                    crate::observability::FuseErrorCode::from_errno(errno, "create", parent).emit();
+                    return reply.reply_errno(errno);
+                }
+            }
+        }
         match self.dispatch_create(&ctx, parent, name.as_bytes(), mode, requested_open_flags) {
             Ok(dispatch) => {
                 crate::observability::HIST_CREATE.record(_start.elapsed());

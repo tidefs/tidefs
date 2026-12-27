@@ -148,11 +148,34 @@ impl HostedAccess<'_> {
     }
 }
 
+/// Only fresh regular creates and explicit, changing timestamps may
+/// enter this cut. The result cell binds one newly assigned inode to
+/// this request. A number is not a handle or a publication receipt.
+pub enum HostedMetadata {
+    Create(tidefs_vfs_engine::LocalCreate, std::sync::OnceLock<InodeId>),
+    Attributes(tidefs_vfs_engine::RenameParent, tidefs_vfs_engine::SetAttr, tidefs_vfs_engine::RequestCtx),
+}
+
+impl HostedMetadata {
+    fn stamp(&self) -> tidefs_vfs_engine::RenameParent {
+        match self {
+            Self::Create(plan, _) => plan.parent,
+            Self::Attributes(inode, ..) => *inode,
+        }
+    }
+
+    pub fn affects(&self, ino: u64) -> bool {
+        self.stamp().inode.get() == ino || matches!(self, Self::Create(plan, id)
+            if plan.requested_parent.get() == ino || id.get().is_some_and(|id| id.get() == ino))
+    }
+}
+
 enum Boundary {
     File { inode: InodeId, started: Instant, prior: Option<LocalFileSyncStart>, datasync: bool },
     Directory { inode: InodeId, started: Instant },
     Mount,
     Forced,
+    Metadata(Option<Vec<InodeId>>),
     Rename,
 }
 
@@ -160,12 +183,21 @@ impl Boundary {
     fn inode(&self) -> Option<InodeId> {
         match self {
             Self::File { inode, .. } | Self::Directory { inode, .. } => Some(*inode),
-            Self::Mount | Self::Forced | Self::Rename => None,
+            Self::Mount | Self::Forced | Self::Rename | Self::Metadata(_) => None,
         }
     }
 
     fn finish(self, owner: &mut PoolDatasetOwner, job: Option<&mut persistence::PostedState>,
         across_sibling: bool) -> Result<()> {
+        if let Self::Metadata(ancestors) = self {
+            // Same post-commit quota update and no extra member sync,
+            // just as for create_empty_regular_file and force_commit.
+            owner.after_forced_commit();
+            if let Some(ancestors) = ancestors {
+                crate::vfs_engine_impl::VfsLocalFileSystem::charge_empty_regular_file(owner, &ancestors);
+            }
+            return Ok(());
+        }
         if matches!(self, Self::Forced | Self::Rename) { owner.after_forced_commit(); }
         // Unlike explicit fsync and rename, this is the commit group's
         // own publication boundary. Do not manufacture a second sync.
@@ -179,6 +211,7 @@ impl Boundary {
                     Self::File { inode, started, .. } => return owner.record_inode_sync_result(inode, started, Ok(())),
                     Self::Directory { inode, started } => owner.ack_directory_sync(inode, started),
                     Self::Mount | Self::Forced | Self::Rename => (),
+                    Self::Metadata(_) => unreachable!(),
                 }
                 return Ok(());
             }
@@ -191,6 +224,7 @@ impl Boundary {
             Self::File { inode, started, prior, .. } => owner.finish_inode_sync(inode, started, prior),
             Self::Directory { inode, started } => owner.finish_directory_sync(inode, started),
             Self::Mount | Self::Forced | Self::Rename => owner.finish_mounted_sync(),
+            Self::Metadata(_) => unreachable!(),
         }
     }
 
@@ -340,6 +374,76 @@ impl SharedPoolDatasetOwner {
             };
             owner.issue_local_barrier(&turn, Boundary::File { inode, started, prior, datasync })
         }).map_err(|error| map_errno(&error))?;
+        Ok(match flight {
+            Some(flight) => HostedStep::Pending(Selection { owner: self.clone(), flight: Some(flight), _turn: turn }),
+            None => HostedStep::Complete,
+        })
+    }
+
+    /// Draining before the edit must not cause the request to run on a
+    /// different inode or adopt a different permission decision. The last
+    /// retryable point is taking the owner, before the edit is applied.
+    fn select_metadata(&self, edit: &HostedMetadata, turn: CheckpointTurn)
+        -> std::result::Result<HostedStep<Selection>, Errno>
+    {
+        use crate::vfs_engine_impl::VfsLocalFileSystem as Vfs;
+        self.host_io().filter(|host| turn.belongs_to(host)).ok_or(Errno::EIO)?;
+        let mut guard = match self.try_borrow_checked() {
+            Ok(guard) => guard.owner,
+            Err(Errno::EBUSY) => return Ok(HostedStep::Busy),
+            Err(errno) => return Err(errno),
+        };
+        let owner: &mut PoolDatasetOwner = &mut guard;
+        owner.ensure_mutation_allowed("select mounted metadata").map_err(|error| map_errno(&error))?;
+        if !turn.permits_follower() { return Err(Errno::EIO); }
+        if owner.installing_member_batch() { return Ok(HostedStep::Busy); }
+        // The drain can consume free space. Recheck the live mutation
+        // watermark and target under the same guard that applies the edit.
+        owner.check_write_admission(0).map_err(|e| map_errno(&FileSystemError::from(e)))?;
+        let stamp = edit.stamp();
+        if !owner.store.pool().has_single_raw_filesystem_intent_lane()
+            || !owner.inode_id_is_allocated(stamp.inode)
+        { return Err(Errno::ESTALE); }
+        let current = owner.filesystem.state.inodes.get(&stamp.inode).ok_or(Errno::ESTALE)?;
+        let current = owner.inode_attr(current);
+        if stamp != tidefs_vfs_engine::RenameParent::from(&current) { return Err(Errno::ESTALE); }
+        self.open_file_reads.lock().unwrap().fill(None);
+        let (intent, ancestors) = match edit {
+            HostedMetadata::Attributes(_, update, _) => {
+                if !Vfs::explicit_time_edit(&current, update) { return Err(Errno::ESTALE); }
+                let Some(intent) = Vfs::stage_metadata_setattr(owner, stamp.inode, update)?
+                    else { return Ok(HostedStep::Complete); };
+                (intent, None)
+            }
+            HostedMetadata::Create(plan, created) => {
+                if created.get().is_some() { return Err(Errno::ESTALE); }
+                let (inode, ancestors, intent) = Vfs::stage_local_create(owner, plan)?;
+                if created.set(inode).is_err() {
+                    owner.abandon_hosted_checkpoint();
+                    return Err(Errno::EIO);
+                }
+                (intent, Some(ancestors))
+            }
+        };
+        // Do not infer the force decision from an attribute mask. Never
+        // replace a selected intent or group reply by a different promise.
+        if intent != IntentLogReplyState::Refused {
+            owner.abandon_hosted_checkpoint();
+            return Err(Errno::EIO);
+        }
+        let flight = owner.issue_local_barrier(&turn, Boundary::Metadata(ancestors)).map_err(|error| {
+            // The edit is already applied. Losing exclusive custody now
+            // cannot be treated as a pre-effect admission refusal.
+            if matches!(error, FileSystemError::DirtyAdmissionDeferred) {
+                owner.abandon_hosted_checkpoint();
+                return Errno::EIO;
+            }
+            owner.filesystem.uncommitted_mutation_count = 0;
+            if !owner.mutation_requires_reopen() && !error.keeps_live_state_on_error() {
+                owner.rollback_mutation_delta();
+            }
+            map_errno(&error)
+        })?;
         Ok(match flight {
             Some(flight) => HostedStep::Pending(Selection { owner: self.clone(), flight: Some(flight), _turn: turn }),
             None => HostedStep::Complete,

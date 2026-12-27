@@ -278,6 +278,25 @@ kills the owner immediately after the older sync, while the younger file
 remains open and unsynced. Cold recovery must find only the older update.
 The other successful holds explicitly sync both and demand both images.
 
+### A create or timestamp update forces a checkpoint
+
+On the ordinary single raw member use `hold-create` or `hold-stamp`.
+First dirty an older file. Without syncing it, issue `O_CREAT | O_EXCL`
+on a missing sibling or set explicit times on the original descriptor.
+The provider lets the older file prefix finish, then stops the metadata
+checkpoint at prepare. One new witness must accompany the two matching
+old selectors. Neither the new handle nor a timestamp reply may arrive.
+An unrelated write, its observation on a second handle and an unrelated
+cold read must finish. Release the barrier and check that all three
+selectors match the witness before syncing the younger write.
+
+Add `-cut` to kill the owner just after the metadata reply and before
+syncing the younger write. Only the older write and metadata edit must
+survive. Check the created inode number, mode, size and link count or
+both nanosecond timestamps. Add `-error` instead to fail the held member
+barrier. The original operation and the younger sync must fail with
+`EIO`; reopen must show the old files without the proposed edit.
+
 ### Mixed reads and two-member close cases
 
 These are source-only additions; no results are recorded yet. The same
