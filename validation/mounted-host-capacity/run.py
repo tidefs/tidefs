@@ -1784,7 +1784,51 @@ class Trial:
         for k in 'ab':
             require(scrub(k) > 0, 'eligible mounted scrub did not dispatch shared verify gangs')
             self.release_roster(self.lock_roster(paths))
-        return {'a': ('--with-primitive',), 'b': ('--with-primitive',), 'c': ()}
+
+        # Two *base* requests, with no extra Pool or node debit. This
+        # distinguishes yielding to foreground demand from running out of
+        # slots. Neither request changes the scrub's view of the Pool.
+        reader = Handle(self, 'a', 'cold', 'reader')
+        writer = Handle(self, 'a', 'younger', 'writer')
+        fixture = runpy.run_path(str(CLIENT))['contents']
+        read = WorkerGate(self, 'Read', 'r', self.members['a'])
+        upload = WorkerGate(self, 'WriteInput', 'i', fixture('a', 'younger', 'new')[:32].hex())
+        old = self.status('a')
+        reader.begin('base')
+        read.arrived()
+        writer.begin('write')
+        upload.arrived()
+
+        def pressure(reads, inputs):
+            load = self.status('a')['primitive_pressure']
+            require(load['posted'] == {'read': reads, 'write': 0, 'write_input': inputs}
+                    and load['ordinary_debits'] == 0, f'wrong base pressure: {load}')
+            return load['deferrals']
+
+        self.release_roster(self.lock_roster(paths))
+        before = pressure(1, 1)
+        require(scrub('a') == 0 and pressure(1, 1) > before,
+                'verification did not yield to two posted base requests')
+        require(scrub('b') > 0, 'foreground pressure escaped the affected Pool')
+        self.release_roster(self.lock_roster(paths))
+        self.wait_port('a', 'read', old, reader)
+        self.wait_port('a', 'write_input', old, writer)
+        upload.still_held()
+        read.release()
+        reader.complete(6)
+        self.read_route(old, self.status('a'), False)
+        pressure(0, 1)
+        require(scrub('a') > 0, 'verification did not resume with one base request')
+        self.wait_port('a', 'write_input', old, writer)
+        upload.release()
+        writer.complete(6)
+        self.advanced(old, self.status('a'), 'write_input')
+        writer.do('sync', 8)
+        writer.do('close')
+        reader.do('close')
+        pressure(0, 0)
+        self.release_roster(self.lock_roster(paths))
+        return {'a': ('--with-primitive', 'younger'), 'b': ('--with-primitive',), 'c': ()}
 
     def export_reclaim(self):
         # The last export releases every slot. The idle peer may then exit

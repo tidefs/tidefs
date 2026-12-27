@@ -186,6 +186,35 @@ operation through sync on stock, candidate and OpenZFS, not just the wait
 under an artificial hold. A serial slowdown or unbounded undo invalidates
 the design.
 
+### What a second independent close costs
+
+On `fab20e33a1`, overwrite two previously synced 4 KiB files, close a
+duplicate of each concurrently, then sync both originals. In a separate
+trace of 24 pairs the shared Barrier worker issued 144 member syncs. Stock
+issued 96. A second body outside the append stream needed an inventory
+delta and two separately synced span choices. Its WRITE could overlap the
+first close. Its selection could not.
+
+One trial deferred placement of a prepared overwrite behind an issued
+append on that mount, until its terminal or twice the recent prefix cost,
+whichever came first. No additional request was required. The held cases
+still made progress. In three untraced rounds on a virtual block member,
+median flushes per 24 pairs fell from 148 to 104. Median times per pair
+through sync were 198 ms before, 178 ms with deferral, 119 ms stock and
+66 ms on OpenZFS. One round got slower. All twelve fresh boots recovered
+both files. With a file member in the outer guest, 72 pairs per round,
+median time fell from 214 to 189 ms, but the single-file control rose from
+93 to 121 ms. CPU steal was about 30% and 40% respectively. These noisy
+runs cannot qualify a speed change or establish the cause of the serial
+difference. OpenZFS used standard sync, not TideFS's close error contract.
+
+Do not ship that delay. Retain the independent path and both span choices.
+A replacement must avoid the extra placement update without writing a
+speculative frame inside serial replay, weakening close or making import
+depend on a live reservation. A different shared record would have to
+work in both userspace and native replay, including selected corruption,
+a torn tail, retirement and a following append of another size.
+
 ### Read a small file and its authority in one turn
 
 At `377f7b9d36` the first read of 128 small files after the archive cut

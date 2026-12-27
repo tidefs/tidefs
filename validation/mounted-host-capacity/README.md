@@ -208,6 +208,17 @@ file descriptions under the trial's private `/run`.
 | `explicit-slots-1`, `explicit-slots-2` | Same contention and two-round observations, with three administrator slots and a separate two-port import cap. Reject creation of automatic identities. Count actual member terminals and confirm both imports return their READ ports. |
 | `primitive-slots-2` | On each mounted Pool, scrub an 8 MiB data fixture while a peer holds the two optional automatic slots. Require live-owner clean findings and verified SCRUB lane activity but no `primitive_dispatches.verify` increase; the last slot must remain independently lockable. After release, require actual verify dispatch on each Pool and eventual acquisition of all three slots. Check exact fixture bytes after fresh read-only import. |
 
+`primitive-slots-2` also distinguishes load from a shortage of slots.
+Stop one cold READ at the member and one WRITE input on its sealed image,
+both on A's root. Check the two posted base requests, zero extra port
+debits and independent acquisition and release of the entire roster.
+Scrubbing A must now increase the deferral count without dispatching a
+verification batch. B must still dispatch. Release the READ only: A must
+use verification workers again before the write can finish. Check all
+three scrub reports, exact READ bytes, sync of the resumed write and
+recovery of that write as well as both 8 MiB fixtures. This exercises the
+scrub verifier under foreground load, not a foreground checksum handoff.
+
 Use `--only` for an individual trial. CPU quotas can make effective
 parallelism differ from affinity; the worker counts and roster suffix are
 part of the required fixture. The primitive trial requires a mounted layout
