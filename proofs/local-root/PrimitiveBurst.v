@@ -183,3 +183,37 @@ Qed.
 Print Assumptions no_nested_or_interleaved.
 Print Assumptions ceiling.
 End PinnedEncode.
+
+(* An optional CPU loan changes where the current stage runs. It cannot
+   choose a different transform, reorder stages, retry after a result or
+   change which records bypass the stack. No assumption of invertibility
+   or of successful authentication. *)
+Module DeviceStack.
+Inductive route := Inline | Loan.
+Inductive stage := Encode | Seal | Open | Decode.
+Definition operation (write : bool) :=
+  if write then (Encode, Seal) else (Open, Decode).
+Definition invoke {A : Type} (job : stage -> A -> option A)
+  (where_ : route) (s : stage) (x : A) :=
+  match where_ with Inline => job s x | Loan => job s x end.
+Definition apply_stack {A : Type} (job : stage -> A -> option A)
+  (strict write : bool) (first second : route) (x : A) :=
+  if strict then Some x else
+  let '(a,b) := operation write in
+  match invoke job first a x with
+  | Some y => invoke job second b y
+  | None => None
+  end.
+Theorem scheduling_keeps_order_and_result {A : Type} job strict write r s (x : A) :
+  apply_stack job strict write r s x = apply_stack job strict write Inline Inline x.
+Proof. destruct write, r, s; reflexivity. Qed.
+Theorem failed_open_never_reaches_decode {A : Type} job r s (x : A) :
+  job Open x = None -> apply_stack job false false r s x = None.
+Proof. intros H. destruct r; cbn; now rewrite H. Qed.
+Theorem strict_bypasses_both {A : Type} job write r s (x : A) :
+  apply_stack job true write r s x = Some x.
+Proof. reflexivity. Qed.
+Print Assumptions scheduling_keeps_order_and_result.
+Print Assumptions failed_open_never_reaches_decode.
+Print Assumptions strict_bypasses_both.
+End DeviceStack.

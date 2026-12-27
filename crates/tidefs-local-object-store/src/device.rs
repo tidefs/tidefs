@@ -2945,22 +2945,25 @@ impl CompressedDevice {
         self.bytes_out
     }
 
+    fn frame(&mut self, payload: &[u8]) -> Vec<u8> {
+        self.write_ops = self.write_ops.saturating_add(1);
+        let config = &self.config;
+        let mut stats = crate::compress::CompressionStats::default();
+        let framed = crate::primitives::encode(self.inner.transform_budget(), payload.len(), || {
+            crate::compress::compress_frame(payload, config, &mut stats)
+        });
+        self.bytes_in = self.bytes_in.saturating_add(stats.bytes_in);
+        self.bytes_out = self.bytes_out.saturating_add(stats.bytes_out);
+        self.objects_compressed = self.objects_compressed.saturating_add(stats.objects_compressed);
+        self.objects_uncompressed = self.objects_uncompressed.saturating_add(stats.objects_uncompressed);
+        framed
+    }
+
     fn put_pool_internal(&mut self, key: ObjectKey, payload: &[u8]) -> Result<StoredObject> {
         if crate::store::is_strict_pool_authority_key(key) {
             return self.inner.put_pool_internal(key, payload);
         }
-
-        self.write_ops = self.write_ops.saturating_add(1);
-        let mut frame_stats = crate::compress::CompressionStats::default();
-        let framed = crate::compress::compress_frame(payload, &self.config, &mut frame_stats);
-        self.bytes_in = self.bytes_in.saturating_add(frame_stats.bytes_in);
-        self.bytes_out = self.bytes_out.saturating_add(frame_stats.bytes_out);
-        self.objects_compressed = self
-            .objects_compressed
-            .saturating_add(frame_stats.objects_compressed);
-        self.objects_uncompressed = self
-            .objects_uncompressed
-            .saturating_add(frame_stats.objects_uncompressed);
+        let framed = self.frame(payload);
         self.inner.put_pool_internal(key, &framed)
     }
 
@@ -2976,38 +2979,12 @@ impl CompressedDevice {
 
 impl DeviceImpl for CompressedDevice {
     fn put(&mut self, key: ObjectKey, payload: &[u8]) -> Result<StoredObject> {
-        self.write_ops = self.write_ops.saturating_add(1);
-
-        let mut frame_stats = crate::compress::CompressionStats::default();
-        let framed = crate::compress::compress_frame(payload, &self.config, &mut frame_stats);
-
-        self.bytes_in = self.bytes_in.saturating_add(frame_stats.bytes_in);
-        self.bytes_out = self.bytes_out.saturating_add(frame_stats.bytes_out);
-        self.objects_compressed = self
-            .objects_compressed
-            .saturating_add(frame_stats.objects_compressed);
-        self.objects_uncompressed = self
-            .objects_uncompressed
-            .saturating_add(frame_stats.objects_uncompressed);
-
+        let framed = self.frame(payload);
         self.inner.put(key, &framed)
     }
 
     fn put_prepublication(&mut self, key: ObjectKey, payload: &[u8]) -> Result<StoredObject> {
-        self.write_ops = self.write_ops.saturating_add(1);
-
-        let mut frame_stats = crate::compress::CompressionStats::default();
-        let framed = crate::compress::compress_frame(payload, &self.config, &mut frame_stats);
-
-        self.bytes_in = self.bytes_in.saturating_add(frame_stats.bytes_in);
-        self.bytes_out = self.bytes_out.saturating_add(frame_stats.bytes_out);
-        self.objects_compressed = self
-            .objects_compressed
-            .saturating_add(frame_stats.objects_compressed);
-        self.objects_uncompressed = self
-            .objects_uncompressed
-            .saturating_add(frame_stats.objects_uncompressed);
-
+        let framed = self.frame(payload);
         self.inner.put_prepublication(key, &framed)
     }
 
@@ -3018,7 +2995,7 @@ impl DeviceImpl for CompressedDevice {
         match self.inner.get(key)? {
             Some(framed) => {
                 self.read_ops.set(self.read_ops.get().saturating_add(1));
-                match crate::compress::decompress_frame(&framed) {
+                match crate::primitives::decode_frame(self.inner.transform_budget(), &framed) {
                     Ok(decompressed) => Ok(Some(decompressed)),
                     Err(_) => {
                         // If the first byte is not a recognized compression algorithm,
@@ -3162,12 +3139,23 @@ impl EncryptedDevice {
         self.objects_encrypted
     }
 
+    fn seal(&mut self, payload: &[u8]) -> Vec<u8> {
+        let encrypted = crate::encrypt::encrypt_with_budget(
+            self.inner.transform_budget(), &self.config.key, payload,
+        );
+        self.objects_encrypted = self.objects_encrypted.saturating_add(1);
+        encrypted
+    }
+
+    fn open(&self, ciphertext: &[u8]) -> Option<Vec<u8>> {
+        crate::encrypt::decrypt_with_budget(self.inner.transform_budget(), &self.config.key, ciphertext)
+    }
+
     fn put_pool_internal(&mut self, key: ObjectKey, payload: &[u8]) -> Result<StoredObject> {
         if crate::store::is_strict_pool_authority_key(key) {
             return self.inner.put_pool_internal(key, payload);
         }
-        let ciphertext = crate::encrypt::encrypt_object(&self.config.key, payload);
-        self.objects_encrypted = self.objects_encrypted.saturating_add(1);
+        let ciphertext = self.seal(payload);
         self.inner.put_pool_internal(key, &ciphertext)
     }
 
@@ -3182,14 +3170,12 @@ impl EncryptedDevice {
 
 impl DeviceImpl for EncryptedDevice {
     fn put(&mut self, key: ObjectKey, payload: &[u8]) -> Result<StoredObject> {
-        let ciphertext = crate::encrypt::encrypt_object(&self.config.key, payload);
-        self.objects_encrypted = self.objects_encrypted.saturating_add(1);
+        let ciphertext = self.seal(payload);
         self.inner.put(key, &ciphertext)
     }
 
     fn put_prepublication(&mut self, key: ObjectKey, payload: &[u8]) -> Result<StoredObject> {
-        let ciphertext = crate::encrypt::encrypt_object(&self.config.key, payload);
-        self.objects_encrypted = self.objects_encrypted.saturating_add(1);
+        let ciphertext = self.seal(payload);
         self.inner.put_prepublication(key, &ciphertext)
     }
 
@@ -3199,8 +3185,7 @@ impl DeviceImpl for EncryptedDevice {
         }
         match self.inner.get(key)? {
             Some(framed) => {
-                let plaintext = crate::encrypt::decrypt_object(&self.config.key, &framed);
-                Ok(plaintext)
+                Ok(self.open(&framed))
             }
             None => Ok(None),
         }
@@ -3599,6 +3584,21 @@ impl Device {
 }
 
 impl Device {
+    // A composite opens every member with the same StoreOptions. Borrow
+    // its admission identity, never the member itself, for scoped CPU work.
+    fn transform_budget(&self) -> &crate::worker_budget::WorkerBudget {
+        use crate::worker_budget::WorkerBudget;
+        // A standalone empty mirror has no admission identity. In particular
+        // do not call its infallible store() accessor before it refuses I/O.
+        static INLINE: WorkerBudget = WorkerBudget::unlimited();
+        match self {
+            Self::Compressed(device) => device.inner.transform_budget(),
+            Self::Encrypted(device) => device.inner.transform_budget(),
+            Self::Mirror(device) if device.members.is_empty() => &INLINE,
+            _ => self.store().worker_budget(),
+        }
+    }
+
     pub(crate) fn read_receipted_append_predecessor(
         &self,
         key: ObjectKey,
@@ -4004,7 +4004,7 @@ impl Device {
                         candidates.push((key, framed));
                         continue;
                     }
-                    match crate::compress::decompress_frame(&framed) {
+                    match crate::primitives::decode_frame(device.inner.transform_budget(), &framed) {
                         Ok(payload) => candidates.push((key, payload)),
                         Err(_)
                             if !framed.is_empty()
@@ -4029,8 +4029,7 @@ impl Device {
                         candidates.push((key, ciphertext));
                         continue;
                     }
-                    let payload = crate::encrypt::decrypt_object(&device.config.key, &ciphertext)
-                        .ok_or(StoreError::InvalidOptions {
+                    let payload = device.open(&ciphertext).ok_or(StoreError::InvalidOptions {
                         reason: "pool metadata candidate decryption failed",
                     })?;
                     candidates.push((key, payload));

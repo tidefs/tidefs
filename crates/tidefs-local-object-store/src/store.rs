@@ -15554,8 +15554,7 @@ impl LocalObjectStore {
     }
 
     fn decode_stored_frame(&self, payload: &[u8]) -> tidefs_frame::Result<Vec<u8>> {
-        let size = tidefs_frame::read_frame_header(payload).map_or(payload.len(), |(_, n)| n);
-        crate::primitives::decode(self.worker_budget(), size, || tidefs_frame::decompress_frame(payload))
+        crate::primitives::decode_frame(self.worker_budget(), payload)
     }
 
     fn decode_location_payload(

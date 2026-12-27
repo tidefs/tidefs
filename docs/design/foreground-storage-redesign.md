@@ -105,6 +105,32 @@ The caller sees the new time, but the old acknowledgement covers only
 the sealed one. An empty read, cancellation, `O_NOATIME` or a kernel
 read-before-write loan must not consume a pending relatime update.
 
+### Use the same CPU budget through a device stack
+
+The explicit transform API is not the normal device route. At
+`ab4f1fa80b` a Pool with compression and encryption wraps the member in
+`EncryptedDevice`, then `CompressedDevice`. Their ordinary, internal
+and prepublication writes ran the codec and cipher directly. Reads and
+candidate recovery bypassed the Pool's CPU lanes too. An explicit frame
+round trip alone would miss this.
+
+Follow the wrappers to the Store options that opened the members. All
+members of one composite use clones of the same admission identity.
+Borrow that budget for eligible transforms. Do not bind a second roster,
+copy a key to another process or give a CPU worker a member handle. A
+small or isolated action stays on the calling thread. Optional refusal
+must run the same operation once, without retrying a completed stage.
+The caller still chooses the nonce and owns the frame and statistics.
+The CPU loan ends before the next wrapper or the physical mutation.
+Strict authority records keep their raw bypass at every depth.
+
+Exercise a real file-backed Pool with both wrappers. Hold competing
+turns on the same budget, compare admitted work with exhausted slots,
+then export and recover from a fresh owner. Require both codec and cipher
+directions and exact bytes. A wrong key must not yield plaintext. Count
+actual dispatches separately from overlap supplied by the test. This
+checks routing under demand, not application speed or mount policy.
+
 ### Which operation can finish first?
 
 A file's `write` can finish when the owner has accepted and funded its

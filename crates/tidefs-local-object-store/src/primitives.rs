@@ -460,6 +460,13 @@ pub fn decode<T: Send>(budget: &WorkerBudget, bytes: usize, job: impl FnOnce() -
     job()
 }
 
+/// The declared length estimates work, not trust or output authority.
+/// Keep the same decoder and let each caller handle its framing errors.
+pub(crate) fn decode_frame(budget: &WorkerBudget, frame: &[u8]) -> tidefs_frame::Result<Vec<u8>> {
+    let size = tidefs_frame::read_frame_header(frame).map_or(frame.len(), |(_, n)| n);
+    decode(budget, size, || tidefs_frame::decompress_frame(frame))
+}
+
 /// Verify a bounded set of independently selected byte strings. Never
 /// called with a Pool or a member descriptor. A refused batch has not run.
 /// All worker work must finish in the call; do not spawn detached Rayon jobs.
@@ -505,6 +512,92 @@ impl WorkerBudget {
 #[cfg(test)]
 mod warm_tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires root to create a trusted Linux host-slot policy"]
+    fn wrapped_pool_dispatches_both_ways_and_recovers_without_workers() {
+        use crate::device::{DeviceBacking, DeviceClass, DeviceConfig, DeviceKind, IoClass};
+        use crate::encrypt::{EncryptionConfig, StoreEncryptionKey};
+        use crate::pool::{Pool, PoolConfig, PoolProperties};
+        use crate::{CompressionConfig, ObjectKey, StoreOptions};
+
+        let slots = tempfile::tempdir().unwrap();
+        std::fs::write(slots.path().join("limit"), "6").unwrap();
+        for i in 0..6 {
+            std::fs::File::create(slots.path().join(format!("slot-{i}"))).unwrap();
+        }
+        let budget = WorkerBudget::new(Some(6)).with_node_slots(slots.path()).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("member.img");
+        std::fs::File::create(&path).unwrap().set_len(64 << 20).unwrap();
+        let config = PoolConfig {
+            name: "wrapped-device".into(),
+            root_path: root.path().join("metadata"),
+            devices: vec![DeviceConfig {
+                path: path.clone(),
+                kind: DeviceKind::Block { path },
+                class: DeviceClass::Data,
+                media_class: Default::default(),
+                backing: DeviceBacking::RegularFileDev,
+                encryption: Some(EncryptionConfig::new(StoreEncryptionKey::generate())),
+                compression: Some(CompressionConfig::default()),
+            }],
+        };
+        let options = StoreOptions { worker_budget: budget.clone(), ..StoreOptions::durable() };
+        let mut pool = Pool::create(config.clone(), PoolProperties::default(), &options).unwrap();
+        let first = ObjectKey::from_name(b"without-credit");
+        let second = ObjectKey::from_name(b"with-credit");
+        // Force actual compression, leaving enough bytes for a cipher turn.
+        let mut payload = vec![0; 96 * 1024];
+        blake3::Hasher::new().finalize_xof().fill(&mut payload);
+        payload.extend_from_within(..);
+
+        // Hold one other caller per lane. Seed the prior work observation so
+        // this control depends on neither machine speed nor a sleep race.
+        let lanes = budget.primitives().unwrap();
+        let turns = [&lanes.encode, &lanes.decode, &lanes.encrypt, &lanes.decrypt].map(|lane| {
+            let turn = lane.enter(&budget, "test", 1);
+            lane.0.lock().unwrap().work = Duration::from_millis(1);
+            turn
+        });
+        let all = budget.try_reserve(6).unwrap();
+        let before = budget.primitive_dispatches().unwrap();
+        pool.put(IoClass::Data, first, &payload).unwrap();
+        assert_eq!(pool.get(IoClass::Data, first).unwrap().as_ref(), Some(&payload));
+        assert_eq!(budget.primitive_dispatches().unwrap(), before);
+        drop(all);
+
+        pool.put(IoClass::Data, second, &payload).unwrap();
+        let wire = pool.raw_primary_store().get(second).unwrap().unwrap();
+        assert!((MIN_BYTES..payload.len()).contains(&wire.len()));
+        assert_eq!(pool.get(IoClass::Data, second).unwrap().as_ref(), Some(&payload));
+        let after = pool.worker_budget().primitive_dispatches().unwrap();
+        for index in 1..=4 {
+            assert!(after[index] > before[index], "missing device dispatch: {before:?} -> {after:?}");
+        }
+        pool.export().unwrap();
+        drop(pool);
+
+        let mut wrong = config.clone();
+        wrong.devices[0].encryption = Some(EncryptionConfig::new(StoreEncryptionKey::generate()));
+        let wrong = Pool::open_read_only_existing(wrong, PoolProperties::default(), &options).unwrap();
+        let prior = budget.primitive_dispatches().unwrap();
+        assert!(!matches!(wrong.get(IoClass::Data, second), Ok(Some(_))));
+        let refused = budget.primitive_dispatches().unwrap();
+        assert!(refused[4] > prior[4], "authentication did not reach the decrypt lane");
+        assert_eq!(refused[2], prior[2], "decoder ran after authentication failed");
+        drop(wrong);
+        drop(turns);
+        assert!(budget.try_reserve(6).is_some());
+
+        let recovered = Pool::open(config, PoolProperties::default(), &StoreOptions::durable()).unwrap();
+        assert_eq!(recovered.worker_budget().primitive_dispatches(), None);
+        for key in [first, second] {
+            assert_eq!(recovered.get(IoClass::Data, key).unwrap().as_ref(), Some(&payload));
+        }
+        recovered.export().unwrap();
+    }
 
     #[test]
     fn warm_offer_needs_material_recurrence_and_cannot_extend_the_hard_expiry() {
