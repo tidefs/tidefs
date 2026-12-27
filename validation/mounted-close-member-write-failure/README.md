@@ -297,6 +297,24 @@ both nanosecond timestamps. Add `-error` instead to fail the held member
 barrier. The original operation and the younger sync must fail with
 `EIO`; reopen must show the old files without the proposed edit.
 
+### A new name and its times share a paid root
+
+`hold-batch-file` creates a regular file, refuses a duplicate, writes its
+bytes, sets explicit times and closes it. A second empty file joins the
+same group. Check the original selectors after each operation, read the
+first file and verify that the host worker installed its content. Hold the
+next member barrier. An `fsync` on the second file must not return before
+the entire group selects. Kill the owner without closing the second file;
+check both inode numbers, exact timestamps and bytes after cold import.
+
+Use `hold-batch-directory` for a directory sync, `hold-batch-sync` for
+an `O_SYNC` create, and `hold-batch-pressure` for a stream of empty creates
+with no explicit sync. Each must reach the same provider hold. In
+`hold-batch-cut`, kill before asking for the selecting barrier. In
+`hold-batch-error`, fail the first sync and require `EIO` also on retry.
+Neither loss case may expose either new name. An older dirty file in the
+original `hold-create` and `hold-stamp` cases still forces publication.
+
 ### Mixed reads and two-member close cases
 
 These are source-only additions; no results are recorded yet. The same

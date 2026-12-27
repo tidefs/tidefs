@@ -1341,7 +1341,8 @@ impl Requests {
     pub(super) fn create(&mut self, unique: u64, adapter: &mut FuseVfsAdapter,
         plan: tidefs_vfs_engine::LocalCreate, reply: ReplyCreate, started: Instant,
     ) {
-        let edit = HostedMetadata::Create(plan, Default::default());
+        let ordinary = adapter.ordinary_metadata(plan.flags);
+        let edit = HostedMetadata::Create(plan, Default::default(), ordinary);
         self.cuts.push_back(Cut { unique, before: self.edits.len(), boundary: Boundary::Metadata(Arc::new(edit)),
             reply: CutReply::Create(reply), started, retry: None });
         self.finish_cut(adapter, false);
@@ -1400,11 +1401,11 @@ impl Requests {
             (Boundary::Metadata(edit), CutReply::Create(reply)) => {
                 crate::observability::HIST_CREATE.record(cut.started.elapsed());
                 let parent = match &*edit {
-                    HostedMetadata::Create(plan, _) => plan.requested_parent.get(),
+                    HostedMetadata::Create(plan, ..) => plan.requested_parent.get(),
                     _ => return reply.reply_errno(Errno::EIO),
                 };
                 let dispatch = result.and_then(|()| {
-                    let HostedMetadata::Create(plan, inode) = Arc::try_unwrap(edit).map_err(|_| Errno::EIO)?
+                    let HostedMetadata::Create(plan, inode, _) = Arc::try_unwrap(edit).map_err(|_| Errno::EIO)?
                         else { return Err(Errno::EIO); };
                     adapter.finish_hosted_create(plan, inode.into_inner().ok_or(Errno::EIO)?)
                 });
@@ -1417,7 +1418,7 @@ impl Requests {
                 }
             }
             (Boundary::Metadata(edit), CutReply::Attributes(reply)) => {
-                let HostedMetadata::Attributes(stamp, _, ctx) = &*edit else { return reply.reply_errno(Errno::EIO); };
+                let HostedMetadata::Attributes(stamp, _, ctx, _) = &*edit else { return reply.reply_errno(Errno::EIO); };
                 let current = result.and_then(|()| adapter.engine.lock().unwrap().getattr(stamp.inode, None, ctx));
                 if fuse_op_diagnostics_enabled() {
                     eprintln!("tidefs-diagnostic: fuse setattr end unique={} ino={} status={} errno={:?} elapsed_ms={}",

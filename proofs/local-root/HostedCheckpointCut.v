@@ -217,10 +217,10 @@ Print Assumptions no_second_issue.
 Print Assumptions refusal_preserves_head.
 End UnissuedPlan.
 
-(* CREATE and metadata SETATTR still demand the original root. A body
+(* Forced CREATE and metadata SETATTR demand the original root. A body
    drain can run between authorization and application. The namespace
    stamp includes the actual parent and permissions, not just its alias.
-   No successful create exposes a handle before selection. *)
+   No forced create exposes a handle before selection. *)
 Module ForcedMetadata.
 Inductive edit := Create | Attributes.
 Inductive state := Authorized | Draining | Staged | Posted | Joined | Replied | Failed.
@@ -255,3 +255,55 @@ Print Assumptions no_reapply.
 Print Assumptions after_verification.
 Print Assumptions loss_after_offer.
 End ForcedMetadata.
+
+(* On the local only-dataset route an empty regular create can purchase
+   one group. An ordinary explicit time edit can only follow the birth
+   it names. Identities here are incarnations, not path or slot numbers.
+   Paid is the live, unspent grant, not proof of actual fit at selection. *)
+Module OpenMetadata.
+Inductive request := Birth (file : nat) | Times (file : nat).
+Record group := G { born : list nat; ops : nat; paid : bool; chosen : nat }.
+Definition live r g := match r with
+| Birth i => negb (existsb (Nat.eqb i) (born g))
+| Times i => existsb (Nat.eqb i) (born g)
+end.
+Definition apply_edit r g :=
+  G (match r with Birth i => i :: born g | Times _ => born g end)
+    (S (ops g)) true (chosen g).
+Definition accept (bound : nat) (ordinary exact room : bool) r g :=
+  if ordinary && exact && room && paid g && (S (ops g) <? bound) && live r g
+  then Some (apply_edit r g) else None.
+Theorem charged_and_bounded n a e f r g g' : accept n a e f r g = Some g' ->
+  a = true /\ e = true /\ f = true /\ paid g = true /\ paid g' = true /\
+  ops g' < n /\ chosen g' = chosen g /\ incl (born g) (born g').
+Proof.
+  unfold accept. destruct (_ && live r g) eqn:B; try discriminate.
+  repeat rewrite andb_true_iff in B. rewrite Nat.ltb_lt in B.
+  intros H; inversion H; subst. destruct r; simpl in *; intuition.
+  all: unfold incl in *; simpl; auto.
+Qed.
+Theorem no_old_stamp n a e f i g g' : accept n a e f (Times i) g = Some g' -> In i (born g).
+Proof.
+  unfold accept. destruct (_ && live (Times i) g) eqn:B; try discriminate.
+  apply andb_true_iff in B as [_ B]. simpl in B.
+  apply existsb_exists in B as [j [H E]]. apply Nat.eqb_eq in E. subst; auto.
+Qed.
+Inductive completion := Refuse | Verified (root : nat) | Unknown.
+Definition settle g c := match c with
+| Refuse => Some g
+| Verified root => Some (G [] 0 false root)
+| Unknown => None
+end.
+Theorem unpaid_only_after_selection g c g' : paid g = true -> settle g c = Some g' ->
+  paid g' = false -> c = Verified (chosen g').
+Proof. destruct c; simpl; intros A B C; inversion B; subst; [congruence|reflexivity]. Qed.
+Theorem no_rebate_to_peer prior other root allowance actual limit :
+  prior = other + root + allowance -> prior <= limit ->
+  actual <= root + allowance -> other + actual <= limit /\
+  prior - (allowance + root) = other.
+Proof. intros; lia. Qed.
+Print Assumptions charged_and_bounded.
+Print Assumptions no_old_stamp.
+Print Assumptions unpaid_only_after_selection.
+Print Assumptions no_rebate_to_peer.
+End OpenMetadata.

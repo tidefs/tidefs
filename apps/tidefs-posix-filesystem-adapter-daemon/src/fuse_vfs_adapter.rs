@@ -24,7 +24,7 @@ mod foreground;
 enum AttrStep {
     Ready(FuseAttrOut),
     #[cfg(target_os = "linux")]
-    Publish(tidefs_vfs_engine::RenameParent, SetAttr),
+    Publish(tidefs_vfs_engine::RenameParent, SetAttr, bool),
 }
 
 struct ReadReply<'a> {
@@ -5669,7 +5669,13 @@ impl FuseVfsAdapter {
         if _allow_post && attr.valid & FATTR_SIZE == 0
             && e.local_attribute_barrier(&current_attr, &effective_attr, engine_fh.as_ref())?
         {
-            return Ok(AttrStep::Publish((&current_attr).into(), effective_attr));
+            // The writer's mount and descriptor contract follows the
+            // request across a posted drain. An unresolved handle cannot
+            // authorize a volatile reply, even for an explicit timestamp.
+            let ordinary = !self.force_sync_writes && !self.writeback_cache_enabled
+                && (fh.is_none() && attr.valid & FATTR_FH == 0
+                    || engine_fh.as_ref().is_some_and(|handle| self.ordinary_metadata(handle.open_flags)));
+            return Ok(AttrStep::Publish((&current_attr).into(), effective_attr, ordinary));
         }
         let updated = if effective_attr.valid == 0 {
             e.getattr(inode_id, engine_fh.as_ref(), ctx)?
@@ -6278,6 +6284,12 @@ impl FuseVfsAdapter {
         ));
         self.remember_writeback_inode(attr.inode_id.get());
         VfsCreateDispatch { attr, adapter_fh, fuse_open_flags }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn ordinary_metadata(&self, flags: u32) -> bool {
+        !self.writeback_cache_enabled && self.write_sync_datasync(flags).is_none()
+            && flags & libc::O_DIRECT as u32 == 0
     }
 
     #[cfg(target_os = "linux")]
@@ -11015,9 +11027,9 @@ impl Filesystem for FuseVfsAdapter {
         };
         #[cfg(target_os = "linux")]
         let result = match step {
-            Ok(AttrStep::Publish(stamp, update)) => {
+            Ok(AttrStep::Publish(stamp, update, ordinary)) => {
                 let mut jobs = self.foreground.take().expect("hosted metadata carrier");
-                let edit = tidefs_local_filesystem::HostedMetadata::Attributes(stamp, update, ctx);
+                let edit = tidefs_local_filesystem::HostedMetadata::Attributes(stamp, update, ctx, ordinary);
                 jobs.attributes(req.unique(), self, edit, reply, start);
                 self.foreground = Some(jobs);
                 return;

@@ -118,6 +118,45 @@ signed dependency list and typed Pool root. The guarded publisher prices
 its own physical work and uses fresh member frontiers. A turn admitted
 ahead of an unrelated file has no right to take this fallback.
 
+### Pay for the open namespace group
+
+In the 128-file Linux archive trace at `095e09ad19`, 649 member syncs
+ran on the barrier worker inside opens and timestamp updates. Waiting for
+a whole root twice per file kept the lone extractor asleep. The opposite
+choice, treating every refused raw intent as a group reply, admits work
+without paying for its drain. The earlier mixed refill stopped before
+recovery. Do neither.
+
+On the local root filesystem of a raw singleton with no other datasets,
+let a fresh, ordinary regular create start a group at a clean boundary.
+Charge a canonical root and a preparation allowance to the existing Pool
+ledger **before** editing. Keep that charge through later writes, including
+after the last body is installed. Only the exact publisher can replace
+it with its real dependency bill. A refused quote keeps the original
+publication path; a later selection must still pass every physical check.
+This is bounded headroom, not proof that an arbitrary manifest fits.
+
+The live group can accept another create or the explicit times of a file
+born in that group. A volatile success changes the live namespace and
+quota, not the recovery frontier. No raw log entry is written. Keep the
+original barrier for synchronous mounts and handles, kernel writeback,
+older files, competing datasets and unsupported or pressured groups.
+Bound the open run by dirty operations, age and the normal pressure
+limits. A rejected request must not roll a returned name back behind a
+live handle. If an abort would undo accepted state, fence the owner.
+Keep the body wait and error at close, and retain every file, directory,
+rename and mount sync. There is still just one selected root on recovery.
+
+Check on actual FUSE that an unsynced pair is visible but has not selected
+a root. Contrast a synchronous create and a group at its limit. Stop the
+first required publication, fail it, then repeat with owner loss before
+and after acknowledgement. Verify the exact recovered names, identities,
+times and bytes. Reject any early synchronous reply, erosion of other
+grants, or loss of the held older-file controls. Repeat the installed
+archive and count waits through sync; do not score deferred work as saved.
+
+### Keep selection and retirement ordered
+
 A replacement rename binds both parents and both entries, checks the
 open victim again and distinguishes refusal before selection from failure
 after selection. A fresh required orphan record and its receipt follow

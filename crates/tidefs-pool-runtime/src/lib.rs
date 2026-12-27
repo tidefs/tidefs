@@ -11661,6 +11661,42 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ordinary_metadata_debit_is_exclusive_and_restored_on_refusal() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        owner.create_dataset_with_root(
+            "root", ROOT_DATASET_ID, DatasetType::Filesystem, Vec::new(),
+            DatasetFlags::NONE, SyncGuarantee::Local, 1, b"predecessor",
+        ).unwrap();
+        let price = owner.canonical_root_append_cost()
+            + tidefs_local_object_store::pool::MAX_SHARED_PREPARE_BYTES;
+        let free = owner.pool().pool_stats().available_bytes;
+        let before = owner.pool().raw_member_next_records();
+        owner.pool_mut().set_low_watermark_bytes(free - price + 1);
+        assert!(StagedFileCheckpoint::try_metadata_group(&owner).unwrap().is_none());
+        assert_eq!(owner.pending_payload.total(), 0);
+        owner.pool_mut().set_low_watermark_bytes(free - price);
+        let mut hold = StagedFileCheckpoint::try_metadata_group(&owner).unwrap().unwrap();
+        assert!(hold.funds_metadata_group());
+        assert_eq!(owner.pending_payload.total(), price);
+        assert!(StagedFileCheckpoint::try_metadata_group(&owner).unwrap().is_none());
+        let mut other = owner.payload_claim();
+        assert!(matches!(other.replace(&owner, 1, 1), Err(PoolRuntimeError::PhysicalNoSpace { .. })));
+        {
+            let _publishing = hold.replacing();
+            assert_eq!(owner.pending_payload.total(), 0);
+        }
+        assert_eq!(owner.pending_payload.total(), price);
+        drop(hold);
+        assert_eq!(owner.pending_payload.total(), 0);
+        assert_eq!(before, owner.pool().raw_member_next_records());
+        owner.pool_mut().set_low_watermark_bytes(0);
+        create_volume(&mut owner, "peer", 29);
+        assert!(StagedFileCheckpoint::try_metadata_group(&owner).unwrap().is_none());
+    }
+
     #[test]
     fn late_peer_preserves_staged_filesystem_checkpoint() {
         let dir = tempfile::tempdir().unwrap();

@@ -87,7 +87,7 @@ impl SharedPoolDatasetOwner {
         };
         if host.lost() || owner.mutation_requires_reopen() { return Err(Errno::EIO); }
         if owner.store.pool().host_selector_busy() { return Ok(Some(HostedStep::Busy)); }
-        if !owner.can_cross_sibling() || owner.has_buffered_file_state(inode)
+        if !owner.isolated_root_checkpoint() || owner.has_buffered_file_state(inode)
             || !owner.inode_has_pending_sync_work(inode) || !owner.is_state_dirty()
         { return Ok(None); }
         let Some((dataset, key)) = owner.preparing_file.as_ref() else { return Ok(None); };

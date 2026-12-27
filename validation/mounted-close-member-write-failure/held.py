@@ -25,7 +25,8 @@ create = stage in {'hold-create', 'hold-create-cut', 'hold-create-error'}
 stamp = stage in {'hold-stamp', 'hold-stamp-cut', 'hold-stamp-error'}
 failed = stage in {'hold-error', 'hold-create-error', 'hold-stamp-error'}
 new_time = (1_550_000_000_123_456_789, 1_600_000_000_987_654_321)
-assert rename or create or stamp or stage in {'hold-close', 'hold-error', 'hold-sync', 'hold-preseal', 'hold-mixed', 'sync-cut'}
+batch = stage.startswith('hold-batch-')
+assert batch or rename or create or stamp or stage in {'hold-close', 'hold-error', 'hold-sync', 'hold-preseal', 'hold-mixed', 'sync-cut'}
 selecting = rename or create or stamp or stage in {'hold-sync', 'sync-cut', 'hold-preseal'}
 cut = orphan_tail or stage in {'sync-cut', 'hold-rename-cut', 'hold-create-cut', 'hold-stamp-cut'}
 mixed = orphan_tail or stage == 'hold-mixed'
@@ -515,6 +516,123 @@ def rejected(call, errors):
         raise AssertionError('rename or fenced operation succeeded unexpectedly')
 
 
+def batch_test():
+    # Keep the first content barrier, then hold the next member sync.
+    # No unrelated fd can cause FLUSH in the sampler (forked above).
+    records = Path(work) / 'batch.json'
+    surviving = stage not in {'hold-batch-cut', 'hold-batch-error'}
+    if phase == 'verify':
+        expected = json.loads(records.read_text()) if surviving else {}
+        assert {p.name for p in root.iterdir()} == set(seed) | set(expected)
+        for name, image in seed.items():
+            assert (root / name).read_bytes() == image
+        for name, inode in expected.items():
+            path = root / name
+            st = path.stat()
+            assert (st.st_ino, st.st_mode & 0o777, st.st_nlink) == (inode, 0o600, 1)
+            if name == 'new':
+                assert (st.st_atime_ns, st.st_mtime_ns) == new_time, (st, new_time)
+                assert path.read_bytes() == updates['older']
+            else:
+                assert path.read_bytes() == b''
+        print('cold recovery:', stage, sorted(expected), flush=True)
+        return
+    assert phase == 'write'
+    owner_fd = os.pidfd_open(int(owner))
+    raw_fd = os.open(member, os.O_RDONLY)
+    before = choices(raw_fd)
+    assert len(before[0]) == 216 and before == [before[0]] * 3
+    identities = {}
+
+    def create_one(name, extra=0):
+        handle = os.open(root / name, os.O_CREAT | os.O_EXCL | os.O_RDWR | extra, 0o600)
+        identities[name] = os.fstat(handle).st_ino
+        return handle
+
+    def pressure():
+        # Do not let explicit sync or final close pay for this boundary.
+        handles = []
+        for i in range(64):
+            handles.append(create_one(f'empty-{i}'))
+            if arrival.is_set():
+                return handles
+        raise AssertionError('64 additional creates without a selection')
+
+    with futures.ThreadPoolExecutor(max_workers=1) as clients:
+        def unselected(call, *args):
+            future = clients.submit(call, *args)
+            limit = time.monotonic() + 6
+            while not future.done():
+                if arrived.exists() or time.monotonic() >= limit:
+                    release.touch()
+                    raise AssertionError(f'premature publication or hung edit: {call}')
+                time.sleep(.005)
+            result = future.result()
+            assert not arrived.exists() and choices(raw_fd) == before, call
+            return result
+
+        handle = unselected(create_one, 'new')
+        try:
+            unselected(create_one, 'new')
+        except FileExistsError:
+            pass
+        else:
+            raise AssertionError('accepted duplicate create')
+        assert os.pwrite(handle, updates['older'], 0) == len(updates['older'])
+        assert os.pread(handle, 4096, 0) == updates['older']
+        unselected(lambda: os.utime(handle, ns=new_time))
+        assert os.fstat(handle).st_mtime_ns == new_time[1]
+        unselected(os.close, handle)
+        empty = unselected(create_one, 'empty')
+        assert identities['empty'] != identities['new']
+        after = status()['lanes']
+        # The fresh singleton body takes the combined prefix route,
+        # not a disjoint Install followed by a separate barrier.
+        assert after['write_input']['terminal'] == 1, after
+        assert after['barrier']['terminal'] == 1 and not after['barrier']['held'], after
+        assert after['write']['install_terminal'] == 0, after
+        with mmap.mmap(raw_fd, 0, access=mmap.ACCESS_READ) as media:
+            assert media.find(updates['older']) >= 0, 'missing sealed body'
+        if stage != 'hold-batch-cut':
+            if stage == 'hold-batch-sync':
+                future = clients.submit(create_one, 'sync', os.O_SYNC)
+            elif stage == 'hold-batch-pressure':
+                import threading
+                arrival = threading.Event()
+                future = clients.submit(pressure)
+            elif stage == 'hold-batch-directory':
+                future = clients.submit(sync_directory)
+            else:
+                future = clients.submit(os.fsync, empty)
+            try:
+                limit = time.monotonic() + 8
+                while not arrived.exists():
+                    if future.done():
+                        raise AssertionError(f'no held selection: {future.result()}')
+                    assert time.monotonic() < limit
+                    time.sleep(.005)
+                during = status()
+                assert during['selecting'] and during['lanes']['barrier']['held'] == 1, during
+                primary, mate, witness = choices(raw_fd)
+                assert primary == mate == before[0] and number(witness, 0) == number(primary, 0) + 1
+                assert not future.done()
+                if stage == 'hold-batch-pressure':
+                    arrival.set()
+            finally:
+                release.touch()
+            if surviving:
+                future.result(timeout=6)
+                assert choices(raw_fd) == [witness] * 3
+                records.write_text(json.dumps(identities))
+            else:
+                rejected(future, {errno.EIO})
+                rejected(clients.submit(os.fsync, empty), {errno.EIO})
+        # No export, next handle release, sync or process exit before loss.
+        signal.pidfd_send_signal(owner_fd, signal.SIGKILL)
+    os.close(owner_fd)
+    os.close(raw_fd)
+
+
 if phase == 'seed':
     if rename:
         source.parent.mkdir()
@@ -525,6 +643,8 @@ if phase == 'seed':
             assert n == len(image), (name, n, len(image))
             os.fsync(fd.fileno())
     sync_directory()
+elif batch:
+    batch_test()
 elif phase == 'write':
     hold()
 elif orphan_tail:

@@ -595,23 +595,61 @@ impl Drop for PayloadClaim {
 pub struct StagedFileCheckpoint(PayloadClaim);
 
 impl StagedFileCheckpoint {
+    /// A clean root on a single-dataset import can pay for a run of
+    /// ordinary creates. Unlike a staged body, preparation has not yet
+    /// happened. Keep the entire debit, not just its root. Subsequent
+    /// file writes still buy their own payload grants in the same ledger.
+    #[cfg(target_os = "linux")]
+    pub fn try_metadata_group(runtime: &PoolRuntime) -> Result<Option<Self>> {
+        if !runtime.can_protect_ordinary_root() || runtime.pending_metadata.is_some()
+            || runtime.checkpoint_credit.is_some() || runtime.pending_payload.total() != 0
+            || runtime.root.catalog.len() != 1 || runtime.root.dataset_roots.len() != 1
+            || !runtime.root.dataset_roots.contains_key(&super::ROOT_DATASET_ID)
+            || runtime.root.file_reservations.total != 0
+        {
+            return Ok(None);
+        }
+        let price = runtime.canonical_root_append_cost()
+            .checked_add(tidefs_local_object_store::pool::MAX_SHARED_PREPARE_BYTES)
+            .ok_or(PoolRuntimeError::Bounds)?;
+        let Some(limit) = runtime.pool.raw_checkpoint_payload_limit(1)? else { return Ok(None); };
+        if price > limit { return Ok(None); }
+        let mut claim = runtime.payload_claim();
+        match claim.replace_filesystem(runtime, super::ROOT_DATASET_ID, 0,
+            std::iter::empty(), price, true)
+        {
+            Ok(()) => (),
+            Err(PoolRuntimeError::PhysicalNoSpace { .. }) => return Ok(None),
+            Err(error) => return Err(error),
+        }
+        claim.owner.lock().staged += 1;
+        Ok(Some(Self(claim)))
+    }
+
+    /// A converted body always relinquishes all fixed bytes. Only this
+    /// second kind of debit can authorize an open namespace group.
+    #[cfg(target_os = "linux")]
+    pub fn funds_metadata_group(&self) -> bool { self.0.fixed != 0 }
+
     /// Replace the placeholder with the actual plan for one exclusive turn.
     /// Restore it on return, including on refusal or unwinding.
     pub fn replacing(&mut self) -> impl Drop + '_ {
-        struct Restore<'a>(&'a PendingPayload);
+        struct Restore<'a>(&'a PayloadClaim);
         impl Drop for Restore<'_> {
             fn drop(&mut self) {
-                let mut ledger = self.0.lock();
+                let mut ledger = self.0.owner.lock();
+                ledger.fixed += self.0.fixed;
                 ledger.replacing -= 1;
                 ledger.roots += 1;
                 ledger.staged += 1;
             }
         }
         let mut ledger = self.0.owner.lock();
+        ledger.fixed -= self.0.fixed;
         ledger.replacing += 1;
         ledger.roots -= 1;
         ledger.staged -= 1;
-        Restore(&self.0.owner)
+        Restore(&self.0)
     }
 }
 

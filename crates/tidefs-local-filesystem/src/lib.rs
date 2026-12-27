@@ -22834,6 +22834,15 @@ impl PoolDatasetOwner {
     }
 
     fn rollback_mutation_delta(&mut self) {
+        #[cfg(target_os = "linux")]
+        if self.filesystem.staged_checkpoint.as_ref().is_some_and(|row| row.funds_metadata_group()) {
+            // This undo base includes a name already returned to the
+            // kernel. An error after a later edit cannot remove the name
+            // under that handle or let its inode number be issued again.
+            // A clean pre-edit refusal never comes through rollback.
+            self.abandon_hosted_checkpoint();
+            return;
+        }
         self.filesystem.metadata_base = None;
         self.filesystem.inode_cache.borrow_mut().clear();
         self.store.discard_metadata_candidate();

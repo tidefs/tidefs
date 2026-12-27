@@ -148,24 +148,25 @@ impl HostedAccess<'_> {
     }
 }
 
-/// Only fresh regular creates and explicit, changing timestamps may
-/// enter this cut. The result cell binds one newly assigned inode to
-/// this request. A number is not a handle or a publication receipt.
+/// Only fresh regular creates and explicit, changing timestamps enter
+/// this cut. The last field records eligibility for ordinary writeback,
+/// not permission to skip any publication. The result cell binds one
+/// newly assigned inode to this request. It is not a receipt.
 pub enum HostedMetadata {
-    Create(tidefs_vfs_engine::LocalCreate, std::sync::OnceLock<InodeId>),
-    Attributes(tidefs_vfs_engine::RenameParent, tidefs_vfs_engine::SetAttr, tidefs_vfs_engine::RequestCtx),
+    Create(tidefs_vfs_engine::LocalCreate, std::sync::OnceLock<InodeId>, bool),
+    Attributes(tidefs_vfs_engine::RenameParent, tidefs_vfs_engine::SetAttr, tidefs_vfs_engine::RequestCtx, bool),
 }
 
 impl HostedMetadata {
     fn stamp(&self) -> tidefs_vfs_engine::RenameParent {
         match self {
-            Self::Create(plan, _) => plan.parent,
+            Self::Create(plan, ..) => plan.parent,
             Self::Attributes(inode, ..) => *inode,
         }
     }
 
     pub fn affects(&self, ino: u64) -> bool {
-        self.stamp().inode.get() == ino || matches!(self, Self::Create(plan, id)
+        self.stamp().inode.get() == ino || matches!(self, Self::Create(plan, id, _)
             if plan.requested_parent.get() == ino || id.get().is_some_and(|id| id.get() == ino))
     }
 }
@@ -408,14 +409,18 @@ impl SharedPoolDatasetOwner {
         let current = owner.inode_attr(current);
         if stamp != tidefs_vfs_engine::RenameParent::from(&current) { return Err(Errno::ESTALE); }
         self.open_file_reads.lock().unwrap().fill(None);
+        // Resolve pressure and buy the root before applying the edit.
+        // A provisional first purchase stays local until a successful
+        // mutation. Failure drops it without touching an earlier epoch.
+        let funding = owner.metadata_schedule(edit, &current).map_err(|error| map_errno(&error))?;
         let (intent, ancestors) = match edit {
-            HostedMetadata::Attributes(_, update, _) => {
+            HostedMetadata::Attributes(_, update, ..) => {
                 if !Vfs::explicit_time_edit(&current, update) { return Err(Errno::ESTALE); }
                 let Some(intent) = Vfs::stage_metadata_setattr(owner, stamp.inode, update)?
                     else { return Ok(HostedStep::Complete); };
                 (intent, None)
             }
-            HostedMetadata::Create(plan, created) => {
+            HostedMetadata::Create(plan, created, _) => {
                 if created.get().is_some() { return Err(Errno::ESTALE); }
                 let (inode, ancestors, intent) = Vfs::stage_local_create(owner, plan)?;
                 if created.set(inode).is_err() {
@@ -425,11 +430,26 @@ impl SharedPoolDatasetOwner {
                 (intent, Some(ancestors))
             }
         };
-        // Do not infer the force decision from an attribute mask. Never
-        // replace a selected intent or group reply by a different promise.
+        // Refused means that no raw intent was issued. It is never by
+        // itself a reason to answer. A different result is a protocol
+        // change, not a way to acquire this schedule.
         if intent != IntentLogReplyState::Refused {
             owner.abandon_hosted_checkpoint();
             return Err(Errno::EIO);
+        }
+        if let MetadataSchedule::Group(first) = funding {
+            if !owner.mutation_needs_publication() {
+                if let Some(first) = first {
+                    owner.filesystem.staged_checkpoint = Some(first);
+                }
+                if let Some(ancestors) = ancestors {
+                    Vfs::charge_empty_regular_file(owner, &ancestors);
+                }
+                return Ok(HostedStep::Complete);
+            }
+            // A timer crossed during mutation. The first grant is still
+            // private and must not compete with this very publication.
+            drop(first);
         }
         let flight = owner.issue_local_barrier(&turn, Boundary::Metadata(ancestors)).map_err(|error| {
             // The edit is already applied. Losing exclusive custody now
@@ -526,8 +546,61 @@ impl SharedPoolDatasetOwner {
     }
 }
 
+enum MetadataSchedule {
+    Select,
+    Group(Option<tidefs_pool_runtime::StagedFileCheckpoint>),
+}
+
 impl PoolDatasetOwner {
-    fn can_cross_sibling(&self) -> bool {
+    fn metadata_schedule(&self, edit: &HostedMetadata, current: &InodeAttr) -> Result<MetadataSchedule> {
+        use MetadataSchedule::{Group, Select};
+        let fs = &self.filesystem;
+        let group = &fs.commit_group;
+        // The global throughput profile can run for minutes. Do not
+        // charge a single small prepared root for that entire interval.
+        // The limit counts intervening data writes as well as names.
+        const OPS: u64 = 64;
+        if !matches!(edit, HostedMetadata::Create(_, _, true) | HostedMetadata::Attributes(_, _, _, true))
+            || current.flags.to_raw_flags() != 0
+            || group.phase != CommitGroupPhase::Open || group.should_backpressure()
+            || group.dirty_ops.saturating_add(1) >= OPS || group.should_quiesce()
+            || fs.uncommitted_mutation_count.saturating_add(1) >= fs.max_uncommitted_mutations
+            || !self.parked_filesystems.is_empty() || self.store.dataset_catalog().len() != 1
+            || !self.isolated_root_checkpoint() || fs.forced_group.is_some()
+        {
+            return Ok(Select);
+        }
+        if let Some(row) = &fs.staged_checkpoint {
+            if !row.funds_metadata_group() || fs.mutation_delta.is_none()
+                || group.commit_group_elapsed() >= std::time::Duration::from_secs(2)
+            {
+                return Ok(Select);
+            }
+            // A timestamp on a previously selected file still requires
+            // its old checkpoint. Only a birth in this same undo base
+            // can be covered by the new name's grant.
+            if let HostedMetadata::Attributes(stamp, ..) = edit {
+                if current.kind != NodeKind::File
+                    || !fs.mutation_delta.as_ref().and_then(|d| d.old_inodes.get(&stamp.inode))
+                        .is_some_and(|before| before.nlink == 0 && before.metadata_version == 0)
+                {
+                    return Ok(Select);
+                }
+            }
+            return Ok(Group(None));
+        }
+        if !matches!(edit, HostedMetadata::Create(..)) || self.is_state_dirty()
+            || fs.mutation_delta.is_some() || !fs.pending_permits.is_empty()
+            || fs.uncommitted_mutation_count != 0 || !fs.state.dirty_extent_maps.is_empty()
+            || fs.state.space_accounting.projected_counters_after_pending().reserved_bytes != 0
+        {
+            return Ok(Select);
+        }
+        let row = tidefs_pool_runtime::StagedFileCheckpoint::try_metadata_group(&self.store)?;
+        Ok(if row.is_some() { Group(row) } else { Select })
+    }
+
+    fn isolated_root_checkpoint(&self) -> bool {
         let fs = &self.filesystem;
         fs.mounted_dataset_id == ROOT_DATASET_ID && !fs.in_transaction && !fs.auto_commit
             && !cfg!(feature = "data-policy") && self.allows_detached_file_encoding()
@@ -552,7 +625,7 @@ impl PoolDatasetOwner {
         let prepare = if across_sibling {
             // No snapshots, live intents, sweep or file buffers can join
             // this cut. The lower route forbids an inline fallback too.
-            if !matches!(boundary, Boundary::File { datasync: false, .. }) || !self.can_cross_sibling() {
+            if !matches!(boundary, Boundary::File { datasync: false, .. }) || !self.isolated_root_checkpoint() {
                 return Err(FileSystemError::DirtyAdmissionDeferred);
             }
             self.ensure_mutation_allowed("publish ready root over sibling placement")?;
