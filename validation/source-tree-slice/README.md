@@ -531,3 +531,79 @@ the timings do not establish an extraction speedup.
 | --- | --- |
 | Live allocation delta trial | `tidefs/tidefs@5df1f6bd7` |
 | Linux build, mounted recovery, archive and focused Rust tests | `0215751f9bbbc70d8c210cc01c9ecb9357638f2f591487cd9dac9215dd28a883` |
+
+## Foreground workers and raw file creation
+
+**The 128-file prefix still misses the speed target.** The first change
+let unrelated requests finish but did not show a serial speedup.
+Holding new names and timestamps for one funded root reduced the number
+of selections. File data still had to reach the member before close.
+The [fault controls](../mounted-close-member-write-failure/README.md#a-new-name-and-its-times-share-a-paid-root)
+exercise that distinction. None of these runs qualifies a full unpack.
+
+Run the [owner and guest cut](#repeat-the-full-archive-owner-and-guest-cut)
+with the pinned 870,400-byte Linux 7.0 input. Each comparison used three
+rounds of OpenZFS, the earlier build, OpenZFS, the later build. OpenZFS
+2.2.2 used `sync=standard`, atime and compression off, with cache flushes
+enabled. All 36 fresh imports matched names, attributes and bytes twice.
+That covers guest loss, not physical power loss.
+
+| Installed CLI | SHA-256 |
+| --- | --- |
+| `8932c1e37b` stock | `093f062fa2b1b42df23609f88beea6761cf06664156b0d4dadc9c29caeb7a064` |
+| `095e09ad19` posted checkpoints | `3e2438e86209a6211b77d47f1ed5d5c7f6867e044353f89e14ed10013e309ca2` |
+| `377f7b9d36` grouped names | `801e86281b7f02aadf475ce9124c4e800330fdaa012a5364663d0d9249b87c72` |
+| `6d8bfed7ca` adjacent read | `ddd237576bb00ad51a29f4741e8ffb4a8c75cdd7e37183bb0194b4be05d9a22b` |
+
+Through sync sums extraction and explicit syncs. It excludes boot, the
+attribute check before sync and reopening. The last two columns sum the
+separate timed name, stat and byte checks after import. They exclude the
+additional attribute oracle. Each TideFS row gives the median of three runs. Each
+OpenZFS row uses all six in that comparison. Disk flushes count only
+extraction, not the subsequent drain.
+
+| Comparison | Build | Extract (s) | Through sync (s) | Flushes | First check (s) | Repeat (s) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | stock | 26.137 | 26.343 | 679 | 0.348 | 0.310 |
+| 1 | posted checkpoints | 26.325 | 26.522 | 687 | 0.541 | 0.303 |
+| 1 | OpenZFS | 0.074 | 0.436 | 3 | 0.826 | 0.067 |
+| 2 | stock | 26.297 | 26.476 | 680 | 0.370 | 0.296 |
+| 2 | grouped names | 7.754 | 7.868 | 205 | 0.576 | 0.301 |
+| 2 | OpenZFS | 0.068 | 0.559 | 2 | 0.900 | 0.070 |
+| 3 | grouped names | 7.510 | 7.635 | 204 | 0.553 | 0.297 |
+| 3 | adjacent read | 8.815 | 8.984 | 210 | 0.474 | 0.344 |
+| 3 | OpenZFS | 0.092 | 0.481 | 2 | 0.671 | 0.066 |
+
+Elapsed time through sync varied by more than 5%. In comparison 2 the
+outer guest lost 29–35% of CPU time to steal during TideFS write runs. Even the
+fastest grouped run through sync (7.75 s) took about ten times as
+long as the slowest OpenZFS run (0.78 s). The grouped build wrote less
+to the virtual disk during extraction (2,956 vs 13,676 KiB at the
+median), but its first content check got slower. Neither a component
+count nor a noisy median proves non-regression.
+
+Separate tracefs runs paired syscall entry and exit by thread. These
+numbers describe where callers waited. Do not add a nested worker wait
+to the time already charged to its caller.
+
+* Posted checkpoints: 649 of 685 `fsync` and `fdatasync` calls ran on
+  `tidefs-Barrier`. Of those, 254 fell inside tar's `openat` calls and
+  395 inside `utimensat`. The caller spent 10.57 s opening files, 14.69 s
+  setting times and 0.36 s closing them.
+* Grouped names: 128 timestamp updates followed a write and preceded a
+  close. Of those, 117 each contained just one worker sync. Those syncs
+  alone took 2.19 s. The gaps between application calls for those files
+  totaled 1.22 ms. The corresponding OpenZFS run took 0.53 s through
+  sync. Do not count moving this wait to close as eliminating it.
+* Grouped names after import: all 128 nonempty first reads used two
+  sequential member transfers each. Between submission and collection
+  the owner spent 163 of the 305 ms inside the reads. The repeat used
+  128 windows and no new member transfers. Stock spent 123 ms in first
+  reads and 38 ms in repeat reads in a separate trace.
+* With the adjacent read, 127 first reads used one member transfer and
+  one used two. Submission through collection totaled 79 of 185 ms.
+  The 128 repeat reads again needed no new member transfer. In comparison
+  3 (untraced), first byte checks alone fell from 473 to 381 ms at the
+  median, but repeat checks rose from 221 to 246 ms. OpenZFS needed 610
+  and 28 ms respectively. The trace explains a change in work, not an
+  overall performance win.

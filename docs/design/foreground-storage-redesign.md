@@ -144,7 +144,9 @@ interval and a joined request. A later window must return just the
 requested payload. Reject a changed receipt, corrupt leaf or stale
 observer. Rerun the same installed archive through recovery, and compare
 cold and repeat reads separately. A smaller request count without a
-faster read is not a performance result.
+faster read is not a performance result. See the [matched archive
+runs](../../validation/source-tree-slice/README.md#foreground-workers-and-raw-file-creation)
+for the time through sync and the two read passes on the same input.
 
 ### Pay for the open namespace group
 
