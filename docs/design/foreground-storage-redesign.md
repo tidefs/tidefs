@@ -215,6 +215,17 @@ depend on a live reservation. A different shared record would have to
 work in both userspace and native replay, including selected corruption,
 a torn tail, retirement and a following append of another size.
 
+Reusing the manifest's compact checksum when framing the same immutable
+leaf did not remove a wait. In three rounds of 32 whole-grain (128 KiB)
+overwrites on a file member, median time through sync rose from 82 to
+107 ms for one file and from 141 to 158 ms for a concurrent pair. Stock
+took 89 and 155 ms; OpenZFS took 16 and 45 ms. The two TideFS candidates
+completed 96 Barrier jobs each per 32 single-file cycles. These count
+provider completions, not device flushes. All twelve exports and reimports
+preserved both files. CPU steal ranged from 34% to 40%, so this does not
+establish a causal slowdown. Keep the existing frame construction. Fewer
+hash passes alone do not justify adding a second input to it.
+
 ### Read a small file and its authority in one turn
 
 At `377f7b9d36` the first read of 128 small files after the archive cut

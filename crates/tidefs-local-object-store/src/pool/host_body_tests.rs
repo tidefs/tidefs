@@ -989,6 +989,9 @@ fn price_a_full_host_graph_once_and_preserve_every_receipt_boundary() {
 fn strict_prefix_declines_duplicate_names_without_staging_on_either_side_of_inline_size() {
     let (fixture, mut pool) = Fixture::new();
     pool.put_with_receipt(IoClass::Data, key(b"advance ordinary stop"), b"occupied").unwrap();
+    // Settle the ordinary setup write. An open group would refuse the
+    // hosted frontier before the Store could check any duplicate names.
+    pool.sync_all().unwrap();
     let mut keys = Vec::new();
     for i in 0..4_u64 { keys.push(key(&i.to_le_bytes())); }
     let bodies: &[u8] = b"body";
@@ -1001,6 +1004,11 @@ fn strict_prefix_declines_duplicate_names_without_staging_on_either_side_of_inli
         let first = store.raw_member_next_record().unwrap();
         let start = store.host_prefix_offset(bytes).unwrap();
         let selected = store.test_hosted_span_copies();
+        for &(name, _, _) in &rows {
+            assert_ne!(name, Pool::canonical_root_key());
+            assert!(!crate::is_pool_placement_scan_internal_key(name));
+            assert!(store.raw_body_slots_available(name, placement_receipt_object_key(name)));
+        }
         assert!(store.stage_host_prefix(start, bytes, first, &rows).is_err());
         assert_eq!(store.raw_member_next_record(), Some(first));
         assert_eq!(store.host_prefix_offset(bytes), Some(start));
