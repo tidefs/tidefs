@@ -3,7 +3,7 @@
 //! root. Both the initial plan and the join derive the *unchanged* rows from
 //! the verified predecessor. No member handle or key crosses into FUSE.
 use super::*;
-use tidefs_local_object_store::host_io::HostIo;
+use tidefs_local_object_store::host_io::{FileAssembly, HostIo};
 use tidefs_local_object_store::pool::{DetachedMemberSource, HostedMemberPost, HostedMemberRead, PendingHostBody};
 use std::os::fd::BorrowedFd;
 
@@ -47,13 +47,10 @@ impl BaseRead {
         self.pending.as_ref().map(HostedMemberRead::readiness)
     }
 
-    fn advance_record(&mut self, host: &HostIo, key: ObjectKey, expected: Option<(u64, u64)>) -> Result<BaseStep> {
+    fn advance_record(&mut self, assembly: &FileAssembly, key: ObjectKey, expected: Option<(u64, u64)>) -> Result<BaseStep> {
         if !self.source.hosted_generation_current() { return Ok(BaseStep::Stale); }
         let Some(mut member) = self.source.pin_hosted() else { return Ok(BaseStep::Busy); };
-        let post = match expected {
-            Some((generation, len)) => member.post_chunk(host, key, generation, len),
-            None => member.post(host, key, None),
-        }?;
+        let post = member.post_predecessor(assembly, key, expected)?;
         match post {
             HostedMemberPost::Posted => {
                 self.pending = Some(member);
@@ -64,7 +61,7 @@ impl BaseRead {
         }
     }
 
-    pub(crate) fn advance(&mut self, host: &HostIo, image: &crate::DetachedFileImage) -> Result<BaseStep> {
+    pub(crate) fn advance(&mut self, assembly: &FileAssembly, image: &crate::DetachedFileImage) -> Result<BaseStep> {
         let mut completed = if let Some(member) = self.pending.as_mut() {
             let Some(frame) = member.collect()? else { return Ok(BaseStep::Pending); };
             self.pending.take();
@@ -75,7 +72,7 @@ impl BaseRead {
         if self.manifest.is_none() {
             let Some(frame) = completed.take() else {
                 let key = self.owner.scope(content_object_key_for_version(inode, self.base.data_version));
-                return self.advance_record(host, key, None);
+                return self.advance_record(assembly, key, None);
             };
             let read = PatchManifestRead { birth: frame.observed_identity().ok_or_else(invalid)?,
                 keyspace: self.owner, record: self.base.clone() };
@@ -99,7 +96,7 @@ impl BaseRead {
             let Some(frame) = completed.take() else {
                 let key = self.owner.scope(content_chunk_object_key_for_version(inode, row.data_version, index));
                 let expected = (row.placement_receipt_generation, plain_content_frame_len(row));
-                return self.advance_record(host, key, Some(expected));
+                return self.advance_record(assembly, key, Some(expected));
             };
             let Some(bytes) = hosted_read::Chunk::patch_seed(old, self.owner, row, &frame,
                 image.record.size, &image.workers.budget)? else { return Ok(BaseStep::Unsupported); };
@@ -123,7 +120,7 @@ impl BaseRead {
                 None => {
                     let Some(frame) = completed.take() else {
                         let expected = (row.placement_receipt_generation, plain_content_frame_len(row));
-                        return self.advance_record(host, key, Some(expected));
+                        return self.advance_record(assembly, key, Some(expected));
                     };
                     if frame.bytes().len() as u64 != plain_content_frame_len(row) {
                         return Ok(BaseStep::Unsupported);

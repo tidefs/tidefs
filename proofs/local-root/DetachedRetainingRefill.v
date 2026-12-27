@@ -70,3 +70,42 @@ Definition foreign_stop (epoch observed : nat) := negb (Nat.eqb epoch observed).
 Theorem reject_preexisting_record epoch : foreign_stop epoch epoch = false.
 Proof. unfold foreign_stop. rewrite Nat.eqb_refl. reflexivity. Qed.
 Print Assumptions reject_preexisting_record.
+
+(* Recovery can stop at an incomplete record without a zero header. Only
+   a retaining fold, not a deletion or a prefix append, may admit that
+   exact predecessor by replaying the complete, unclipped active window. *)
+Module RecoveredStop.
+Record observation := Observe { epoch : nat; offset : nat; sequence : nat;
+                                header : nat; inventory : list nat }.
+Inductive admit : observation -> observation -> Prop :=
+| replay_exact e at_ n h rows : h <> 0 ->
+    admit (Observe e at_ n h rows) (Observe e at_ n h rows).
+Theorem same_stop old live : admit old live ->
+  epoch live = epoch old /\ offset live = offset old /\ sequence live = sequence old /\
+  header live = header old /\ inventory live = inventory old.
+Proof. intro H. inversion H. repeat split. Qed.
+Theorem no_new_record old live : offset old <> offset live -> ~ admit old live.
+Proof. intros H A. inversion A. congruence. Qed.
+Theorem no_replacement old live : header old <> header live -> ~ admit old live.
+Proof. intros H A. inversion A. congruence. Qed.
+End RecoveredStop.
+
+(* Scheduling is distinct from publication. A drain announces interest
+   first, then observes the maintenance lease under the Pool lock. Its
+   wait owns no lock needed by the join. Sibling drains can overlap. *)
+Module CarrierDrain.
+Record state := S { drains : nat; lease : bool }.
+Inductive edge : state -> state -> Prop :=
+| start : edge (S 0 false) (S 0 true)
+| joined n : edge (S n true) (S n false)
+| announce n b : edge (S n b) (S (Datatypes.S n) b)
+| release n b : edge (S (Datatypes.S n) b) (S n b).
+Theorem drain_excludes_restart n after :
+  edge (S (Datatypes.S n) false) after -> lease after = false.
+Proof. intro H. inversion H; reflexivity. Qed.
+Theorem outstanding_can_join n : edge (S (Datatypes.S n) true) (S (Datatypes.S n) false).
+Proof. constructor. Qed.
+Theorem sibling_stays_protected n after :
+  edge (S (Datatypes.S (Datatypes.S n)) false) after -> drains after <> 0.
+Proof. intro H. inversion H; discriminate. Qed.
+End CarrierDrain.

@@ -1004,12 +1004,19 @@ impl SecondaryFilesystemMount {
             .map(|(previous, last)| previous.plus(last));
         // Leave the directory in place for reopen. Return storage custody even
         // on a failed join; the carrier error still prevents a clean export.
+        // The FUSE destroy callback's own pause ended on the carrier
+        // thread. Reacquire for the joined drain and detach, even after
+        // a failed session. A timeout cannot erase either close result.
+        let drain = primary.pause_for_carrier_drain(FUSE_ADMIN_DRAIN_WAIT);
         let close = if self.primary {
             Self::close_joined_root(&self.owner, self.read_only, &self.dataset_replacement)
         } else {
             primary.detach_filesystem(self.owner).map_err(|error| error.to_string())
         };
-        combine_completion_results(session, close)
+        let maintenance = drain.map(drop).map_err(|error| {
+            format!("maintenance did not quiesce for joined filesystem drain: {error:?}")
+        });
+        combine_completion_results(session, combine_completion_results(maintenance, close))
     }
 
     fn close_joined_root(
@@ -4937,6 +4944,12 @@ fn pool_status(
         Err(std::sync::TryLockError::WouldBlock) => return pool_status_owner_busy(),
         Err(std::sync::TryLockError::Poisoned(_)) => return LivePoolAdminResponse::error(1, "active block export lock poisoned"),
     };
+    let primitive_counts = match admin {
+        LiveOwnerAdmin::Fuse { pool_owner, .. } => pool_owner.primitive_dispatches()
+            .map(|counts| (counts, pool_owner.parity_dispatches())),
+        #[cfg(feature = "block-volume")]
+        LiveOwnerAdmin::StandaloneBlock { .. } => None,
+    };
     let direct_manifest = match admin {
         LiveOwnerAdmin::Fuse { pool_owner, .. } => Some(pool_owner.direct_manifest_cache_stats()),
         #[cfg(feature = "block-volume")]
@@ -4968,6 +4981,11 @@ fn pool_status(
                         lanes[lane]["terminal"] = json!(members.saturating_add(windows));
                         lanes[lane]["window_terminal"] = json!(windows);
                         lanes[lane]["member_terminal"] = json!(members);
+                    } else if lane == "write" {
+                        let (sources, installs) = service.write_terminals();
+                        lanes[lane]["terminal"] = json!(sources.saturating_add(installs));
+                        lanes[lane]["predecessor_terminal"] = json!(sources);
+                        lanes[lane]["install_terminal"] = json!(installs);
                     }
                 }
                 status["host_io"] = json!({
@@ -4988,12 +5006,6 @@ fn pool_status(
         if let Some(records) = scrub_observations {
             status["host_scrub_verified_records"] = json!(records);
         }
-        let primitive_counts = match admin {
-            LiveOwnerAdmin::Fuse { pool_owner, .. } => pool_owner.primitive_dispatches()
-                .map(|counts| (counts, pool_owner.parity_dispatches())),
-            #[cfg(feature = "block-volume")]
-            LiveOwnerAdmin::StandaloneBlock { .. } => None,
-        };
         if let Some(([checksum, encode, decode, encrypt, decrypt, verify], parity)) = primitive_counts {
             let mut counters = json!({
                 "checksum": checksum, "encode": encode, "decode": decode,
@@ -5077,9 +5089,12 @@ fn pool_status(
             use std::fmt::Write as _;
             let _ = write!(text, "\n  host scrub verified records since import: {records}");
         }
-        if let Some([checksum, encode, decode, encrypt, decrypt, verify]) = primitive_counts {
+        if let Some(([checksum, encode, decode, encrypt, decrypt, verify], parity)) = primitive_counts {
             use std::fmt::Write as _;
             let _ = write!(text, "\n  worker dispatches since import: checksum={checksum} encode={encode} decode={decode} encrypt={encrypt} decrypt={decrypt} verify={verify}");
+            if let Some([generate, reconstruct]) = parity {
+                let _ = write!(text, " parity_generate={generate} parity_reconstruct={reconstruct}");
+            }
         }
 
         {

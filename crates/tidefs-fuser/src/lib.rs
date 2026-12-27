@@ -508,6 +508,11 @@ pub trait Filesystem {
     #[cfg(target_os = "linux")]
     fn defer_namespace_views(&self) -> bool { false }
 
+    /// GETXATTR can be a prerequisite for the kernel's next WRITE. Only a
+    /// filesystem that orders its inode observations may bypass a mutation.
+    #[cfg(target_os = "linux")]
+    fn defer_attribute_view(&self, _node: u64) -> bool { self.defer_mutations() }
+
     /// Optional, fixed native WRITE ceiling. Both Linux INIT and the
     /// bounded receive queue use it. Not used by guest dispatch.
     #[cfg(target_os = "linux")]

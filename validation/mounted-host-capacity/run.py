@@ -116,6 +116,18 @@ def root_refs(member, choice):
     return u64(body, 10), receipt[2], receipt[3], rows, queues
 
 
+def same_or_reclaim(member, prior, current):
+    if current == prior:
+        return
+    # Idle reclaim can publish a queue-only successor independently of a
+    # clean FSYNC. No other change, history search or skipped parent qualifies.
+    old_gen, _, _, old_roots, old_queues = root_refs(member, prior)
+    gen, parent, _, roots, queues = root_refs(member, current)
+    require(u64(current, 0) == u64(prior, 0) + 1 and gen == old_gen + 1
+            and parent == u64(prior, 8) and roots == old_roots and queues != old_queues,
+            'unrelated dataset change or missing predecessor in idle reclaim window')
+
+
 def install_receipt_generations(image):
     # Independent WRITE contains the original data/receipt pairs, with
     # optional aligned zero gaps. Do not scan outside the trapped syscall.
@@ -215,7 +227,7 @@ class WorkerGate:
     def __init__(self, trial, lane, mode, *targets):
         self.trial = trial
         self.label = lane + '-gate'
-        self.tids = trial.worker_ids(lane)
+        self.tids = {int(tid) for tid in trial.worker_ids(lane)}
         require(len(self.tids) == trial.width, 'wrong width for ' + lane)
         self.proc = trial.spawn(self.label, [trial.work / 'lane-gate', mode,
                             str(trial.provider.pid), str(trial.width),
@@ -264,6 +276,13 @@ class WorkerGate:
         self.event(b'RELEASED', 4)
         require(self.proc.wait(timeout=2) == 0, f'{self.label}: no clean detach')
 
+    def continue_to_prepare(self):
+        self.still_held()
+        self.proc.stdin.write(b'P')
+        self.proc.stdin.flush()
+        self.stopped.clear()
+        self.arrived(0)
+
     def continue_to_full_sync(self):
         self.still_held()
         self.proc.stdin.write(b'C')
@@ -281,8 +300,8 @@ class Trial:
         self.owners = {}
         self.gate = directory / 'arrived'
         self.release = directory / 'release'
-        self.runtime = directory / 'runtime'
-        self.runtime.mkdir()
+        self.runtime = directory / 'runtime' / RUN.name
+        self.runtime.mkdir(parents=True)
         self.names = {k: f'capacity-{directory.name}-{k}' for k in 'ab'}
         self.members = {k: directory / f'{k}.img' for k in 'ab'}
         self.mounts = {k: directory / f'mnt-{k}' for k in 'ab'}
@@ -358,13 +377,21 @@ class Trial:
         self.provider = self.spawn('provider' if injected else 'recovery-provider', args, env=env)
         def registered():
             require(self.provider.poll() is None, 'provider exited before registration')
-            return (ADDRESS.is_socket() and Path(f'/proc/{self.provider.pid}/exe').samefile(self.ctl)
-                    and self.worker_ids('Barrier') and len(self.worker_ids('Barrier')) == self.width)
-        until(registered, 5, 'provider registration or wrong available_parallelism')
+            if not ADDRESS.is_socket() or not Path(f'/proc/{self.provider.pid}/exe').samefile(self.ctl):
+                return False
+            # The socket can exist before every worker has set its thread
+            # name. Require one complete snapshot inside the same deadline.
+            snapshot = tasks(self.provider.pid)
+            for lane in ('Barrier', 'Read', 'Write', 'WriteInput'):
+                name = ('tidefs-' + lane)[:15]
+                count = sum(t['comm'] == name for t in snapshot.values())
+                require(count <= self.width, 'excess host workers: ' + lane)
+                if count < self.width:
+                    return False
+            return snapshot
+        ready = until(registered, 5, 'provider registration or wrong available_parallelism')
         self.barriers = self.worker_ids('Barrier')
-        for lane in ('Read', 'Write', 'WriteInput'):
-            require(len(self.worker_ids(lane)) == self.width, 'unexpected host worker count: ' + lane)
-        self.record('provider', pid=self.provider.pid, tasks=tasks(self.provider.pid), cpus=cpus)
+        self.record('provider', pid=self.provider.pid, tasks=ready, cpus=cpus)
 
     def worker_ids(self, lane):
         comm = ('tidefs-' + lane)[:15]
@@ -400,7 +427,9 @@ class Trial:
         until(present, 30, f'{phase} import {k}')
         require(Path(f'/proc/{owner.pid}/exe').samefile(self.ctl), 'wrong owner executable')
         if phase != 'cold':
-            self.status(k)
+            # Linux can publish the mount before the live owner serves its
+            # control socket. Only the initial registration gap is retryable.
+            until(lambda: self.status(k, starting=True), 3, f'owner ready {k}')
         else:
             entry = next(line for line in Path('/proc/self/mountinfo').read_text().splitlines()
                          if line.split()[4] == str(path))
@@ -485,12 +514,23 @@ class Trial:
         self.record('fuse-ack', opcode=opcode, channel=chan, unique=unique, client_pid=pid)
         return chan
 
-    def status(self, k, lost=False, *, full=False):
+    def status(self, k, lost=False, *, full=False, starting=False):
         owner = self.owners[k]
-        p = self.spawn('status-' + k, self.ctl_cmd('status', k, '--json'), pipe=True)
-        raw, _ = p.communicate(timeout=3)
-        self.record('status', pool=k, rc=p.returncode, stdout=raw.decode(errors='replace'))
-        require(p.returncode == 0, 'status unavailable')
+        # Status is explicitly a try-lock observation. Stay within the same
+        # 3s total deadline, recording each refusal. Never retry a mutation.
+        deadline = CLOCK() + 3
+        while True:
+            p = self.spawn('status-' + k, self.ctl_cmd('status', k, '--json'), pipe=True)
+            raw, _ = p.communicate(timeout=max(0, deadline - CLOCK()))
+            self.record('status', pool=k, rc=p.returncode, stdout=raw.decode(errors='replace'))
+            if p.returncode == 0:
+                break
+            refusal = json.loads(raw)
+            require(p.returncode == 1 and owner.poll() is None, 'status unavailable')
+            if starting and 'no live owner manifest for pool' in refusal.get('error', ''):
+                return None
+            require(refusal.get('kind') == 'owner_busy' and CLOCK() < deadline, 'status unavailable')
+            time.sleep(.005)
         row = json.loads(raw)
         require(owner.poll() is None and row['pid'] == owner.pid and row['mountpoint'] == str(self.mounts[k]),
                 'status not served by selected owner')
@@ -639,6 +679,11 @@ class Trial:
             self.status(k, lost=True)
             late[k].begin('sync').complete(4, errors=(errno.EIO,))
             self.status(k, lost=True)
+        # A periodic refill check must not turn disconnect into implicit
+        # unmount; require both control sockets through another poll.
+        time.sleep(.6)
+        for k in 'ab':
+            self.status(k, lost=True)
         self.record('both-fenced')
         for k in 'ab':
             self.kill_owner(k)
@@ -656,7 +701,7 @@ class Trial:
         until(lambda: not self.lent(), 5, 'provider did not return dead owner claim')
         self.claim(False)
         self.kill_owner('b')
-        return {'a': (), 'b': ('older',)}
+        return {'a': (), 'b': ('older', 'younger')}
 
     def lent(self):
         require(self.provider.poll() is None, 'release inferred from provider death')
@@ -691,11 +736,20 @@ class Trial:
         # time or user/kernel cache assumptions.
         for k in 'ab':
             before = self.status(k)
-            read_start = self.io('Read', 'rchar')
-            readers[k].do('base')
+            # Linux need not report splice input under /proc/.../io rchar.
+            # Witness the exact member FD and a live, blocked FUSE reader.
+            gate = WorkerGate(self, 'Read', 'r', self.members[k])
+            readers[k].begin('base')
+            _, length = gate.arrived()
+            require(length > 0, 'empty host READ')
+            readers[k].blocked()
+            self.sample_hold(a)
+            gate.release()
+            readers[k].complete()
             after_read = self.status(k)
             self.advanced(before, after_read, 'read')
-            require(self.io('Read', 'rchar') > read_start, 'no bytes read on host READ task')
+            require(after_read['lanes']['read']['member_terminal'] > before['lanes']['read']['member_terminal'],
+                    'no member READ terminal on selected import')
             writer[k].do('write')
             observers[k].do('new')
             self.advanced(after_read, self.status(k), 'write_input')
@@ -728,7 +782,12 @@ class Trial:
         if self.case == 'service-cut':
             return self.fail_service(a, sibling, writer)
         if self.case == 'owner-cut':
-            # Keep B's acknowledged update, not any adjacent unsynced data.
+            # B's root includes the younger buffer written before fsync.
+            # Overwrite it again *after* that frontier and witness the live
+            # edit. Only the acknowledged group can survive the owner cut.
+            writer['b'].do('revert')
+            observers['b'].do('base')
+            self.sample_hold(a)
             return self.owner_cut(a, sibling)
         self.release_gate()
         a.complete(5)
@@ -746,18 +805,23 @@ class Trial:
         return {k: ('older', 'younger') for k in 'ab'}
 
     @staticmethod
-    def terminal(status, lane, field='terminal'):
+    def terminal(status, lane, field=None):
+        # A writer may have captured its authenticated predecessor without
+        # posting a single byte of its new body. Count only real installs.
+        if field is None:
+            field = 'install_terminal' if lane == 'write' else 'terminal'
         value = status['lanes'][lane][field]
         require(type(value) is int and value >= 0, f'invalid {lane}.{field} count')
         return value
 
-    def wait_port(self, k, lane, before, client, *, selecting=False):
+    def wait_port(self, k, lane, before, client, *, selecting=False, installing=False):
         def queued():
             client.blocked()
             row = self.status(k)
             require(self.terminal(row, lane) == self.terminal(before, lane),
                     f'{k}.{lane} completed ahead of its controlled release')
-            return (row['lanes'][lane]['held'] > 0 and (not selecting or row['selecting']))
+            return (row['lanes'][lane]['held'] > 0 and (not selecting or row['selecting'])
+                    and (not installing or row['installing'] and not row['selecting']))
         until(queued, 4, f'{k}.{lane} did not post while the lane was occupied')
 
     def read_route(self, old, new, hot):
@@ -864,7 +928,7 @@ class Trial:
     def require_tio4(self):
         # The client and provider must match before the first slot, not
         # after an old peer has already attempted the replacement write.
-        contract = b'TIO4' + bytes([0x81, 40, 48, 8, 16, 178, 4, 1, 8, 6, 2, 66])
+        contract = b'TIO4' + bytes([0x81, 40, 48, 8, 16, 178, 6, 1, 8, 6, 2, 66])
         for index, mask, lane in ((9, 50, 'pre-WideRead READ'), (13, 2, 'Scrub'), (15, 6, 'Rebalance'), (13, 134, 'WideRead on Scrub')):
             obsolete = bytearray(contract)
             obsolete[index] = mask
@@ -1034,10 +1098,14 @@ class Trial:
         self.record('sibling-a-close-durable', choice=final.hex(), child_row=final_rows[child_id].hex(),
                     install_receipt_gens=a_receipt_gens, root_receipt_gen=b_receipt_gen)
         child.do('sync', 8)
-        require(selectors(member) == (final,) * 3 and read_at(member, a_offset, a_length) == installed,
-                'post-close fsync changed the selected successor or rebuilt the original install')
-        self.sibling_cold_choice = final
+        self.record('sibling-following-sync', expected=final.hex(), observed=selectors(member)[0].hex(),
+                    before=rejoined, after=self.status('a'), install_intact=read_at(member, a_offset, a_length) == installed)
         self.kill_owner('a')
+        current, left, right = selectors(member)
+        require(current == left == right and read_at(member, a_offset, a_length) == installed,
+                'post-close fsync left an incomplete selection or rebuilt the original install')
+        same_or_reclaim(member, final, current)
+        self.sibling_cold_choice = current
         return {'a': ('older',), 'c': ('older',)}
 
     def mounted_times(self, reader):
@@ -1051,7 +1119,15 @@ class Trial:
         root = Handle(self, 'a', 'older', 'dup-writer')
         reader = Handle(self, 'a', 'cold', 'reader')
         noatime = Handle(self, 'a', 'control', 'noatime-reader')
-        negative = Handle(self, 'a', 'younger', 'reader')
+        # A buffered cache miss can be an asynchronous readahead even
+        # for one page. Force only the cancellation probe to stay attached
+        # to its submitting task through the kernel's interruptible wait.
+        negative = Handle(self, 'a', 'younger', 'interruptible')
+        if self.atime_policy == 'relatime':
+            # Relatime may advance at readable open. Establish the old
+            # timestamp on the already open descriptions before the cut.
+            for handle in (reader, noatime, negative):
+                handle.do('age', 5)
         initial = [self.mounted_times(handle) for handle in (reader, noatime, negative)]
         require(all(row['atime'] < row['mtime'] for row in initial), 'unqualified old atime fixture')
         before = selectors(member)
@@ -1198,14 +1274,25 @@ class Trial:
         settled = selectors(member)
         require(settled == (settled[0],) * 3 and u64(settled[0], 8), 'partial edit did not settle')
         old = self.status('a')
-        final_sync = WorkerGate(self, 'Barrier', 's', member)
+        final_sync = WorkerGate(self, 'Barrier', 'p', member)
         start = self.fuse_trace.stat().st_size
         mapped.begin('mapped-sync')
         final_sync.arrived()
+        prefix = selectors(member)
+        require(prefix == (prefix[0],) * 3 and self.status('a')['installing'],
+                'mapped WRITE did not start with the protected file prefix')
+        same_or_reclaim(member, settled[0], prefix[0])
+        final_sync.continue_to_prepare()
+        previous, normal, prepared = selectors(member)
+        require(previous == normal and u64(prepared, 0) == u64(previous, 0) + 1,
+                'mapped WRITE did not stop at its real prepared successor')
+        require(previous == prefix[0], 'intervening selector after mapped file prefix')
+        mapped.blocked()
+        final_sync.continue_to_full_sync()
         held = self.status('a')
         mapped.blocked()
         left, right, witness = selectors(member)
-        require(left == right == witness and u64(witness, 0) == u64(settled[0], 0) + 1 and
+        require(left == right == witness == prepared and
                 held['selecting'] and held['lanes']['barrier']['held'] == 1 and
                 self.terminal(held, 'write_input') == self.terminal(old, 'write_input') + 1,
                 'unqualified mapped WRITE: no selected host checkpoint with original input')
@@ -1227,15 +1314,47 @@ class Trial:
         require(selectors(member) == (witness,) * 3 and
                 not any(row[:3] == (b'A', chan, write_id) for row in self.fuse_events(start)),
                 'selected choice or pending WRITE changed before the gate was released')
+        # Save exactly what was selected for the original WRITE, before
+        # the kernel can supply a subsequent timestamp SETATTR and FSYNC.
+        # Neither the copy nor the later sync proves this barrier succeeded.
+        self.mapped_cut = self.work / 'mapped-cut.img'
+        self.mapped_choice = witness
+        self.run('save-mapped-cut', ['cp', '--sparse=always', '--reflink=never', '--', member, self.mapped_cut])
+        final_sync.still_held()
+        mapped.blocked()
+        require(selectors(member) == selectors(self.mapped_cut) == (witness,) * 3,
+                'mapped choice changed before the protected response')
         final_sync.release()
         mapped.complete(8)
         self.fuse_ack(start, 16, fd=chan)
         done = self.status('a')
-        require(selectors(member) == (witness,) * 3 and not done['selecting'] and
-                self.terminal(done, 'barrier') > self.terminal(held, 'barrier'),
-                'following mmap sync selected again or no protected terminal reply was collected')
-        self.sibling_cold_choice = witness
+        self.record('wb-following-sync', expected=witness.hex(), observed=selectors(member)[0].hex(),
+                    before=held, after=done)
+        require(not done['selecting'] and self.terminal(done, 'barrier') == self.terminal(held, 'barrier') + 1,
+                'original mapped WRITE did not complete its protected final sync exactly once')
         self.kill_owner('a')
+        current, left, right = selectors(member)
+        require(current == left == right, 'unstable cut after mapped sync')
+        if current != witness:
+            # A kernel timestamp operation is a new edit, not part of
+            # FUSE_WRITE_CACHE. Prove its ordering and exact parent.
+            events = list(self.fuse_events(start))
+            ack = next(i for i, row in enumerate(events) if row[:3] == (b'A', chan, write_id))
+            time_edits = [row for row in events[ack+1:] if row[0] == b'Q' and row[1] == chan
+                          and row[3] == 4 and row[5] == mapped.ino and row[6] == writes[0][6]
+                          and row[7] == 0x460]  # FATTR_FH | MTIME | CTIME
+            if time_edits:
+                self.fuse_ack(start, 4, fd=chan)
+                self.fuse_ack(start, 20, fd=chan)
+                gen, _, _, rows, _ = root_refs(member, witness)
+                new_gen, parent, _, new_rows, _ = root_refs(member, current)
+                child = next(k for k in rows if k != ROOT_DATASET)
+                require(new_gen == gen + 1 and parent == u64(witness, 8) and
+                        u64(current, 0) == u64(witness, 0) + 1 and rows[child] == new_rows[child],
+                        'later kernel timestamp sync did not preserve the mapped choice as its parent')
+            else:
+                same_or_reclaim(member, witness, current)
+        self.sibling_cold_choice = current
         return {'a': ('older:patched', 'younger'), 'c': ()}
 
     def exercise_ro_sibling(self):
@@ -1338,7 +1457,7 @@ class Trial:
         before_prefix = self.status('b')
         older.begin('close')
         prefix.arrived()
-        self.wait_port('b', 'barrier', before_prefix, older, selecting=True)
+        self.wait_port('b', 'barrier', before_prefix, older, installing=True)
         gate = WorkerGate(self, 'Read', 'r', self.members['a'])
         before_read = self.status('a')
         reader.begin('base')
@@ -1350,6 +1469,8 @@ class Trial:
         until(lambda: self.terminal(self.status('b'), 'write') > self.terminal(before_write, 'write'),
               6, 'physical WRITE did not finish with READ held')
         require(self.io('Write', 'syscw') > before_syscalls, 'no physical WRITE worker syscall')
+        require(self.terminal(self.status('b'), 'write', 'predecessor_terminal') >
+                self.terminal(before_write, 'write', 'predecessor_terminal'), 'missing write predecessor')
         gate.still_held()
         prefix.still_held()
         self.wait_port('a', 'read', before_read, reader)
@@ -1383,11 +1504,11 @@ class Trial:
         old_a, old_b = self.status('a'), self.status('b')
         a0.begin('close')
         prefix.arrived()
-        self.wait_port('a', 'barrier', old_a, a0, selecting=True)
+        self.wait_port('a', 'barrier', old_a, a0, installing=True)
         b0.begin('close')
         if self.width == 2:
             prefix.arrived(1)
-        self.wait_port('b', 'barrier', old_b, b0, selecting=True)
+        self.wait_port('b', 'barrier', old_b, b0, installing=True)
         install = WorkerGate(self, 'Write', 'w', self.members['a'])
         pre_a, pre_b = self.status('a'), self.status('b')
         a1.begin('close')
@@ -1580,10 +1701,9 @@ class Trial:
         self.record('trial', case=self.case, width=self.width, binary=digest(self.ctl),
                     injector=digest(LANE_GATE if self.lane_case else FAULT),
                     kernel=os.uname().release, allowed=sorted(os.sched_getaffinity(0)))
-        if self.lane_case:
-            self.run('compile-lane-gate', ['cc', '-std=c17', '-Wall', '-Wextra', '-Werror',
-                                           '-o', self.work / 'lane-gate', LANE_GATE])
-        else:
+        self.run('compile-lane-gate', ['cc', '-std=c17', '-Wall', '-Wextra', '-Werror',
+                                      '-o', self.work / 'lane-gate', LANE_GATE])
+        if not self.lane_case:
             self.run('compile-gate', ['cc', '-std=c17', '-Wall', '-Wextra', '-Werror', '-fPIC',
                                       '-shared', '-o', self.work / 'fail.so', FAULT, '-ldl'])
         if self.case == 'explicit-slots':
@@ -1648,6 +1768,17 @@ class Trial:
         for _, proc in self.processes:
             if proc.poll() is None:
                 proc.wait(timeout=4)
+        self.verify_cold(changes)
+        if self.wb_case or self.atime_wb:
+            # Reopen the protected WRITE cut, not just the image after
+            # msync. Never let the second import consult the later member.
+            original = self.members['a']
+            original.rename(self.work / 'after-msync.img')
+            self.mapped_cut.rename(original)
+            self.sibling_cold_choice = self.mapped_choice
+            self.verify_cold(changes)
+
+    def verify_cold(self, changes):
         # Fresh service, new owner, new FUSE superblock. No old FUSE fd or
         # surviving import may provide bytes for this read-only comparison.
         # Only the killed, reaped peer can own this socket in this bind.
@@ -1682,7 +1813,7 @@ class Trial:
         for k in ('c' + self.roots if self.lane_case else self.roots):
             self.unmount(k)
         if self.bound:
-            self.run('runtime-unbind', ['umount', '--', RUN], 5)
+            self.run('runtime-unbind', ['umount', '--', RUN.parent], 5)
         self.log.close()
 
 
@@ -1706,7 +1837,8 @@ def isolated(args):
     # runtime per trial; never remove a preexisting registration or lock.
     sp.run(['mount', '-t', 'tmpfs', '-o', 'mode=0755,nosuid,nodev,size=64M', 'tmpfs', '/run'],
            check=True, timeout=5)
-    RUN.mkdir(mode=0o755)
+    # The cache governor opens tidefs relative to /run with RESOLVE_NO_XDEV.
+    # Bind the complete private anchor to preserve ordinary admission.
     for case, width in MATRIX:
         if args.only and args.only != f'{case}-{width}':
             continue
@@ -1714,7 +1846,7 @@ def isolated(args):
         print(f'case={case} width={width} evidence={directory}', flush=True)
         trial = Trial(args, case, width, directory)
         try:
-            trial.run('runtime-bind', ['mount', '--bind', trial.runtime, RUN], 5)
+            trial.run('runtime-bind', ['mount', '--bind', trial.runtime.parent, RUN.parent], 5)
             trial.bound = True
             require(RUN.samefile(trial.runtime), 'private runtime not installed')
             trial.execute()

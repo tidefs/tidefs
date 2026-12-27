@@ -4,6 +4,7 @@ import concurrent.futures as futures
 import errno
 import hashlib
 import json
+import multiprocessing
 import os
 from pathlib import Path
 import signal
@@ -35,8 +36,17 @@ def trace():
             if line.startswith(b'S8_MIRROR ')]
 
 
+# Start the sampler before opening any mounted file. Even CLOEXEC file
+# descriptors cause Linux FLUSH during a status subprocess's exec. That
+# would itself close a duplicate writer while measuring the held barrier.
+if phase == 'write':
+    sampler = futures.ProcessPoolExecutor(1, mp_context=multiprocessing.get_context('fork'))
+    sampler.submit(os.getpid).result(timeout=3)
+
+
 def status():
-    report = json.loads(subprocess.check_output([ctl, 'pool', 'status', pool, '--json'], timeout=3))
+    command = [ctl, 'pool', 'status', pool, '--json']
+    report = json.loads(sampler.submit(subprocess.check_output, command, timeout=3).result(timeout=4))
     assert report['pid'] == int(owner) and report['mountpoint'] == mount, report
     service = report['host_io']
     assert service['provider_pid'] == int(provider) and not service['lost'], service

@@ -120,7 +120,8 @@ static void drain(void) {
                        (unsigned long long)info.entry.args[0],
                        (unsigned long long)info.entry.nr,
                        mode == 'w' ? (unsigned long long)info.entry.args[3] : 0ULL,
-                       mode == 'w' ? (unsigned long long)info.entry.args[2] : 0ULL);
+                       mode == 'w' ? (unsigned long long)info.entry.args[2] :
+                       (mode == 'h' || mode == 'r') ? (unsigned long long)info.entry.args[4] : 0ULL);
             } else {
                 trace(PTRACE_SYSCALL, tid, 0);
             }
@@ -187,11 +188,11 @@ int main(int argc, char **argv) {
             char byte;
             if (read(STDIN_FILENO, &byte, 1) != 1 || armed != nw)
                 reject("missing gate release");
-            if (byte == 'C' && mode == 'p' && sync_step == 0 && workers[0].held) {
-                // Continue the prepare sync without a gap in tracing. The
-                // next stop is at the full sync after selector installation.
+            if ((byte == 'C' || byte == 'P') && mode == 'p' && sync_step == 0 && workers[0].held) {
+                // P passes the file prefix, C passes checkpoint prepare.
+                // Stay attached through the next barrier in either case.
                 workers[0].held = 0;
-                sync_step = 1;
+                sync_step = byte == 'C';
                 trace(PTRACE_SYSCALL, workers[0].tid, 0);
                 continue;
             }

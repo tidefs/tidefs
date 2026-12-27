@@ -78,7 +78,6 @@ use tidefs_types_dataset_feature_flags_core::{get_feature_class, FeatureClass, F
 
 use crate::{CopyFileRangeIntent, FileSystemState, PoolDatasetOwner, SharedPoolDatasetOwner};
 
-#[cfg(test)]
 const O_RDONLY: u32 = 0;
 const O_WRONLY: u32 = 0o1;
 const O_RDWR: u32 = 0o2;
@@ -25587,7 +25586,6 @@ mod tests {
                     &fs.filesystem.state.inodes,
                     fs.object_keyspace(),
                     &block_id,
-                    None,
                 )
                 .expect("compare ENOSPC repair fixture")
             };

@@ -54,10 +54,17 @@ fi
 pool="close-member-${work##*.}"
 worker=
 service=
+# Retention checks lock paths relative to /run with RESOLVE_NO_XDEV.
+# Mount the whole private anchor, not just its child, for the normal case.
+# Also exercise a refused retention policy without editing the host policy.
 mkdir -- "$mountpoint" "$work/runtime"
-test ! -L /run/tidefs
-mkdir -p -- /run/tidefs
-mount --bind "$work/runtime" /run/tidefs
+test ! -L /run
+case ${TIDEFS_TEST_NO_RETENTION:-0} in
+    0) anchor=/run; mkdir -- "$work/runtime/tidefs" ;;
+    1) anchor=/run/tidefs; test ! -L "$anchor"; mkdir -p -- "$anchor" ;;
+    *) exit 2 ;;
+esac
+mount --bind "$work/runtime" "$anchor"
 printf 'evidence: %s\n' "$work"
 ismounted(){
     [[ $(findmnt -rn -M "$mountpoint" -o SOURCE,FSTYPE) == 'tidefs fuse' ]]
@@ -75,7 +82,14 @@ finish(){
         wait "$service" || true
     fi
     if ismounted; then umount -- "$mountpoint" || rc=1; fi
-    umount /run/tidefs || rc=1
+    # Cold import can start its own clean provider. Its 15s idle exit
+    # releases the last lock in this private runtime. Never detach a busy
+    # anchor or signal an untracked process.
+    for _ in {1..200}; do
+        if umount -- "$anchor" 2>"$work/umount.log"; then anchor=; break; fi
+        sleep .1
+    done
+    if [[ -n "$anchor" ]]; then cat "$work/umount.log" >&2; rc=1; fi
     if (( rc == 0 )); then rm -- "${members[@]}"; fi
     exit "$rc"
 }
@@ -88,7 +102,13 @@ test "${#TIDEFS_ROOT_AUTHENTICATION_KEY_HEX}" -eq 64
 mount_tidefs(){
     local phase=$1
     shift
-    if [[ $phase == fault && -n "$sync_end" ]]; then
+    if [[ $phase == cleanup ]]; then
+        local prior
+        prior=$(od -An -N8 -j282624 -tu8 -- "$member" | tr -d ' ')
+        env LD_PRELOAD="$work/fail.so" S8_FAULT_STAGE=cleanup S8_FAULT_MEMBER="$member" S8_CLEANUP_PRIOR="$prior" \
+            S8_ARRIVED="$work/cleanup-synced" S8_RELEASE="$work/cleanup-release" \
+            "$ctl" pool import "$pool" --foreground --mountpoint "$mountpoint" "$@" --devices "${members[@]}" >"$work/$phase.log" 2>&1 &
+    elif [[ $phase == fault && -n "$sync_end" ]]; then
         # Reject a final fsync on the owner; inject only on the provider.
         env LD_PRELOAD="$work/fail.so" S8_SYNC_ROLE=owner S8_WORK="$work" S8_SYNC_END="$sync_end" \
             S8_FAULT_MEMBER="$member" S8_MIRROR_MEMBER="${members[1]}" \
@@ -97,6 +117,15 @@ mount_tidefs(){
         "$ctl" pool import "$pool" --foreground --mountpoint "$mountpoint" "$@" --devices "${members[@]}" >"$work/$phase.log" 2>&1 &
     fi
     worker=$!
+    if [[ $phase == cleanup ]]; then
+        for _ in {1..300}; do
+            if [[ -f $work/cleanup-synced ]]; then break; fi
+            kill -0 "$worker"
+            sleep .05
+        done
+        test -f "$work/cleanup-synced"
+        held observe-cleanup
+    fi
     for _ in {1..300}; do
         if ismounted; then break; fi
         kill -0 "$worker"

@@ -73,7 +73,7 @@ impl Lane {
 
     fn allows(self, op: Op) -> bool {
         matches!((self, op),
-            (Self::Read | Self::Scrub | Self::Rebalance | Self::Trim, Op::Read)
+            (Self::Read | Self::Write | Self::Scrub | Self::Rebalance | Self::Trim, Op::Read)
             | (Self::Read, Op::Window | Op::Assemble | Op::WideRead)
             | (Self::WriteInput, Op::Prepare)
             | (Self::Write | Self::Scrub, Op::Install)
@@ -144,7 +144,7 @@ struct Port {
     socket: OwnedFd,
     busy: AtomicBool,
     next: AtomicU64,
-    windows: AtomicU64,
+    other: AtomicU64,
     members: AtomicU64,
 }
 
@@ -158,9 +158,11 @@ struct Import {
     lost: AtomicBool,
     parked: AtomicU64,
     read_results: AtomicU64,
+    read_scratch: AtomicU64,
     wide_read: AtomicBool,
     file_assemblies: AtomicU64,
     forced: AtomicU64,
+    final_drains: AtomicU64,
     retained_inputs: AtomicU64,
     publication: AtomicU64,
     refill: std::sync::OnceLock<Refill>,
@@ -304,7 +306,7 @@ impl HostIo {
     }
 
     fn from_registration(fence: File, provider: i32, ports: [Vec<Port>; LANES.len()], budget: WorkerBudget) -> Self {
-        Self(Arc::new(Import { fence: RwLock::new(Some(fence)), provider, ports, lost: AtomicBool::new(false), parked: AtomicU64::new(0), read_results: AtomicU64::new(0), wide_read: AtomicBool::new(false), file_assemblies: AtomicU64::new(0), forced: AtomicU64::new(0), retained_inputs: AtomicU64::new(0), publication: AtomicU64::new(0), refill: Default::default(), budget }))
+        Self(Arc::new(Import { fence: RwLock::new(Some(fence)), provider, ports, lost: AtomicBool::new(false), parked: AtomicU64::new(0), read_results: AtomicU64::new(0), read_scratch: AtomicU64::new(0), wide_read: AtomicBool::new(false), file_assemblies: AtomicU64::new(0), forced: AtomicU64::new(0), final_drains: AtomicU64::new(0), retained_inputs: AtomicU64::new(0), publication: AtomicU64::new(0), refill: Default::default(), budget }))
     }
 
     /// PID from SO_PEERCRED at registration. This is diagnostic only:
@@ -334,9 +336,18 @@ impl HostIo {
     /// windows from a separately sampled total would misclassify in-flight
     /// updates as member traffic. Each port has only one active collector.
     pub fn read_terminals(&self) -> (u64, u64) {
-        self.0.ports[Lane::Read as usize].iter().fold((0u64, 0u64), |(members, windows), port| {
-            (members.saturating_add(port.members.load(Ordering::Relaxed)),
-             windows.saturating_add(port.windows.load(Ordering::Relaxed)))
+        self.transfer_terminals(Lane::Read)
+    }
+
+    /// Separate prerequisite capture from the install that it enables.
+    pub fn write_terminals(&self) -> (u64, u64) {
+        self.transfer_terminals(Lane::Write)
+    }
+
+    fn transfer_terminals(&self, lane: Lane) -> (u64, u64) {
+        self.0.ports[lane as usize].iter().fold((0u64, 0u64), |(reads, rest), port| {
+            (reads.saturating_add(port.members.load(Ordering::Relaxed)),
+             rest.saturating_add(port.other.load(Ordering::Relaxed)))
         })
     }
 
@@ -363,6 +374,7 @@ impl HostIo {
         let drained = !self.lost()
             && self.0.parked.load(Ordering::Acquire) == 0
             && self.0.read_results.load(Ordering::Acquire) == 0
+            && self.0.read_scratch.load(Ordering::Acquire) == 0
             && self.0.file_assemblies.load(Ordering::Acquire) == 0
             && self.0.publication.load(Ordering::Acquire) & PUBLICATION_BUSY == 0
             && !self.0.ports.iter().flatten().any(|port| port.busy.load(Ordering::Acquire));
@@ -418,6 +430,21 @@ impl HostIo {
             (n < limit).then_some(n + 1)
         }).ok()?;
         Some(FileAssembly { host: self.clone(), waiting: false })
+    }
+
+    /// Temporary memory is not cache residency. Allow one fragmented 1 MiB
+    /// read (at most one 16-byte interval per byte) and a bounded assembly,
+    /// plan and decode allowance per registered port, across all mounts.
+    /// The caller debits actual bytes, not this maximum, before allocation.
+    pub fn reserve_read_scratch(&self, bytes: u64) -> Option<ReadScratch> {
+        let _open = self.0.fence.try_read().ok()?;
+        if self.lost() || bytes == 0 { return None; }
+        let ports = self.0.ports[Lane::Read as usize].len() as u64;
+        let limit = (16 + 4 * ports) << 20;
+        self.0.read_scratch.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            n.checked_add(bytes).filter(|sum| *sum <= limit)
+        }).ok()?;
+        Some(ReadScratch { host: self.clone(), bytes })
     }
 
     /// One maximum-size verified result per credit. A terminal frame can
@@ -534,6 +561,31 @@ const DRAIN_MICROS: u64 = 5_000;
 
 impl Refill {
     fn now(&self) -> u64 { self.start.elapsed().as_micros() as u64 }
+}
+
+/// A final drain prevents a new background inventory turn. It does not
+/// reserve the selector, cancel a turn or prevent already admitted I/O.
+#[must_use]
+pub struct MaintenancePause(HostIo);
+
+impl Drop for MaintenancePause {
+    fn drop(&mut self) {
+        self.0.0.final_drains.fetch_sub(1, Ordering::Release);
+    }
+}
+
+impl HostIo {
+    pub fn pause_maintenance(&self) -> MaintenancePause {
+        // Every live pause holds an Arc to this same import, so the
+        // reference-count ceiling is reached before this counter can wrap.
+        let pause = MaintenancePause(self.clone());
+        self.0.final_drains.fetch_add(1, Ordering::AcqRel);
+        pause
+    }
+
+    pub fn maintenance_paused(&self) -> bool {
+        self.0.final_drains.load(Ordering::Acquire) != 0
+    }
 }
 
 pub struct RefillWatch(HostIo);
@@ -730,6 +782,8 @@ pub struct FileAssembly {
 }
 
 impl FileAssembly {
+    pub(crate) fn host(&self) -> &HostIo { &self.host }
+
     /// A closed, already materialized graph may owe a forced checkpoint.
     /// Stop admitting new installers, but let original jobs collect all
     /// their barriers. Only this bounded, still-owned assembly can wait.
@@ -760,6 +814,17 @@ impl Drop for FileAssembly {
         self.release_wait();
         self.host.0.file_assemblies.fetch_sub(1, Ordering::Release);
     }
+}
+
+/// Import-scoped debit. Must not be retained in any resident cache.
+#[must_use]
+pub struct ReadScratch {
+    host: HostIo,
+    bytes: u64,
+}
+
+impl Drop for ReadScratch {
+    fn drop(&mut self) { self.host.0.read_scratch.fetch_sub(self.bytes, Ordering::Release); }
 }
 
 #[must_use]
@@ -839,7 +904,7 @@ mod retire_tests {
                 SocketFlags::CLOEXEC | SocketFlags::NONBLOCK, None).unwrap();
             peers[i] = Some(peer);
             vec![Port { socket, busy: AtomicBool::new(false), next: AtomicU64::new(1),
-                windows: AtomicU64::new(0), members: AtomicU64::new(0) }]
+                other: AtomicU64::new(0), members: AtomicU64::new(0) }]
         });
         (HostIo::from_registration(Image::empty().unwrap(), 0, ports, WorkerBudget::new(Some(0))), peers)
     }
@@ -1074,7 +1139,7 @@ impl Pending {
     }
 
     pub(crate) fn read_framed_mate(self, member: &File, ranges: [(u64, usize); 2], wide: Option<&WideReadSpace>) -> io::Result<Pending> {
-        if !self.terminal || !matches!(self.op, Op::Read | Op::WideRead) || self.offer.lane != Lane::Read
+        if !self.terminal || !matches!(self.op, Op::Read | Op::WideRead) || !matches!(self.offer.lane, Lane::Read | Lane::Write)
             || self.output.is_some() || self.offer.posted
         { return Err(invalid("mate before primary collection")); }
         let mut offer = self.offer;
@@ -1133,8 +1198,8 @@ impl Pending {
         self.offer.posted = false;
         self.offer.settle_foreground();
         let port = self.offer.port();
-        if self.offer.lane == Lane::Read {
-            let count = if matches!(self.op, Op::Read | Op::WideRead) { &port.members } else { &port.windows };
+        if matches!(self.offer.lane, Lane::Read | Lane::Write) {
+            let count = if matches!(self.op, Op::Read | Op::WideRead) { &port.members } else { &port.other };
             count.store(count.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
         }
         port.next.store(self.offer.sequence + 1, Ordering::Release);

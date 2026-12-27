@@ -445,7 +445,7 @@ impl<'a> Request<'a> {
         let code = self.request.opcode();
         if code == op::FUSE_READ as u32 { return Some(crate::NativeQueue::Read); }
         if code == op::FUSE_WRITE as u32 { return Some(crate::NativeQueue::Write); }
-        if self.global_barrier() || [op::FUSE_FLUSH, op::FUSE_RELEASE].into_iter().any(|edit| code == edit as u32)
+        if self.global_barrier() || code == op::FUSE_FLUSH as u32 || code == op::FUSE_RELEASE as u32
         { return Some(crate::NativeQueue::Edit); }
         None
     }
@@ -469,6 +469,11 @@ impl<'a> Request<'a> {
         code == op::FUSE_LOOKUP as u32 || code == op::FUSE_GETATTR as u32
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn attribute_view(&self) -> bool {
+        self.request.opcode() == abi::fuse_opcode::FUSE_GETXATTR as u32
+    }
+
     /// Only these methods have an adapter sequencing contract. Even a
     /// read-only-looking OPEN, READDIRPLUS or IOCTL can change live state.
     #[cfg(target_os = "linux")]
@@ -476,7 +481,7 @@ impl<'a> Request<'a> {
         use abi::fuse_opcode as op;
         let code = self.request.opcode();
         [op::FUSE_READ, op::FUSE_WRITE, op::FUSE_GETATTR, op::FUSE_LOOKUP,
-            op::FUSE_FLUSH, op::FUSE_RELEASE].into_iter().any(|allowed| code == allowed as u32)
+            op::FUSE_GETXATTR, op::FUSE_FLUSH, op::FUSE_RELEASE].map(|allowed| allowed as u32).contains(&code)
     }
 
     #[cfg(target_os = "linux")]
@@ -488,7 +493,7 @@ impl<'a> Request<'a> {
         // itself and can admit independent reads and newer buffered data.
         use abi::fuse_opcode as op;
         [op::FUSE_FSYNC, op::FUSE_FSYNCDIR, op::FUSE_RELEASEDIR]
-            .into_iter().any(|code| self.request.opcode() == code as u32)
+            .map(|code| code as u32).contains(&self.request.opcode())
     }
 
     #[cfg(target_os = "linux")]

@@ -56,7 +56,10 @@ impl Executor {
     fn start(budget: &WorkerBudget, name: &'static str, width: usize) -> Option<Self> {
         // Even a partially built pool keeps the whole debit until join.
         let permit = budget.reserve_optional_workers(width).ok()?;
-        let mut executor = Self { _permit: Some(permit), started: Some(Instant::now()), ..Self::default() };
+        let mut executor = Self {
+            pool: None, threads: Vec::with_capacity(width),
+            _permit: Some(permit), started: Some(Instant::now()),
+        };
         executor.pool = Some(rayon::ThreadPoolBuilder::new()
             .num_threads(width)
             .spawn_handler(|worker| {

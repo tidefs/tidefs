@@ -76,6 +76,13 @@ ssize_t read(int fd, void *buf, size_t count)
             record('Q', fd, h.unique, FUSE_INTERRUPT, h.pid, h.nodeid, in.unique, 0);
             break;
         }
+        case FUSE_SETATTR: {
+            struct fuse_setattr_in in;
+            if ((size_t)n < sizeof h + sizeof in) _exit(88);
+            memcpy(&in, (const char *)buf + sizeof h, sizeof in);
+            record('Q', fd, h.unique, FUSE_SETATTR, h.pid, h.nodeid, in.fh, in.valid);
+            break;
+        }
         case FUSE_GETATTR:
         case FUSE_RELEASE:
         case FUSE_FSYNC:

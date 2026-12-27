@@ -1964,11 +1964,6 @@ impl CanonicalReclaimWalk {
         Ok(walk)
     }
 
-    #[cfg(target_os = "linux")]
-    pub(crate) fn inline_source(bytes: &[u8]) -> bool {
-        bytes.starts_with(&TRANSACTION_MANIFEST_MAGIC)
-    }
-
     pub(crate) fn from_inline_envelope(
         summary: &CommittedRootSummary, keyspace: FilesystemObjectKeyspace,
         key: RootAuthenticationKey, [superblock, manifest]: [Vec<u8>; 2],

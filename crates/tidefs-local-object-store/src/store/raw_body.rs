@@ -19,7 +19,7 @@ const LOW_SLOTS: usize = 4;
 #[cfg(target_os = "linux")]
 const ROTATION_SLOTS: usize = 8;
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(super) struct Bodies {
     #[cfg(target_os = "linux")]
     births: Range<u64>,
@@ -39,7 +39,7 @@ pub(super) struct Bodies {
 }
 
 #[cfg(target_os = "linux")]
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct RunwayQuote {
     span: raw_span_wire::Selector,
     stop: u64,
@@ -99,7 +99,9 @@ pub(crate) struct RawBodyRefill {
     active: raw_span::Active,
     receipt: raw_receipt_selection::Selection,
     limit: u64,
+    segment: u64,
     frontier: (u64, u64),
+    recovered_header: Option<[u8; RECORD_HEADER_LEN]>,
     next_birth: u64,
     quote: RunwayQuote,
     state: RefillState,
@@ -145,7 +147,8 @@ impl RawBodyRefill {
         let omissions = RawMirrorOmissions::new();
         let intent = RawIntentShadow::new();
         once.sync_data(file).map_err(|error| io_error("sync detached raw checkpoint predecessor", path, error))?;
-        let replay_limit = if self.active.has_empty_checkpoint(self.frontier.0) {
+        let interrupted = Self::check_recovered_header(file, path, self.frontier.0, self.recovered_header)?;
+        let replay_limit = if interrupted || self.active.has_empty_checkpoint(self.frontier.0) {
             self.limit
         } else {
             Self::verify_stop(file, path, self.frontier.0)?;
@@ -195,6 +198,19 @@ impl RawBodyRefill {
         Ok(())
     }
 
+    fn check_recovered_header(file: &File, path: &Path, at: u64,
+        recovered: Option<[u8; RECORD_HEADER_LEN]>) -> Result<bool>
+    {
+        let Some(expected) = recovered else { return Ok(false); };
+        let mut observed = [0; RECORD_HEADER_LEN];
+        RawPositionedIo::SingleAttempt.read_at(file, &mut observed, at)
+            .map_err(|error| io_error("verify interrupted append before retaining refill", path, error))?;
+        if observed != expected { return Err(invalid("interrupted append header changed since import")); }
+        // Header equality alone grants nothing. The caller must scan past
+        // this offset to reject a subsequently completed or extended frame.
+        Ok(true)
+    }
+
     fn verify_stop(file: &File, path: &Path, at: u64) -> Result<()> {
         let mut bytes = [0xff; RECORD_HEADER_LEN];
         RawPositionedIo::SingleAttempt.read_at(file, &mut bytes, at)
@@ -211,6 +227,7 @@ impl Drop for RawBodyRefill {
     }
 }
 
+#[derive(Debug)]
 struct Held {
     range: Range<u64>,
     hold: Weak<Hold>,
@@ -315,7 +332,7 @@ impl Bodies {
 }
 
 #[cfg(target_os = "linux")]
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Gaps {
     by_start: BTreeMap<u64, u64>,
     by_size: BTreeSet<(u64, u64)>,
@@ -447,8 +464,25 @@ pub(super) fn allowed_key(key: ObjectKey) -> bool {
     )).allows(key.as_bytes32())
 }
 
+// A retaining fold may have to replay an interrupted append rather than
+// verify a zero stop. Never promote that observation into a clean stop:
+// rebake, retirement, and new append still need their own evidence.
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+pub(super) struct RecoveredStop {
+    pub(super) epoch: u64,
+    pub(super) frontier: (u64, u64),
+    pub(super) header: [u8; RECORD_HEADER_LEN],
+}
+
 #[cfg(target_os = "linux")]
 impl LocalObjectStore {
+    fn recovered_header(&self, active: raw_span::Active) -> Option<[u8; RECORD_HEADER_LEN]> {
+        self.recovered_stop.as_ref().filter(|stop| {
+            stop.epoch == active.epoch() && stop.frontier == (self.current_offset, self.next_sequence)
+        }).map(|stop| stop.header)
+    }
+
     fn detached_raw_span(&self) -> Option<raw_span::Active> {
         // A posted append grants disjoint placement, not an inventory
         // transition. Even a completed provider request must join first.
@@ -782,7 +816,9 @@ impl LocalObjectStore {
         let path = self.root.clone();
         let result = RawPositionedIo::SingleAttempt.sync_data(&self.current_file)
             .map_err(|error| io_error("sync detached raw checkpoint predecessor", &path, error))
-            .and_then(|_| self.verify_raw_checkpoint_predecessor(active, true, false))
+            .and_then(|_| RawBodyRefill::check_recovered_header(&self.current_file, &path,
+                self.current_offset, self.recovered_header(active)))
+            .and_then(|interrupted| self.verify_raw_checkpoint_predecessor(active, true, interrupted))
             .and_then(|_| self.sync_with_raw_transition(&path, true, "refill detached raw inventory",
                 Some(transition), Vec::new(), RawPositionedIo::SingleAttempt, None));
         if let Err(error) = result {
@@ -840,7 +876,9 @@ impl LocalObjectStore {
         }
         Ok(Some(RawBodyRefill {
             owner, file, path: self.root.clone(), active, receipt, limit: self.capacity_bytes(),
+            segment: self.current_segment_id,
             frontier: (self.current_offset, self.next_sequence),
+            recovered_header: self.recovered_header(active),
             next_birth, quote, state: RefillState::Reserved, index: Arc::clone(&self.index), history: Arc::clone(&self.history),
             retired: Arc::clone(&self.retired_raw_births), generation: Arc::clone(&self.raw_read_generation),
             expected_generation: self.raw_read_generation.load(Ordering::Acquire) & !RawReadLease::PIN_MASK,

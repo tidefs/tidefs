@@ -56,7 +56,7 @@ fn scrub_put_uses_the_same_frame_and_live_bookkeeping_as_public_put() {
     assert!(store.intent_log_tx_open && !store.commit_group.current_is_empty());
     assert!(!gate.host_selecting());
     assert_eq!(store.get(key).unwrap().unwrap(), next);
-    assert_eq!(store.version_locations(key), inline.version_locations(key));
+    assert_eq!(&*store.version_locations(key), &*inline.version_locations(key));
     let len = (store.current_offset - expected_offset) as usize + RECORD_HEADER_LEN;
     let mut detached = vec![0; len];
     let mut normal = vec![0; len];

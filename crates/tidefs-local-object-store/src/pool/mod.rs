@@ -13325,6 +13325,40 @@ impl Pool {
         })
     }
 
+    /// Recover the one unpublished root orphan appendix at writable mount.
+    /// The caller matched the entire bounded index against the selected
+    /// zero-link inodes. Never accept an arbitrary key or infer a receipt.
+    /// No history lookup, replacement over an unverified predecessor or
+    /// ordinary Pool deletion can substitute for this exact suffix.
+    pub fn abort_unpublished_root_orphan(&mut self, expected: &[u8]) -> Result<bool> {
+        if !(1..=4096).contains(&expected.len()) { return Ok(false); }
+        let key = ObjectKey::from_name(crate::FILESYSTEM_ORPHAN_INDEX_OBJECT_NAME);
+        let Some(selected) = self.raw_canonical_selection() else { return Ok(false); };
+        let store = self.raw_primary_store();
+        let Some(body) = store.location_of(key) else { return Ok(false); };
+        let prior = selected.records.receipt;
+        if store.location_of(placement_receipt_object_key(key)).is_some()
+            || body.payload_len != expected.len() as u64
+            || prior.sequence.checked_add(1) != Some(body.sequence)
+            || body.sequence.checked_add(1) != store.raw_member_next_record()
+            || prior.segment_id != body.segment_id
+            || prior.record_offset.checked_add(LocalObjectStore::checked_record_total_len_u64(prior.payload_len))
+                != Some(body.record_offset)
+            || store.read_raw_plain_frame_once(body)?.as_deref() != Some(expected)
+        {
+            return Ok(false);
+        }
+        self.ensure_writable("abort incomplete orphan appendix")?;
+        let mut credit = ReplacementReadCredit { reads: 16, bytes: 256 * 1024 };
+        if self.verify_replacement_selection(selected, &mut credit)?.is_none() {
+            return Ok(false);
+        }
+        // Still under the same mutable owner. This tombstone abandons the
+        // raw fragment, not a file. Reopening on either side still finds
+        // the orphan in the selected filesystem root.
+        self.raw_primary_store_mut().delete(key)
+    }
+
     fn verify_replacement_selection(&mut self, expected: RawCanonicalSelection, credit: &mut ReplacementReadCredit) -> Result<Option<PlacementReceipt>> {
         if self.raw_canonical_selection() != Some(expected) {
             return Ok(None);

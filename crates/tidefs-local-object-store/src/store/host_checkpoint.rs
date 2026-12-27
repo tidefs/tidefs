@@ -54,6 +54,7 @@ impl Gather {
 // This is an allocation threshold, not a limit on pre-existing carriers.
 const INLINE_APPEND_NAMES: usize = 6;
 
+#[derive(Debug)]
 pub(super) enum AppendNames {
     Inline { len: usize, keys: [ObjectKey; INLINE_APPEND_NAMES] },
     Heap(Vec<ObjectKey>),
@@ -147,6 +148,7 @@ impl<'a> AppendRecords<'a> {
 }
 
 /// A claim on an exact hosted append, not an inventory selector grant.
+#[derive(Debug)]
 pub(super) struct AppendExclusion {
     span: raw_span::Active,
     receipt_selection: raw_receipt_selection::Selection,
@@ -158,7 +160,7 @@ pub(super) struct AppendExclusion {
     posted: AtomicBool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct EmptyStop {
     member: BlockStoreIdentity,
     epoch: u64,

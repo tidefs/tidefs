@@ -214,3 +214,64 @@ Proof. intros H. apply complete_only in H. now subst. Qed.
 Print Assumptions complete_only.
 Print Assumptions no_partial.
 End PortContract.
+
+(* An optional cache cannot be a progress prerequisite. Transient bytes
+   come from the import, not from its current number of attachments. *)
+Module ReadWorkingSet.
+Inductive funding := Resident | Transient | Refused.
+Definition admit (cache : bool) (used size bound : nat) :=
+  if cache then Resident else if used + size <=? bound then Transient else Refused.
+Definition register f := match f with Resident => true | _ => false end.
+Theorem no_cache_can_progress used size bound :
+  used + size <= bound -> admit false used size bound = Transient.
+Proof. intro H. unfold admit. now rewrite (proj2 (Nat.leb_le _ _) H). Qed.
+Theorem transient_is_bounded cache used size bound :
+  admit cache used size bound = Transient ->
+  used + size <= bound /\ register Transient = false /\ (used + size) - size = used.
+Proof.
+  unfold admit. destruct cache; [discriminate|].
+  destruct (used + size <=? bound) eqn:E; [|discriminate].
+  apply Nat.leb_le in E. intro. simpl. repeat split; lia.
+Qed.
+Theorem saturated_attachments used first second bound :
+  bound < used + first + second -> admit false (used + first) second bound = Refused.
+Proof. intro H. unfold admit. now rewrite (proj2 (Nat.leb_gt _ _) H). Qed.
+End ReadWorkingSet.
+
+(* A file seal may need original bytes even for a fully covered chunk.
+   At width one it must not queue behind a stopped application read. The
+   verified base and its install successively spend the same capacity,
+   never reserving installation while waiting to acquire a source. *)
+Module WritePredecessor.
+Inductive phase := NeedFrame | Checking | Ready | Installing | Done | Refused.
+Record state := S { reader_busy : bool; writer : phase; physical : nat }.
+Inductive step : state -> state -> Prop :=
+| post r n : step (S r NeedFrame n) (S r Checking n)
+| verify r n : step (S r Checking n) (S r Ready n)
+| reject r n : step (S r Checking n) (S r Refused n)
+| issue r n : step (S r Ready n) (S r Installing n)
+| collect r n : step (S r Installing n) (S r Done (Datatypes.S n)).
+Theorem width_one n : step (S true NeedFrame n) (S true Checking n) /\
+  step (S true Checking n) (S true Ready n) /\
+  step (S true Ready n) (S true Installing n) /\
+  step (S true Installing n) (S true Done (Datatypes.S n)).
+Proof. repeat split; constructor. Qed.
+Theorem no_false_installs a b : step a b -> physical a <> physical b -> writer a = Installing.
+Proof. intros H D. destruct H; simpl in *; congruence. Qed.
+Theorem no_skip r n a : step a (S r Installing n) -> a = S r Ready n.
+Proof. intro H. inversion H; reflexivity. Qed.
+End WritePredecessor.
+
+(* Polling for a fresh workspace is not an export request. On provider
+   loss retain the fenced import and serve observations until shutdown. *)
+Module LostControl.
+Inductive activity := Monitor | Maintain | Shutdown.
+Definition choose (shutdown lost : bool) :=
+  if shutdown then Shutdown else if lost then Monitor else Maintain.
+Theorem no_loss_release : choose false true = Monitor.
+Proof. reflexivity. Qed.
+Theorem no_fenced_maintenance stop : choose stop true <> Maintain.
+Proof. destruct stop; discriminate. Qed.
+Theorem shutdown_still_works lost : choose true lost = Shutdown.
+Proof. reflexivity. Qed.
+End LostControl.

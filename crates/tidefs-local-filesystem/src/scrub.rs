@@ -1473,7 +1473,6 @@ mod tests {
             &fixture.inodes,
             fixture.keyspace,
             &fixture.block_id,
-            None,
         )
         .expect_err("receipt generation mismatch must refuse comparison planning");
 

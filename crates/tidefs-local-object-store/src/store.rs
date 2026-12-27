@@ -370,6 +370,7 @@ pub(crate) type RawMirrorOmissions = BTreeMap<ObjectKey, [u8; 32]>;
 type RawIntentShadow = BTreeMap<ObjectKey, Option<ObjectLocation>>;
 type BlockIndexScan = (
     StoreIndex, StoreHistory, BTreeSet<u64>, u64, u64, RawMirrorOmissions, RawIntentShadow,
+    Option<[u8; RECORD_HEADER_LEN]>,
 );
 type IndexCheckpoint = Option<(StoreIndex, StoreHistory, u64)>;
 
@@ -1306,7 +1307,7 @@ impl RawReadLease {
         let location = record.location;
         let len = self.positioned_frame(record).map(|(_, _, len)| len);
         if len != Some(bytes.len()) || bytes.len() < RECORD_HEADER_LEN {
-            return Err(io_error("read exact member frame", &self.path, io::ErrorKind::UnexpectedEof.into()));
+            return Err(io_error("read exact member frame", self.path.as_path(), io::ErrorKind::UnexpectedEof.into()));
         }
         let (header, mut tail) = bytes.split_at(RECORD_HEADER_LEN);
         let header = header.try_into().expect("exact positioned header length");
@@ -1546,6 +1547,8 @@ pub struct LocalObjectStore {
     hosted_checkpoint_hold: Option<Arc<host_checkpoint::AppendExclusion>>,
     #[cfg(target_os = "linux")]
     hosted_empty_stop: Option<host_checkpoint::EmptyStop>,
+    #[cfg(target_os = "linux")]
+    recovered_stop: Option<raw_body::RecoveredStop>,
     /// Whether the current Pool prepublication batch has consumed its raw
     /// store scheduler token. A batch is one admitted foreground operation;
     /// charging every payload and receipt record separately turns token
@@ -2237,6 +2240,7 @@ impl LocalObjectStore {
         let mut confirmed_head = None;
         let mut intent_shadow = RawIntentShadow::new();
         let mut cursor = active.start;
+        let mut stopped = None;
         let mut window = (pool_bound && matches!(framing_read, RawPositionedIo::Recovery))
             .then(raw_framing_window::Window::new);
         for (i, range) in sealed
@@ -2280,6 +2284,7 @@ impl LocalObjectStore {
                     }
                 };
                 let Ok(record) = decode_header(&header, 0, cursor) else {
+                    stopped = Some(header);
                     break;
                 };
                 if record.kind == RecordKind::Retire && !pool_bound {
@@ -2292,10 +2297,12 @@ impl LocalObjectStore {
                         || record.sequence == u64::MAX
                         || record.raw_window_epoch != active.epoch())
                 {
+                    stopped = Some(header);
                     break;
                 }
                 let record_range = checked_record_range(record, 0, cursor)?;
                 if record_range.end_offset > range.end {
+                    stopped = Some(header);
                     break;
                 }
                 let location = ObjectLocation {
@@ -2332,6 +2339,7 @@ impl LocalObjectStore {
                     if i < sealed_count || matches!(error, StoreError::Io { .. }) {
                         return Err(error);
                     }
+                    stopped = Some(header);
                     break;
                 }
                 if let Some(bound) = intent.filter(|bound| i == sealed_count && cursor < bound.end) {
@@ -2420,7 +2428,7 @@ impl LocalObjectStore {
                 require_writable_intent_width(width)?;
             }
         }
-        Ok((index, history, retired_raw_births, next_sequence, cursor, mirror_omissions, intent_shadow))
+        Ok((index, history, retired_raw_births, next_sequence, cursor, mirror_omissions, intent_shadow, stopped))
     }
 
     fn verify_raw_intent_prefix(
@@ -3888,7 +3896,7 @@ impl LocalObjectStore {
         #[cfg(test)]
         BLOCK_STORE_OPEN_SCANS.with(|count| count.set(count.get() + 1));
         let (mut index, history, retired_raw_births, next_sequence, current_offset,
-            raw_mirror_omissions, raw_intent_shadow) =
+            raw_mirror_omissions, raw_intent_shadow, _stopped) =
             Self::scan_block_device_for_index(
                 &file,
                 &device_path,
@@ -3970,6 +3978,14 @@ impl LocalObjectStore {
             .max(persisted_next_sequence);
         let receipt_bound_physical_lifetimes =
             build_receipt_bound_physical_lifetime_index(&history)?;
+        #[cfg(target_os = "linux")]
+        let recovered_stop = _stopped.filter(|header| {
+            writable && expected_identity.is_some() && !repair_only && receipt_selection.intent().is_none()
+                && !active.needs_repair() && !receipt_selection.needs_repair()
+                && *header != [0; RECORD_HEADER_LEN]
+        }).map(|header| raw_body::RecoveredStop {
+            epoch: active.epoch(), frontier: (current_offset, next_sequence), header,
+        });
         let (stats_live_objects, stats_live_bytes) = stats_counted_index_totals(&index);
 
         let root = device_path.clone();
@@ -4065,6 +4081,8 @@ impl LocalObjectStore {
             hosted_checkpoint_hold: None,
             #[cfg(target_os = "linux")]
             hosted_empty_stop: None,
+            #[cfg(target_os = "linux")]
+            recovered_stop,
             prepublication_io_admitted: false,
             #[cfg(test)]
             block_device_tail_terminator_verifications: 0,
@@ -4446,6 +4464,8 @@ impl LocalObjectStore {
             hosted_checkpoint_hold: None,
             #[cfg(target_os = "linux")]
             hosted_empty_stop: None,
+            #[cfg(target_os = "linux")]
+            recovered_stop: None,
             prepublication_io_admitted: false,
             #[cfg(test)]
             block_device_tail_terminator_verifications: 0,
@@ -11598,14 +11618,15 @@ impl LocalObjectStore {
         { return false; }
         let Some(header) = frame.get(..RECORD_HEADER_LEN).and_then(|bytes| bytes.try_into().ok())
             .and_then(|bytes| record_wire::decode_header(bytes, || None).ok()) else { return false; };
+        let key = ObjectKey::from_bytes32(header.key);
         header.format_version == RECORD_FORMAT_VERSION && header.kind == RecordKind::Put
             && header.compression_algorithm == 0 && !header.raw_receipt_prepared && header.raw_receipt_parent.is_none()
             && header.payload_len <= 4096
             && header.payload_len.checked_add(record_wire::RECORD_OVERHEAD_BYTES) == Some(frame.len() as u64)
             && if full {
-                crate::is_pool_placement_receipt_key(header.key) && header.key != crate::pool::Pool::canonical_root_receipt_key()
+                crate::is_pool_placement_receipt_key(key) && key != crate::pool::canonical_root_receipt_key()
             } else {
-                !crate::is_pool_placement_scan_internal_key(header.key) && header.key != crate::pool::Pool::canonical_root_key()
+                !crate::is_pool_placement_scan_internal_key(key) && key != crate::pool::Pool::canonical_root_key()
             }
     }
 
@@ -12838,7 +12859,7 @@ impl LocalObjectStore {
             raw_span::Active::recover(file, path, active.identity(), limit)?
         };
         let positioned = if online { RawPositionedIo::SingleAttempt } else { RawPositionedIo::Recovery };
-        let (mut index, history, retired, sequence, end, omissions, intent_shadow) = Self::scan_block_device_for_index(
+        let (mut index, history, retired, sequence, end, omissions, intent_shadow, _) = Self::scan_block_device_for_index(
             file, path, sealed, selected, replay_limit, previous, true, receipt.intent(), false, None, positioned,
         )?;
         let changed = || StoreError::InvalidOptions { reason: "durable raw prefix does not match checkpoint inventory" };
@@ -14595,6 +14616,7 @@ impl LocalObjectStore {
             .into_verified_record(path, location)
     }
 
+    #[cfg(test)]
     fn try_read_small_raw_record(
         file: &File,
         path: &Path,
@@ -15415,18 +15437,6 @@ impl LocalObjectStore {
     ) -> Result<(Vec<u8>, u8)> {
         let decoded = Self::read_raw_record_tail(
             file, path, data_end, location, RawPositionedIo::Recovery, RawFrameFormat::Unbound,
-        )?.into_verified_record(path, location)?;
-        Ok((decoded.payload, decoded.header.compression_algorithm))
-    }
-
-    fn read_current_raw_record(
-        file: &File,
-        path: &Path,
-        data_end: u64,
-        location: ObjectLocation,
-    ) -> Result<(Vec<u8>, u8)> {
-        let decoded = Self::read_raw_record_tail(
-            file, path, data_end, location, RawPositionedIo::Recovery, RawFrameFormat::PoolCurrent,
         )?.into_verified_record(path, location)?;
         Ok((decoded.payload, decoded.header.compression_algorithm))
     }

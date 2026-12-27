@@ -53,7 +53,7 @@ client cache hit alone is not evidence that the peer ran the request.
 | `close-1`, `sync-1` | B holds its own port but its close or fsync cannot finish on the occupied worker. | Both finish. Explicit sync of both file versions on both Pools must survive owner loss. |
 | `close-2`, `sync-2` | B completes the chosen syscall and advances its barrier counter while A still waits. | Both acknowledged images on each Pool must survive. |
 | `service-cut-1` | Kill the service with A held and B queued. | Both calls must fail, both imports must report loss and reject further sync. Expect the original files. |
-| `owner-cut-2` | Kill A, not the service. A new foreground importer must fail specifically because of delegated member I/O. | The exact record must become available after service drain. B retains its acknowledged older image; A recovers the original. |
+| `owner-cut-2` | Kill A, not the service. A new foreground importer must fail specifically because of delegated member I/O. | The exact record must become available after service drain. B retains both images present at its acknowledged group sync, not the later unsynced rewrite. A recovers the original. |
 
 ## Native READ and physical WRITE cases
 
@@ -69,8 +69,8 @@ witnesses, not a timed pause. Deadlines are failures, not evidence of queueing.
 | --- | --- |
 | `read-cold-1`, `read-cold-2` | A's child first reads after reopening; a READ worker is held on A's member. B's first read posts at width one and completes at width two. Exact bytes and an increase in `read.member_terminal` are required. Independent `write_input.terminal` advances while READ is held; that proves preparation, not physical WRITE. |
 | `read-hot-1`, `read-hot-2` | Warm both roots with member reads, then discard their kernel pages without requesting direct I/O. Hold A's splice from the sealed cache image. B's cache read posts at width one and completes at width two. Require adapter cache hits and `read.window_terminal` increases without new member terminals. Normal child mounts use the cold case, not the root's buffered retention policy. |
-| `write-1`, `write-2` | Park one funded prefix in each Pool (B is posted but cannot enter the syscall at width one). Close A's child file; a named WRITE worker must stop at A's member `pwrite64`. B's detached install posts at width one and advances `write.terminal` at width two while the WRITE gate is still held. A cold child read must complete while WRITE is held. |
-| `read-vs-write-1` | Hold A's cold child member read and B's prefix. B's independent physical WRITE must return on the sole WRITE worker while the sole READ worker is still held. |
+| `write-1`, `write-2` | Park one funded prefix in each Pool (B is posted but cannot enter the syscall at width one). Close A's child file; a named WRITE worker must stop at A's member `pwrite64`. B's detached install posts at width one and advances `write.install_terminal` at width two while the WRITE gate is still held. A cold child read must complete while WRITE is held. |
+| `read-vs-write-1` | Hold A's cold child member read and B's prefix. B must fetch its write predecessor and finish an independent physical WRITE on the sole WRITE worker while the sole READ worker is still held. Count `write.predecessor_terminal` and `write.install_terminal` separately. |
 
 The WRITE cases target the detached placement path, not plain writes or
 closes: a quiet close normally uses a protected prefix on BARRIER. A staged
@@ -96,6 +96,10 @@ Run the new cases with `--only read-atime-relatime-1`,
 `--only read-atime-wb-1`. They are also appended to the full matrix.
 Each uses a fresh Pool and the same disposable guest rules. The timestamp
 fixture sets atime older than mtime before export, then reopens the mount.
+Relatime can advance on readable open, so set the old timestamp again on
+those open handles before the held checkpoint. Only the cancellation
+probe uses aligned direct I/O: a buffered page miss can use readahead and
+leave no kernel request tied to the interrupted client.
 
 The first three cases hold the root's real prepared checkpoint barrier and
 issue reads on other handles on that **same mount**. Require exact installed
@@ -216,7 +220,9 @@ resuming A. Fresh read-only mounts must recover B's new bytes and A's old
 bytes from the captured choice. The **rejoin** case resumes A's original
 install. Because the named attachment retains auto-commit, A must select
 its successor before replying to the close. A later explicit `fsync`
-must succeed without selecting again or replacing the original install.
+must succeed without changing either dataset root or replacing the original
+install. A single adjacent queue-only reclaim selection is allowed only
+with an exact parent, identical dataset rows and a changed queue.
 The successor must preserve B's dataset/queue references, and A's
 original placement receipt generations must be older than B's. After
 the owner cut, fresh read-only mounts must recover both new versions.
@@ -225,7 +231,7 @@ checkpoint ran inline or posted to the provider.
 
 These are process cuts, not tests of power failure or hardware caches.
 The raw parser checks structure and ordering; the fresh importer checks
-the selected roots. The cases have not been run. If a staged build or
+the selected roots. If a staged build or
 fixture cannot reach the exact hosted routes, keep the artifacts; do
 not substitute a different gate or consider a successful serial sync
 equivalent.
@@ -255,7 +261,8 @@ only the disposable child's superblock through a temporary private bind
 and removes that bind before opening the test handles. It requires the
 actual client mount to remain read-only and the TideFS adapter to have
 been created with `--read-only`. Missing opcode 50 is a failure, even
-if the client syscall returned zero. The case is source-only and unrun.
+if the client syscall returned zero. Linux 6.8.0-147-generic did not deliver
+the opcode in a disposable guest. Use a kernel offering `FUSE_HAS_SYNCFS`.
 
 ## Native writeback with kernel page fill and a synchronous mapped write
 
@@ -276,10 +283,17 @@ and flag fields, not file data. It does not construct or modify requests.
    the same handle used to read the mapping. At the real provider's
    final selector `fsync`, the original WRITE must still lack a reply,
    and an unrelated cold READ on the same mount must finish on the
-   member lane. After release, require the original WRITE reply, no
-   extra selector advance, and exact bytes from a fresh read-only mount.
+   member lane. Preserve the member image at this choice, before any
+   subsequent timestamp callbacks. After release require the original
+   WRITE reply and protected barrier terminal. A separate timestamp
+   SETATTR on that handle and its FSYNC may select a successor: check
+   the exact parent and unchanged child root. Otherwise allow only an
+   adjacent queue-only update. Reopen **both** the cut image and the
+   final image with separate fresh services and read-only mounts, checking
+   every file. The cut is a process-visible snapshot, not a power-loss
+   simulation.
 
 The case refuses to qualify a kernel that does not generate these frames,
 a guessed/temporary write handle, or a storage fallback that never
 reaches the held worker. In particular, a later FUSE FSYNC cannot stand
-in for the original WRITE's protected checkpoint. Source only; unrun.
+in for the original WRITE's protected checkpoint.

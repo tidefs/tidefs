@@ -196,8 +196,8 @@ impl SharedPoolDatasetOwner {
         let base = &owner.filesystem.buffered_write_base_records[&inode];
         let reading = if base.size != 0 {
             // Do not open the selected manifest or read a boundary row
-            // synchronously under the owner. The same READ service as
-            // application misses captures the existing frame and receipt.
+            // synchronously under the owner. Capture predecessors on
+            // WRITE without first reserving an install or barrier.
             let Some(source) = owner.store.pool().hosted_member_source()
                 .map_err(|error| map_errno(&error.into()))? else { return Ok(Unsupported); };
             let buffer = &owner.filesystem.write_buffers[&inode];
@@ -233,7 +233,7 @@ impl SharedPoolDatasetOwner {
         let image = close.image.as_mut().ok_or(Errno::EIO)?;
         let inode = image.record.inode_id;
         if let Some(reading) = &mut close.reading {
-            match reading.advance(host, image) {
+            match reading.advance(&close.assembly, image) {
                 Ok(BaseStep::Pending) => return Ok(Pending),
                 Ok(BaseStep::Busy) => return Ok(Busy),
                 Ok(BaseStep::Unsupported) => return Ok(Unsupported),

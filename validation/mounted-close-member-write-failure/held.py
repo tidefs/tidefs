@@ -6,6 +6,7 @@ import errno
 import hashlib
 import json
 import mmap
+import multiprocessing
 import os
 from pathlib import Path
 import signal
@@ -17,7 +18,7 @@ import time
 
 stage, phase, mount, owner, pool, ctl, provider, work = sys.argv[1:]
 root = Path(mount)
-assert root.is_mount()
+assert phase == 'observe-cleanup' or root.is_mount()
 orphan_tail = stage in {'hold-rename-marker-error', 'hold-rename-receipt-cut'}
 rename = orphan_tail or stage in {'hold-rename', 'hold-rename-cut'}
 assert rename or stage in {'hold-close', 'hold-error', 'hold-sync', 'hold-preseal', 'hold-mixed', 'sync-cut'}
@@ -61,8 +62,17 @@ if mixed:
     updates['younger'] = seed['younger'][:offset] + patch + seed['younger'][offset + len(patch):]
 
 
+# Start the sampler before opening any mounted file. Even CLOEXEC file
+# descriptors cause Linux FLUSH during a status subprocess's exec. That
+# would itself close a duplicate writer while measuring the held barrier.
+if phase == 'write':
+    sampler = futures.ProcessPoolExecutor(1, mp_context=multiprocessing.get_context('fork'))
+    sampler.submit(os.getpid).result(timeout=3)
+
+
 def status():
-    report = json.loads(subprocess.check_output([ctl, 'pool', 'status', pool, '--json'], timeout=3))
+    command = [ctl, 'pool', 'status', pool, '--json']
+    report = json.loads(sampler.submit(subprocess.check_output, command, timeout=3).result(timeout=4))
     assert report['pid'] == int(owner) and report['mountpoint'] == mount
     service = report['host_io']
     assert service['provider_pid'] == int(provider) and not service['lost'], service
@@ -81,7 +91,11 @@ def number(buf, at, size=8):
 
 def b3(data, context=None):
     args = ['b3sum'] if context is None else ['b3sum', '--derive-key', context]
-    return bytes.fromhex(subprocess.check_output(args, input=data, timeout=3).split()[0].decode())
+    if phase == 'write':
+        digest = sampler.submit(subprocess.check_output, args, input=data, timeout=3).result(timeout=4)
+    else:
+        digest = subprocess.check_output(args, input=data, timeout=3)
+    return bytes.fromhex(digest.split()[0].decode())
 
 
 def name_key(name):
@@ -106,7 +120,7 @@ def tio4():
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
         conn.settimeout(3)
         conn.connect('/run/tidefs/host-io/register')
-        conn.sendall(b'TIO4' + bytes([0x81, 40, 48, 8, 16, 178, 4, 1, 8, 6, 2, 66]))
+        conn.sendall(b'TIO4' + bytes([0x81, 40, 48, 8, 16, 178, 6, 1, 8, 6, 2, 66]))
         for lane in range(7):
             data, rights, flags, _ = conn.recvmsg(1, socket.CMSG_SPACE(4))
             assert data == bytes([lane]) and not flags & socket.MSG_CTRUNC, (lane, data, flags)
@@ -187,7 +201,7 @@ def cold_cleanup_witness(state):
     with member.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as raw:
         a, b, w = choices(f.fileno())
         prior = bytes.fromhex(state['choice'])
-        assert a == b == w and number(a, 8) > number(prior, 8)
+        assert a == b == w and number(a, 0) == number(prior, 0) + 1 and number(a, 8) > number(prior, 8)
         wanted = {name_key(root_key_name), receipt_key(name_key(root_key_name))}
         at = 0
         root_at = r_at = None
@@ -374,7 +388,7 @@ def hold():
                         assert now['selecting'] and now['lanes']['barrier'] == after['lanes']['barrier']
                         assert choices(raw.fileno()) == held
                         lane = now['lanes']['write']
-                        if lane['terminal'] > after['lanes']['write']['terminal']:
+                        if lane['install_terminal'] > after['lanes']['write']['install_terminal']:
                             assert lane['held'] == 0 and now['installing']
                             break
                         assert time.monotonic() < deadline, 'direct FSYNC did not transfer independent bytes'
@@ -480,17 +494,33 @@ if phase == 'seed':
 elif phase == 'write':
     hold()
 elif orphan_tail:
-    assert phase in {'verify', 'cleanup', 'final'}
+    assert phase in {'verify', 'observe-cleanup', 'cleanup', 'final'}
     evidence = json.loads((Path(work) / 'rename-cut.json').read_text())
+    if phase == 'observe-cleanup':
+        assert (Path(work) / 'cleanup-synced').is_file()
+        choice = cold_cleanup_witness(evidence)
+        (Path(work) / 'rename-cleanup.choice').write_bytes(choice)
+        (Path(work) / 'cleanup-release').touch(exist_ok=False)
+        sys.exit(0)
     check_recovery()
     assert destination.stat().st_ino == evidence['source'] != evidence['victim']
     if phase == 'verify':
         with member.open('rb') as raw:
             assert choices(raw.fileno()) == [bytes.fromhex(evidence['choice'])] * 3
     elif phase == 'cleanup':
-        choice = cold_cleanup_witness(evidence)
-        (Path(work) / 'rename-cleanup.choice').write_bytes(choice)
-    else:
+        # The interrupted derivative must not poison the next orphan.
+        # Persist an independent zero-link inode, verify its open handle,
+        # retire it, and require the original directory on cold reopen.
+        probe = root / 'reuse-orphan'
+        with probe.open('x+b', buffering=0) as fd:
+            assert fd.write(marker) == len(marker)
+            os.fsync(fd.fileno())
+            probe.unlink()
+            sync_directory()
+            assert os.fstat(fd.fileno()).st_nlink == 0
+            assert os.pread(fd.fileno(), len(marker), 0) == marker
+        sync_directory()
+    elif phase == 'final':
         with member.open('rb') as raw:
             a, b, w = choices(raw.fileno())
             assert a == b == w and number(a, 8) >= number((Path(work) / 'rename-cleanup.choice').read_bytes(), 8)

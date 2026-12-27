@@ -1342,8 +1342,7 @@ pub fn plan_root_retention_with_root_authentication_key(
     )
 }
 
-#[derive(Clone, Debug)]
-
+#[derive(Debug)]
 /// Captures old values of inodes, directories, and snapshots modified
 /// during a mutation.  On commit failure the delta is used to roll back
 /// each modified object to its pre-mutation state instead of restoring
@@ -1383,6 +1382,7 @@ struct MutationDelta {
     intent_log_seq_at_begin: u64,
 }
 
+#[derive(Debug)]
 struct ReclaimUndo {
     queue: BPlusTreeReclaimQueue,
     trims: Vec<(ObjectKey, ObjectKey)>,
@@ -1414,6 +1414,7 @@ impl FilesystemDatasetEngine {
 
 /// A last-link rename removes live indexes before publication. Keep the
 /// exact predecessor names through staging and restore them on rollback.
+#[derive(Debug)]
 struct RemovedMetadataBinding {
     inode: ObjectKey,
     directory: Option<ObjectKey>,
@@ -3084,14 +3085,32 @@ enum OpenReadRegistration {
 struct OpenFileRead {
     file: FileContentIdentity,
     source: Arc<tidefs_local_object_store::pool::DetachedMemberSource>,
+    #[cfg(test)]
     manifest: Mutex<Option<CachedDirectManifest>>,
     #[cfg(target_os = "linux")]
     hosted_cache: Mutex<hosted_reads::ReadCache>,
     #[cfg(target_os = "linux")]
     hosted_recent: AtomicBool,
-    charge: OpenFileReadCharge,
+    charge: ViewFunding,
 }
 
+enum ViewFunding {
+    Cached(OpenFileReadCharge),
+    #[cfg(target_os = "linux")]
+    Transient { _bytes: tidefs_local_object_store::host_io::ReadScratch },
+}
+
+impl ViewFunding {
+    fn cached(&self) -> Option<&OpenFileReadCharge> {
+        match self {
+            Self::Cached(charge) => Some(charge),
+            #[cfg(target_os = "linux")]
+            Self::Transient { .. } => None,
+        }
+    }
+}
+
+#[cfg(test)]
 struct CachedDirectManifest {
     stamp: tidefs_local_object_store::pool::DetachedMetadataStamp,
     bytes: Vec<u8>,
@@ -3099,6 +3118,7 @@ struct CachedDirectManifest {
     stats: Arc<Mutex<DirectManifestCacheReport>>,
 }
 
+#[cfg(test)]
 impl Drop for CachedDirectManifest {
     fn drop(&mut self) {
         let credit = &self._charge.credit;
@@ -3113,12 +3133,14 @@ impl Drop for CachedDirectManifest {
 impl OpenFileRead {
     const MAX_CACHED_MANIFEST_BYTES: usize = 32 * 1024;
 
+    #[cfg(test)]
     fn with_pinned_manifest<T>(
         &self, reader: &tidefs_local_object_store::pool::DetachedMemberRead, key: ObjectKey,
         stats: &Arc<Mutex<DirectManifestCacheReport>>,
         use_bytes: impl FnOnce(&[u8]) -> Result<Option<T>>,
     ) -> Result<Option<T>> {
-        let credit = &self.charge.credit;
+        let resident = self.charge.cached().expect("registered read");
+        let credit = &resident.credit;
         let dataset = credit.partition.expect("open read credit is dataset-scoped");
         {
             let mut slot = self.manifest.lock().unwrap();
@@ -3142,7 +3164,7 @@ impl OpenFileRead {
                 stats.size_bypasses = stats.size_bypasses.saturating_add(1);
             });
         } else if let Some(stamp) = stamp.filter(|_| projected.is_some()) {
-            let governor = &self.charge.governor;
+            let governor = &resident.governor;
             // The slot and its inline stamp are part of the view charge.
             if let Ok(credit) = governor.admit_for_partition(
                 dataset, credit.category, bytes.capacity() as u64,
@@ -3530,6 +3552,16 @@ impl SharedPoolOwnerGuard<'_> {
         }
         self.serve_raw_file_checkpoint();
         Ok(())
+    }
+
+    fn service_synced_file(&mut self, inode: Option<InodeId>) {
+        // A posted cut is not yet a durable boundary. Only its collector
+        // may offer the turn, after checking for successor dirtiness.
+        #[cfg(target_os = "linux")]
+        if self.owner.selecting.is_some() { return; }
+        if !inode.is_some_and(|inode| self.serve_synced_truncate_reclaim(inode)) {
+            self.serve_raw_file_checkpoint();
+        }
     }
 
     /// The caller has already made the truncate durable. Service a large
@@ -4004,20 +4036,34 @@ impl SharedPoolDatasetOwner {
     fn charge_open_read_candidate(
         &self, file: FileContentIdentity, source: tidefs_local_object_store::pool::DetachedMemberSource,
     ) -> Option<Arc<OpenFileRead>> {
+        self.fund_open_read(file, source, |weight| self.cache_open_read(weight))
+    }
+
+    fn cache_open_read(&self, weight: u64) -> Option<ViewFunding> {
+        let (governor, dataset) = self.read_cache_budget();
+        let credit = governor.admit_for_partition(dataset, tidefs_cache_core::BudgetCategory::InodeState, weight).ok()?;
+        Some(ViewFunding::Cached(OpenFileReadCharge { governor, credit }))
+    }
+
+    fn fund_open_read(
+        &self, file: FileContentIdentity, source: tidefs_local_object_store::pool::DetachedMemberSource,
+        fund: impl FnOnce(u64) -> Option<ViewFunding>,
+    ) -> Option<Arc<OpenFileRead>> {
         // Charge the view, source and file allocations and the owned pathname.
         // The fixed slot table and shared owner index are not duplicated.
         let weight = (std::mem::size_of::<OpenFileRead>() + std::mem::size_of_val(&source)
             + std::mem::size_of::<std::fs::File>() + 6 * std::mem::size_of::<usize>()) as u64;
         let weight = weight.saturating_add(source.path_capacity() as u64);
-        let (governor, dataset) = self.read_cache_budget();
-        let credit = governor.admit_for_partition(dataset, tidefs_cache_core::BudgetCategory::InodeState, weight).ok()?;
+        let charge = fund(weight)?;
         Some(Arc::new(OpenFileRead {
-            file, source: Arc::new(source), manifest: Mutex::default(),
+            file, source: Arc::new(source),
+            #[cfg(test)]
+            manifest: Mutex::default(),
             #[cfg(target_os = "linux")]
             hosted_cache: Mutex::default(),
             #[cfg(target_os = "linux")]
             hosted_recent: AtomicBool::new(false),
-            charge: OpenFileReadCharge { governor, credit },
+            charge,
         }))
     }
 
@@ -4136,8 +4182,8 @@ impl SharedPoolDatasetOwner {
         drop(turn);
         if result.is_err() {
             self.open_file_reads.lock().unwrap().fill(None);
-        } else if synchronized_file && !inode.is_some_and(|inode| owner.serve_synced_truncate_reclaim(inode)) {
-            owner.serve_raw_file_checkpoint();
+        } else if synchronized_file {
+            owner.service_synced_file(inode);
         }
         result
     }
@@ -5105,6 +5151,29 @@ impl SharedPoolDatasetOwner {
         Ok(())
     }
 
+    /// After joining the carrier's requests, exclude inventory turnover
+    /// through its final sync. Announce first, then sample the credit under
+    /// the same owner lock as maintenance admission. Never wait with the
+    /// lock held: the detached work must return through that lock.
+    #[cfg(target_os = "linux")]
+    pub fn pause_for_carrier_drain(&self, timeout: Duration) -> std::result::Result<
+        Option<tidefs_local_object_store::host_io::MaintenancePause>, tidefs_types_vfs_core::Errno,
+    > {
+        use tidefs_types_vfs_core::Errno;
+        let Some(host) = self.host_io() else { return Ok(None); };
+        let pause = host.pause_maintenance();
+        let start = Instant::now();
+        loop {
+            match self.try_borrow_checked() {
+                Ok(owner) if !owner.store.hosted_exclusive_writer() => return Ok(Some(pause)),
+                Ok(_) | Err(Errno::EBUSY) => (),
+                Err(error) => return Err(error),
+            }
+            if start.elapsed() >= timeout { return Err(Errno::EBUSY); }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     /// Reprice on registration, on low-water wakes and on the management
     /// clock even if FUSE never goes idle. False owes one bounded retry:
     /// no new successful placement is required for it to run.
@@ -5123,6 +5192,7 @@ impl SharedPoolDatasetOwner {
             return Err(FileSystemError::MutationRequiresReopen { operation: "host body pressure" });
         }
         if !owner.idle_reclaim { return Ok(true); }
+        if host.maintenance_paused() { return Ok(!host.refill_notified()); }
         // Do not advance the publication ticket on a quiet poll. A
         // request, including an expired preference, always gets repriced.
         if !host.refill_notified() && !owner.store.host_body_pressure() { return Ok(true); }
@@ -5177,7 +5247,9 @@ impl SharedPoolDatasetOwner {
         // Even a previously verified envelope cannot adopt a new cursor
         // while the hosted cut owns the original queue.
         #[cfg(target_os = "linux")]
-        if owner.selecting.is_some() || owner.store.hosted_exclusive_writer() { return Ok(None); }
+        if owner.selecting.is_some() || owner.store.hosted_exclusive_writer()
+            || self.host_io().is_some_and(|host| host.maintenance_paused())
+        { return Ok(None); }
         let preparing = IdleReclaimSlice { preparing: true, ..IdleReclaimSlice::default() };
         if max_items != 0 {
             if let Some(verified) = cursor.pending.take() {
@@ -9081,6 +9153,7 @@ impl PoolDatasetOwner {
         // BackgroundOrphanReclamation handles incremental runtime orphans.
         if recovery_policy.allows_any_mutation() && self.store.pool().has_data_placement_width()? {
             self.reconcile_zero_link_orphans();
+            self.abort_unpublished_root_orphan()?;
             let cleanup = self.cleanup_orphans()?;
             if !cleanup.is_idle() {
                 self.do_commit()?;
@@ -9089,6 +9162,25 @@ impl PoolDatasetOwner {
             self.clear_obsolete_orphan_receipt()?;
         }
 
+        Ok(())
+    }
+
+    fn abort_unpublished_root_orphan(&mut self) -> Result<()> {
+        let pool = self.store.pool();
+        let key = self.object_keyspace().orphan_index();
+        if self.mounted_dataset_id() != ROOT_DATASET_ID || !pool.has_single_raw_checkpoint_inventory()
+            || !pool.raw_primary_store().contains_key(key)
+        { return Ok(()); }
+        let expected = {
+            let fs = &self.filesystem;
+            let idx = fs.orphan_index.lock().unwrap();
+            if idx.is_empty() || idx.has_pending() || idx.encoded_log_size().is_none_or(|len| len > 4096)
+                || !idx.iter().all(|id| fs.state.inodes.get(&InodeId::new(id)).is_some_and(|row| row.nlink == 0))
+            { return Ok(()); }
+            idx.encode_log()
+        };
+        self.ensure_mutation_allowed("abort incomplete orphan appendix")?;
+        self.store.pool_mut().abort_unpublished_root_orphan(&expected)?;
         Ok(())
     }
 
@@ -16112,6 +16204,7 @@ impl PoolDatasetOwner {
         self.write_file_by_inode_with_ancestors(inode_id, &inode_ancestors, path, offset, WriteInput::Borrowed(bytes), None)
     }
 
+    #[cfg(test)]
     pub(crate) fn write_file_by_inode(
         &mut self,
         inode_id: InodeId,
@@ -22040,9 +22133,15 @@ impl PoolDatasetOwner {
                 if pool.has_single_raw_filesystem_intent_lane()
                     || matches!(pool.redundancy_policy(), PoolRedundancyPolicy::Replicated { copies } if copies > 1)
                 {
-                    // Clearing only the payload leaves the Pool receipt live,
-                    // even when there is no second copy of the marker.
-                    pool.delete(DeviceIoClass::Data, key)?;
+                    // The marker is derivative. A crash between its append
+                    // and its placement receipt can leave only raw bytes.
+                    // Never promote or delete that body by key: cleanup was
+                    // selected from the inode state, not the marker.
+                    if !pool.has_single_raw_checkpoint_inventory()
+                        || pool.placement_receipt_for_key(DeviceIoClass::Data, key)?.is_some()
+                    {
+                        pool.delete(DeviceIoClass::Data, key)?;
+                    }
                 } else {
                     let _ = pool.raw_primary_store_mut().delete(key);
                 }
@@ -26303,7 +26402,7 @@ mod orphan_index_integration_tests {
             assert_eq!(report.datasets[&child.dataset], resident);
             assert_eq!(report.datasets[&ROOT_DATASET_ID], DirectManifestCacheStats::default());
         }
-        let weight = held.charge.credit.size;
+        let weight = held.charge.cached().unwrap().credit.size;
         assert_eq!(used(), before + cached);
         child.discard_open_read(4);
         assert!(read(edited, 4).is_none());

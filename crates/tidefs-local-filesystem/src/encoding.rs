@@ -1639,6 +1639,7 @@ pub(crate) fn decode_content_chunk(bytes: &[u8]) -> Result<ContentChunkObject> {
 }
 
 /// The manifest, not the encoded frame, sets the output allocation.
+#[cfg(any(feature = "replication-io", test))]
 pub(crate) fn decode_content_chunk_exact(
     bytes: &[u8],
     expected_len: u32,

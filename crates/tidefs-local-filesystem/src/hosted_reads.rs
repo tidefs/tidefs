@@ -71,7 +71,7 @@ enum Data {
     Owned(Assembly),
     Window { image: Image, _space: ReadResultSpace },
     Image(Arc<VerifiedRecord>, Range<usize>),
-    Composite { bytes: Vec<u8>, _charge: OpenFileReadCharge },
+    Composite { bytes: Vec<u8>, _charge: ReadScratch },
 }
 
 impl HostedReadData {
@@ -105,7 +105,7 @@ impl ReadKey {
     }
 }
 
-use tidefs_local_object_store::host_io::ReadResultSpace;
+use tidefs_local_object_store::host_io::{ReadResultSpace, ReadScratch};
 
 // Limit the actual frame descriptors, not just entries in the index.
 // A process may host several views/imports, all sharing this ceiling.
@@ -129,7 +129,7 @@ impl Drop for ResidentFrameFd {
 
 enum RecordSpace {
     Resident { _cache: OpenFileReadCharge, _fd: ResidentFrameFd },
-    Returning { _space: ReadResultSpace, _decoded: Option<OpenFileReadCharge> },
+    Returning { _space: ReadResultSpace, _decoded: Option<ReadScratch> },
 }
 
 struct VerifiedRecord {
@@ -309,8 +309,9 @@ impl ViewBinding {
     }
 
     fn charge(&self, category: BudgetCategory, bytes: u64) -> Option<OpenFileReadCharge> {
-        let governor = &self.view.charge.governor;
-        let partition = self.view.charge.credit.partition.expect("dataset view credit");
+        let resident = self.view.charge.cached()?;
+        let governor = &resident.governor;
+        let partition = resident.credit.partition.expect("dataset view credit");
         let credit = governor.admit_for_partition(partition, category, bytes).ok()?;
         Some(OpenFileReadCharge { governor: governor.clone(), credit })
     }
@@ -337,7 +338,7 @@ pub struct HostedRead {
 
 struct Assembly {
     bytes: Vec<u8>,
-    _charge: OpenFileReadCharge,
+    _charge: ReadScratch,
 }
 
 struct Row {
@@ -352,12 +353,12 @@ struct Row {
 struct RangeRows {
     head: [Option<Row>; 2],
     rest: Vec<Row>,
-    credit: Option<OpenFileReadCharge>,
+    credit: Option<ReadScratch>,
     failure: Option<Errno>,
 }
 
 impl RangeRows {
-    fn add(&mut self, view: &ViewBinding, chunk: Chunk, limit: usize) -> bool {
+    fn add(&mut self, host: &HostIo, chunk: Chunk, limit: usize) -> bool {
         if chunk.expected.0 == 0 { return false; }
         let row = Row { chunk, stamp: None };
         if let Some(slot) = self.head.iter_mut().find(|slot| slot.is_none()) {
@@ -371,7 +372,7 @@ impl RangeRows {
         }
         if self.credit.is_none() {
             let charge = (bound * std::mem::size_of::<Row>()) as u64;
-            let Some(credit) = view.charge(BudgetCategory::DataCache, charge) else {
+            let Some(credit) = host.reserve_read_scratch(charge) else {
                 self.failure = Some(Errno::EAGAIN);
                 return false;
             };
@@ -404,8 +405,8 @@ struct Composite {
     plan: DirtyReadPlan,
     base_len: usize,
     bytes: Vec<u8>,
-    charge: OpenFileReadCharge,
-    _work_charge: OpenFileReadCharge,
+    charge: ReadScratch,
+    _work_charge: ReadScratch,
 }
 
 impl Composite {
@@ -474,12 +475,16 @@ impl SharedPoolDatasetOwner {
         Ok(Some((file, source)))
     }
 
+    fn transient_read(weight: u64, host: &HostIo) -> Option<super::ViewFunding> {
+        Some(super::ViewFunding::Transient { _bytes: host.reserve_read_scratch(weight)? })
+    }
+
     fn install_hosted_view(
-        &self, owner: &PoolDatasetOwner, inode: InodeId, may_evict: bool,
-    ) -> Result<Option<(usize, Arc<OpenFileRead>)>, Errno> {
+        &self, owner: &PoolDatasetOwner, inode: InodeId, demand: Option<&HostIo>,
+    ) -> Result<Option<(Option<usize>, Arc<OpenFileRead>)>, Errno> {
         if owner.store.publication_requires_reopen() { return Err(Errno::EIO); }
         if owner.has_read_only_projection(inode) { return Ok(None); }
-        if let Some(view) = self.hosted_view(inode)? { return Ok(Some(view)); }
+        if let Some((slot, view)) = self.hosted_view(inode)? { return Ok(Some((Some(slot), view))); }
         if owner.has_buffered_file_state(inode) || owner.inode_has_pending_sync_work(inode) { return Ok(None); }
         let Some((file, source)) = Self::resident_file(owner, inode)? else { return Ok(None); };
         let mut registry = self.open_file_reads.try_lock().map_err(lock_errno)?;
@@ -487,7 +492,7 @@ impl SharedPoolDatasetOwner {
         let index = if let Some(index) = slots.iter().position(Option::is_none) {
             index
         } else {
-            if !may_evict { return Ok(None); }
+            if demand.is_none() { return Ok(None); }
             let index = slots.iter().position(|slot| {
                 let entry = slot.as_ref().expect("full hosted registry");
                 // No other reader can clone an idle entry under this lock.
@@ -502,11 +507,16 @@ impl SharedPoolDatasetOwner {
         drop(registry);
         drop(victim);
         // The owner excludes a second installer, including while charging.
-        let view = self.charge_open_read_candidate(file, source).ok_or(Errno::EAGAIN)?;
+        let view = self.fund_open_read(file, source, |weight| {
+            self.cache_open_read(weight).or_else(|| Self::transient_read(weight, demand?))
+        }).ok_or(Errno::EAGAIN)?;
+        // Disabled or full retention cannot strand an ordinary READ. Never
+        // publish transient funding to another request or skip revalidation.
+        if view.charge.cached().is_none() { return Ok(Some((None, view))); }
         let mut registry = self.open_file_reads.lock().unwrap();
         let slot = self.hosted_open_read_slots().start + index;
         registry[slot] = Some(OpenReadView { dataset: self.dataset, bindings: [None; 2], read: Arc::clone(&view) });
-        Ok(Some((slot, view)))
+        Ok(Some((Some(slot), view)))
     }
 
     /// OPEN opportunistically fills an empty slot, without evicting a view
@@ -514,7 +524,7 @@ impl SharedPoolDatasetOwner {
     pub fn register_hosted_read(&self, inode: InodeId, _binding: (u64, u64)) {
         if self.supports_open_read() {
             if let Some(owner) = self.try_borrow_mut() {
-                let _ = self.install_hosted_view(&owner, inode, false);
+                let _ = self.install_hosted_view(&owner, inode, None);
             }
         }
     }
@@ -557,10 +567,10 @@ impl SharedPoolDatasetOwner {
                         owner.ensure_mounted_fence("read materialized file")
                             .map_err(|error| super::vfs_engine_impl::map_errno(&error))?;
                         let Some((file, source)) = Self::resident_file(&owner, inode)? else { return Ok(Unsupported); };
-                        (None, self.charge_open_read_candidate(file, source).ok_or(Errno::EAGAIN)?)
+                        (None, self.fund_open_read(file, source, |n| Self::transient_read(n, host)).ok_or(Errno::EAGAIN)?)
                     } else {
-                        let Some((slot, view)) = self.install_hosted_view(&owner, inode, true)? else { return Ok(Unsupported); };
-                        (Some(slot), view)
+                        let Some(view) = self.install_hosted_view(&owner, inode, Some(host))? else { return Ok(Unsupported); };
+                        view
                     }
                 }
             };
@@ -639,12 +649,7 @@ impl SharedPoolDatasetOwner {
                 Err(_) => Err(Errno::EIO),
             };
         }
-        let (governor, dataset) = self.read_cache_budget();
-        let charge = |n: usize| -> Result<OpenFileReadCharge, Errno> {
-            let credit = governor.admit_for_partition(dataset, BudgetCategory::DataCache, n as u64)
-                .map_err(|_| Errno::EAGAIN)?;
-            Ok(OpenFileReadCharge { governor: governor.clone(), credit })
-        };
+        let charge = |n: usize| host.reserve_read_scratch(n as u64).ok_or(Errno::EAGAIN);
         let credit = charge(len + std::mem::size_of::<HostedReadData>())?;
         let work = charge(buffer.overlay_plan_bytes(offset, len) + std::mem::size_of::<HostedRead>())?;
         let mut bytes = vec![0; len];
@@ -652,7 +657,7 @@ impl SharedPoolDatasetOwner {
         let view = if plan.needs_clean(0..base_len) {
             let Some(file) = base else { return Ok(Unsupported); };
             let Some(source) = owner.store.pool().hosted_member_source().map_err(store_errno)? else { return Ok(Unsupported); };
-            let view = self.charge_open_read_candidate(file, source).ok_or(Errno::EAGAIN)?;
+            let view = self.fund_open_read(file, source, |n| Self::transient_read(n, host)).ok_or(Errno::EAGAIN)?;
             Some(ViewBinding { registry: Arc::clone(&self.open_file_reads), slot: None,
                 dataset: self.dataset, binding, view })
         } else { None };
@@ -1000,8 +1005,12 @@ impl HostedRead {
             }
             hosted_read::InspectedChunk::Lz4(payload) => {
                 let bytes = (chunk.len() + std::mem::size_of::<VerifiedRecord>()) as u64;
-                let cache = self.view.charge(BudgetCategory::DataCache, bytes).ok_or(Errno::EAGAIN)?;
-                let resident = self.view.slot.and_then(|_| ResidentFrameFd::acquire());
+                let charge = if let Some(resident) = self.resident_frame_space(bytes) {
+                    resident
+                } else {
+                    let decoded = self.host.reserve_read_scratch(bytes).ok_or(Errno::EAGAIN)?;
+                    RecordSpace::Returning { _space: space, _decoded: Some(decoded) }
+                };
                 // The original READ result remains funded during decode.
                 // Refusal to retain uses the same bounded return slot,
                 // never a heap copy or an unaccounted cached descriptor.
@@ -1011,12 +1020,6 @@ impl HostedRead {
                 if !self.view.current()? || !self.view.matches(record.stamp())? { return Err(Errno::EAGAIN); }
                 let stamp = record.stamp().clone();
                 drop(record);
-                let charge = if let Some(fd) = resident {
-                    drop(space);
-                    RecordSpace::Resident { _cache: cache, _fd: fd }
-                } else {
-                    RecordSpace::Returning { _space: space, _decoded: Some(cache) }
-                };
                 Arc::new(VerifiedRecord { key, body: RecordBody::Decoded { stamp, image }, inline: None, _charge: charge })
             }
         };
@@ -1045,13 +1048,13 @@ impl HostedRead {
         let len = self.composite.as_ref().map_or(self.len, |composite| composite.base_len);
         let supported = hosted_read::chunks(manifest, self.keyspace(), self.offset, len, |chunk, limit| {
             self.composite.as_ref().is_some_and(|c| !c.plan.needs_clean(chunk.output.clone()))
-                || rows.add(&self.view, chunk, limit)
+                || rows.add(&self.host, chunk, limit)
         });
         rows.finish(supported)
     }
 
     fn assembly(&self) -> Result<Assembly, Errno> {
-        let credit = self.view.charge(BudgetCategory::DataCache, self.len as u64).ok_or(Errno::EAGAIN)?;
+        let credit = self.host.reserve_read_scratch(self.len as u64).ok_or(Errno::EAGAIN)?;
         Ok(Assembly { bytes: vec![0; self.len], _charge: credit })
     }
 
@@ -1141,7 +1144,7 @@ impl HostedRead {
             let len = self.composite.as_ref().map_or(self.len, |composite| composite.base_len);
             let supported = hosted_read::composite_chunks(file, raw, self.keyspace(), self.offset,
                 len, |chunk, limit| self.composite.as_ref().is_some_and(|composite|
-                    !composite.plan.needs_clean(chunk.output.clone())) || rows.add(&self.view, chunk, limit))
+                    !composite.plan.needs_clean(chunk.output.clone())) || rows.add(&self.host, chunk, limit))
                 .map_err(errno)?;
             drop(record);
             return self.start_chunks(rows.finish(supported)?);
@@ -1253,7 +1256,7 @@ mod identity_tests {
             };
             // No installed view and no ARC entry. Exercise the same hosted
             // miss installer the receiver calls, without a provider process.
-            let (_, view) = shared.install_hosted_view(&owner, inode, true).unwrap()
+            let (_, view) = shared.install_hosted_view(&owner, inode, None).unwrap()
                 .expect("the live namespace supplies clean identity after ARC eviction");
             assert_eq!(view.file, expected);
             assert!(owner.filesystem.inode_cache.borrow_mut().get(inode).is_none(),

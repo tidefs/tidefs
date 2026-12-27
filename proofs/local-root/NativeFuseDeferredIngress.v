@@ -149,3 +149,23 @@ Theorem mandatory_release_survives_interrupt f q :
   mandatory f = true -> In f q -> In f (cancel_native (unique f) q).
 Proof. intros H Hin. unfold cancel_native. apply filter_In. split; [exact Hin | now rewrite H]. Qed.
 End Stream.
+
+(* Linux can issue a GETXATTR before a write. It observes one inode;
+   using this rule for a SETXATTR or a name edit would be unsound. A
+   decoded rename in the adapter guards both parents and both dentries. *)
+Module AttributeProbe.
+Definition pass (read_only fifo_conflict : bool) (touched : list nat) (node : nat) :=
+  read_only && negb fifo_conflict && negb (existsb (Nat.eqb node) touched).
+Theorem only_disjoint ro conflict nodes node :
+  pass ro conflict nodes node = true -> ro = true /\ conflict = false /\ ~ In node nodes.
+Proof.
+  unfold pass. rewrite !andb_true_iff, !negb_true_iff.
+  intros [[Hr Hc] H]. repeat split; auto. intro Hin.
+  assert (existsb (Nat.eqb node) nodes = true) by
+    (apply existsb_exists; exists node; split; [assumption | apply Nat.eqb_refl]).
+  congruence.
+Qed.
+Theorem independent_preflight a b :
+  b <> a -> pass true false [a] b = true.
+Proof. intro H. apply Nat.eqb_neq in H. unfold pass. simpl. now rewrite H. Qed.
+End AttributeProbe.

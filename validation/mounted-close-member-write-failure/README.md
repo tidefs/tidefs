@@ -441,3 +441,12 @@ by the new root contain exactly the displaced inode's tombstone and no
 other inode tombstone. A final read-only import checks the namespace
 again. This is process-cut evidence, not proof of physical erasure or
 hardware power-loss tolerance. These source cases have not been run.
+
+
+Sample the first cleanup selection after all three synchronized copies
+agree, before idle reclaim can consume the exact tombstone. The observer
+only holds the barrier after the underlying sync succeeded. The writable
+owner then creates, opens, unlinks and syncs a new probe, reads it back
+through the open handle and closes it. This rejects an interrupted marker
+that would poison the next orphan even though initial recovery succeeded.
+The final read-only import must have the original expected namespace.

@@ -71,6 +71,7 @@ mod deferred {
         barrier: bool,
         independent: bool,
         namespace_view: bool,
+        attribute_view: bool,
         queue: Option<NativeQueue>,
         release: bool,
         bypass: u8,
@@ -138,6 +139,7 @@ mod deferred {
             if self.front().is_some_and(|frame| {
                 (frame.independent || !fs.defer_mutations())
                     && (!frame.namespace_view || !fs.defer_namespace_views())
+                    && (!frame.attribute_view || !fs.defer_attribute_view(frame.scope.0))
                     && frame.queue.map_or(true, |queue| fs.native_ready(queue))
             }) { return Some(0); }
             if !self.fifo.iter().any(|frame| matches!(frame.read_order, ReadOrder::FileSync(_)))
@@ -210,6 +212,7 @@ mod deferred {
             let barrier = request.global_barrier();
             let independent = barrier || request.independent_ingress();
             let namespace_view = request.namespace_view();
+            let attribute_view = request.attribute_view();
             let queue = request.native_queue();
             let release = request.mandatory_release();
             let transfer = queue == Some(NativeQueue::Write) || release;
@@ -227,7 +230,7 @@ mod deferred {
                 // No retry allocation or copy, even if queue metadata
                 // could not grow. The only live decoder buffer moves.
                 self.tail = Some(Frame { raw: std::mem::take(receiver), received, sender, unique,
-                    scope, read_order, barrier, independent, namespace_view, queue, release, bypass: EDIT_BYPASS, armed: true });
+                    scope, read_order, barrier, independent, namespace_view, attribute_view, queue, release, bypass: EDIT_BYPASS, armed: true });
                 return Ok(());
             }
             raw.resize(len, 0);
@@ -238,7 +241,7 @@ mod deferred {
             }
             self.charged += len;
             self.fifo.push_back(Frame { raw, received, sender, unique,
-                scope, read_order, barrier, independent, namespace_view, queue, release, bypass: EDIT_BYPASS, armed: true });
+                scope, read_order, barrier, independent, namespace_view, attribute_view, queue, release, bypass: EDIT_BYPASS, armed: true });
             Ok(())
         }
 
@@ -279,6 +282,7 @@ mod deferred {
 
     #[cfg(test)]
     mod tests {
+        use std::convert::TryInto;
         use super::*;
         use crate::{ReplyData, ReplyEmpty, ReplyOpen, ReplyWrite};
         use abi::fuse_opcode as Op;
@@ -486,6 +490,24 @@ mod deferred {
             assert!(held.ingress(&req, true));
             drop(req);
             held.hold(receiver, size, sender.clone()).unwrap();
+        }
+
+        #[test]
+        fn attribute_read_can_pass_a_disjoint_edit_but_not_its_own_inode() {
+            let (_, sender, _peer) = dispatch();
+            let mut held = Frames::default();
+            let mut receiver = vec![0; 512 + ALIGN - 1];
+            let args = [0; std::mem::size_of::<abi::fuse_setattr_in>()];
+            let size = frame(&mut receiver, Op::FUSE_SETATTR, 1, 2, &args);
+            held.hold(&mut receiver, size, sender.clone()).unwrap();
+            let mut query = vec![0; std::mem::size_of::<abi::fuse_getxattr_in>()];
+            query.extend_from_slice(b"security.capability\0");
+            for (id, node) in [(2, 2), (3, 3)] {
+                let size = frame(&mut receiver, Op::FUSE_GETXATTR, id, node, &query);
+                let req = Request::new(sender.clone(), &aligned_sub_buf(&mut receiver, ALIGN)[..size]).unwrap();
+                assert!(req.attribute_view() && !req.spends_mutation_bypass());
+                assert_eq!(held.ingress(&req, true), node == 2);
+            }
         }
 
         #[test]
@@ -1063,6 +1085,7 @@ impl<FS: Filesystem> Session<FS> {
                             let queue = req.native_queue();
                             if held.ingress(&req, self.dispatch.filesystem.defer_mutations())
                                 || (req.namespace_view() && self.dispatch.filesystem.defer_namespace_views())
+                                || (req.attribute_view() && self.dispatch.filesystem.defer_attribute_view(req.deferred_scope().0))
                                 || !deferred::Frames::reserve(&mut self.dispatch.filesystem, queue)
                             {
                                 drop(req);

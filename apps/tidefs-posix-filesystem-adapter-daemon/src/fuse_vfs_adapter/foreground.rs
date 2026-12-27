@@ -1294,6 +1294,16 @@ impl Requests {
             started: Instant::now(), retry: None });
     }
 
+    // A GETXATTR may precede Linux's actual WRITE. Keep the old guard on
+    // killpriv and on every inode whose rename is still provisional.
+    pub(super) fn editing_attributes(&self, ino: u64) -> bool {
+        self.edits.iter().any(|edit| edit.target.ino() == ino)
+            || self.cuts.iter().any(|cut| matches!(&cut.boundary,
+                Boundary::Rename(edit) if edit.source.inode_id.get() == ino
+                    || edit.target.is_some_and(|binding| binding.inode_id.get() == ino)
+                    || edit.old_parent.get() == ino || edit.new_parent.get() == ino))
+    }
+
     pub(super) fn renaming(&self) -> bool {
         self.cuts.iter().any(|cut| matches!(cut.boundary, Boundary::Rename(_)))
     }
@@ -1407,7 +1417,7 @@ impl Requests {
         false
     }
 
-    pub(super) fn stop(mut self, adapter: &mut FuseVfsAdapter) {
+    pub(super) fn stop(mut self, adapter: &mut FuseVfsAdapter) -> SharedPoolDatasetOwner {
         for job in &mut self.reads { job.cancel(Errno::EINTR); }
         // No more borrowed frames. Quiesce requests which already passed
         // to the provider, preserving same-handle and checkpoint ordering.
@@ -1426,6 +1436,7 @@ impl Requests {
             }
             std::thread::sleep(RETRY);
         }
+        self.owner
     }
 
     pub(super) fn collect(&mut self, adapter: &mut FuseVfsAdapter, ready: fuser::CompletionReady) {

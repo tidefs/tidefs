@@ -45,6 +45,8 @@ enum { RAW_HEADER = 96, RAW_OVERHEAD = 224, CHOICE_LEN = 216 };
 static const off64_t choice_at[3] = {282624, 286720, 290816};
 static const char *rename_spec, *rename_tail_arrived, *rename_tail_release;
 static bool receipt_fault;
+static uint64_t cleanup_generation;
+static _Atomic bool cleanup_observed;
 static _Atomic bool rename_faulted;
 static off64_t posted_marker_at = -1;
 static bool posted_marker_synced;
@@ -80,6 +82,11 @@ __attribute__((constructor)) static void setup(void)
             _exit(80);
         mirrored = true;
         target_leg = *leg - '0';
+    }
+    if (!strcmp(stage, "cleanup")) {
+        const char *prior = getenv("S8_CLEANUP_PRIOR");
+        if (!prior || !*prior || !(cleanup_generation = strtoull(prior, NULL, 10))) _exit(80);
+        return;
     }
     if (!strcmp(stage, "write")) mode = WRITE_ERROR;
     else if (!strcmp(stage, "barrier")) mode = BARRIER_ERROR;
@@ -261,6 +268,7 @@ static ssize_t mirror_append(int fd, const void *buf, size_t count, off64_t offs
 
 ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
 {
+    if (cleanup_generation) return real_pwrite64(fd, buf, count, offset);
     if (mode == RENAME_PROVIDER) {
         if (is_member(fd) && !access(rename_spec, F_OK)) {
             if (pthread_mutex_lock(&rename_lock)) _exit(95);
@@ -338,6 +346,7 @@ static int change_stop_after_sync(int fd, int (*sync)(int))
 
 ssize_t pread64(int fd, void *buf, size_t count, off64_t offset)
 {
+    if (cleanup_generation) return real_pread64(fd, buf, count, offset);
     ssize_t actual = real_pread64(fd, buf, count, offset);
     if (mirrored && flight.leg >= 0 && flight.synced && member_leg(fd) == flight.leg) {
         if (offset != flight.start + (off64_t)flight.readback || !count ||
@@ -372,6 +381,20 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset)
 
 static int member_barrier(int fd, int (*sync)(int), const char *name)
 {
+    if (cleanup_generation) {
+        // Observe, never fault, the cleanup import. Idle reclaim can
+        // legitimately consume its selected page before FUSE startup.
+        int result = sync(fd);
+        if (result || cleanup_observed || !is_member(fd)) return result;
+        unsigned char choice[3][CHOICE_LEN];
+        for (unsigned i = 0; i < 3; i++) {
+            if (real_pread64(fd, choice[i], CHOICE_LEN, choice_at[i]) != CHOICE_LEN) _exit(96);
+            if (memcmp(choice[0], choice[i], CHOICE_LEN)) return result;
+        }
+        if (le64(choice[0]) == cleanup_generation + 1 && !atomic_exchange(&cleanup_observed, true))
+            hold();
+        return result;
+    }
     if (mode == RENAME_PROVIDER && is_member(fd)) {
         if (pthread_mutex_lock(&rename_lock)) _exit(95);
         if (rename_flight.prepare) {

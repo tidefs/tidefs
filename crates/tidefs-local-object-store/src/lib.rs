@@ -177,6 +177,9 @@ pub type Result<T> = std::result::Result<T, StoreError>;
 )]
 pub struct ObjectKey([u8; 32]);
 
+/// Reserved unscoped derivative name. Never a source of inode authority.
+pub const FILESYSTEM_ORPHAN_INDEX_OBJECT_NAME: &str = "tidefs.local-filesystem.v1.orphan-index";
+
 impl ObjectKey {
     /// Scope a logical filesystem key to its durable dataset namespace.
     #[doc(hidden)]

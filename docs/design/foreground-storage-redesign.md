@@ -17811,3 +17811,80 @@ qualify same-mount parallelism, mounted publication, or performance.
 | Mounted range and worker counts | `f6d51764b75eac7f63ade492cbc4911a3c7bbafa7065691627aac29e10a83d52` |
 | One-worker hold, fault and retry | `9412544af5e511ff8423e3374f71bd6eacaee64098ba2dc8d30e0dfbb7fe422d` |
 | Two-worker hold, fault and retry | `7a92e7bc2b228b5edb65a36076a738407392d826904d2045cbbb2ef4b88cd62d` |
+
+### Linux attribute preflight and nonresident reads
+
+Linux can ask for `GETXATTR` before it submits the actual `WRITE`. A
+read-only inode probe can pass a held disjoint edit. Keep the FIFO scope
+check, and defer probes for edited inodes and both parents, source and
+victim of a pending rename. Never bypass the xattr permission or value
+checks. A mutation, including `SETXATTR`, does not qualify.
+
+Read retention is optional. Refusing an inode view, an assembled window
+or a decoded buffer **cache** credit is not a reason to wait for that
+credit indefinitely. A transient view must stay out of the registry,
+retain the same file identity, and revalidate the owner, generations and
+locations before delivery. The import separately debits temporary read
+bytes (views, range plans, decode buffers and assemblies) before allocation
+and through last use. The cap allows one fragmented 1 MiB request plus
+bounded work per registered read port, not per mount. Sealed frame returns
+retain their own existing slot and byte limits. Neither temporary credit
+nor a cache hit permits bypass of the shared READ lane on a cold miss.
+
+### Retaining a recovered append frontier
+
+The first retaining fold after writable import may encounter an incomplete
+last record instead of a zero stop header. Remember a nonzero header only
+if replay actually examined it and stopped there. Admit that predecessor
+only for the same generation, offset and sequence, with the same header
+and a second full replay yielding exactly the same inventory and frontier.
+Do not overwrite that header to manufacture a successful verification.
+This exception grants neither a live append nor a retirement and does not
+apply to the guarded, witnessed discard or selected-intent protocols.
+
+A selected inode with no links requires reconciliation even if an orphan
+marker failed after the rename was selected. A marker without a receipt
+is not an authorized Pool deletion. Publish the cleanup queue from the
+selected inode state and retain unverified raw bytes rather than treating
+them as a live Pool object or deleting them by key.
+
+### Final drain and the maintenance lease
+
+A background inventory fold or repack can still own the maintenance
+credit while the Pool mutex is free. Before the final filesystem sync
+and again before detaching its joined carrier, announce a drain on the
+import. Under the same Pool lock that grants maintenance credit, wait for
+any prior lease to finish. Release the lock between observations so the
+worker can rejoin. The drain count excludes new maintenance until the
+last overlapping final sync or detach returns. It confers no right to
+publish, skip an I/O result, or detach a busy mount. Timeout and fenced
+imports still fail export.
+
+### Overwrite inputs belong to the write pipeline
+
+A seal's old manifest and boundary frames are dependencies of the writer.
+Routing them through application READ can block the only ready install
+behind an unrelated Pool's stopped read, even with an idle WRITE worker.
+Use the existing bounded WRITE ports successively for these captures and
+for installation. The paid file assembly retains the verified result;
+release the port before preparing or posting the next operation. A mirror
+mate continues on the same debit. Do not spend the independent dirty-input
+or barrier reserve, opt into wide READ, or change receipt, birth, content
+and source-generation checks. Count prerequisite completions separately
+from physical install completions: neither implies a durable publication.
+
+A lost member service fences the whole import. Stop scheduling background
+work and disarm the pressure wake. Do not turn a periodic refill poll into
+an implicit request to tear down a busy mount. The control socket must
+continue reporting loss while sync fails. Only actual shutdown starts
+teardown, and an unconfirmed drain still withholds clean label export.
+
+On writable singleton recovery, abort an incomplete derivative only at
+its exact original position. The selected root and its receipt must
+verify again, followed immediately by the last indexed record: the root
+filesystem orphan log, with no placement receipt. Require a byte match
+with the bounded, checksum-checked index and a selected zero-link inode
+for every entry. This rolls back the incomplete append before publishing
+cleanup. It does not publish an invented receipt or delete a Pool object
+by key. A second interruption still leaves the selected inode state to
+reconcile. Keep generic put, delete and strict read refusals intact.

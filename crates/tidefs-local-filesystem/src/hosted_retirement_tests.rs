@@ -31,7 +31,8 @@ fn await_fd(fd: BorrowedFd<'_>, deadline: Instant) {
 fn close_through_detached_grant(shared: &SharedPoolDatasetOwner, inode: InodeId, round: u8) {
     let host = shared.host_io().unwrap();
     let write = || host.activity().find(|&(lane, ..)| lane == "write").unwrap();
-    let (_, ports, held, terminals) = write();
+    let (_, ports, held, _) = write();
+    let (_, installs) = host.write_terminals();
     assert_eq!((ports, held), (1, 0));
     assert!(!host.checkpoint_active());
     let sentinel = ObjectKey::from_name([b'f', b'e', b'n', b'c', b'e', round]);
@@ -47,26 +48,28 @@ fn close_through_detached_grant(shared: &SharedPoolDatasetOwner, inode: InodeId,
     };
     let deadline = Instant::now() + Duration::from_secs(5);
     for _ in 0..16 {
-        if write().2 != 0 { break; }
+        if close.install_readiness().is_some() { break; }
         if let Some(fd) = close.readiness() { await_fd(fd, deadline); }
         assert!(matches!(shared.collect_hosted_close(&mut close, true).unwrap(),
             HostedClosePoll::Busy | HostedClosePoll::Pending));
     }
     assert_eq!(write().2, 1, "the filesystem must own a detached WRITE while the prefix stays parked");
-    await_fd(close.readiness().expect("detached WRITE readiness"), deadline);
+    await_fd(close.install_readiness().expect("detached WRITE readiness"), deadline);
     assert!(matches!(shared.collect_hosted_close(&mut close, true).unwrap(), HostedClosePoll::Busy));
-    assert_eq!(write().3, terminals, "the body must remain unjoined under the ordinary prefix");
+    assert_eq!((write().2, host.write_terminals().1), (0, installs + 1));
+    assert!(close.readiness().is_none() && host.installing());
+    assert!(shared.borrow().has_buffered_file_state(inode), "the prefix still excludes the logical join");
     await_fd(prefix.readiness(), deadline);
     let joined = shared.borrow_mut().store.pool_mut().collect_host_body(&mut prefix).unwrap().unwrap();
     assert_eq!(joined.object_key, sentinel);
     drop(prefix);
 
     for _ in 0..8 {
-        await_fd(close.readiness().expect("pending close phase"), deadline);
+        if let Some(fd) = close.readiness() { await_fd(fd, deadline); }
         match shared.collect_hosted_close(&mut close, true).unwrap() {
             HostedClosePoll::Pending => (),
             HostedClosePoll::Ready(_) => {
-                assert_eq!(write().3, terminals + 1);
+                assert_eq!(host.write_terminals().1, installs + 1);
                 assert!(!host.installing());
                 return;
             }
@@ -121,9 +124,13 @@ fn mounted_snapshot_release_selects_retirement_before_reusing_a_detached_grant()
     ).unwrap();
     let mut fs = open(RecoveryPolicy::default());
     fs.stop_background_scheduler();
+    // Match the mounted owner from the start. A standalone synchronous
+    // commit may retire the snapshot candidates before the idle probe.
+    fs.enable_idle_reclaim();
     fs.set_auto_commit(false).unwrap();
-    fs.set_dedup_enabled(false).unwrap();
+    assert!(!fs.filesystem.dedup_enabled);
     fs.set_write_buffer_flush_threshold_bytes(1 << 20).unwrap();
+    let guard = fs.create_file("/guard", 0o644).unwrap().inode_id;
     let subject = fs.create_file("/subject", 0o644).unwrap().inode_id;
     let reuse = fs.create_file("/reuse", 0o644).unwrap().inode_id;
     fs.sync_all().unwrap();
@@ -136,6 +143,10 @@ fn mounted_snapshot_release_selects_retirement_before_reusing_a_detached_grant()
     let first = vec![0x31; len];
     let second = vec![0x52; len];
     let replacement = vec![0x73; len];
+    // Leave an earlier, one-pair sparse manifest. Releasing it alongside
+    // the file pays the append floor's strict gain and page alignment.
+    shared.borrow_mut().write_file("/guard", 0, &vec![0; len]).unwrap();
+    close_through_detached_grant(&shared, guard, 0);
     shared.borrow_mut().write_file("/subject", 0, &first).unwrap();
     close_through_detached_grant(&shared, subject, 1);
     let old = {
@@ -145,6 +156,7 @@ fn mounted_snapshot_release_selects_retirement_before_reusing_a_detached_grant()
         owner.create_snapshot("retained").unwrap();
         pairs
     };
+    shared.borrow_mut().truncate_file("/guard", 0).unwrap();
     shared.borrow_mut().write_file("/subject", 0, &second).unwrap();
     close_through_detached_grant(&shared, subject, 2);
     let live = {
@@ -176,7 +188,6 @@ fn mounted_snapshot_release_selects_retirement_before_reusing_a_detached_grant()
     // retirement authority for the old file. Stop on the production probe.
     {
         let mut owner = shared.borrow_mut();
-        owner.enable_idle_reclaim();
         let pool = owner.store.pool_mut();
         let pad = vec![0xa7; 1 << 20];
         for index in 0..40_u8 {
@@ -212,6 +223,7 @@ fn mounted_snapshot_release_selects_retirement_before_reusing_a_detached_grant()
     {
         let mut owner = shared.borrow_mut();
         owner.store.pool_mut().put(DeviceIoClass::Data, ObjectKey::from_name(b"new ordinary stop"), b"start").unwrap();
+        owner.store.pool_mut().sync_all().unwrap();
         owner.write_file("/reuse", 0, &replacement).unwrap();
     }
     close_through_detached_grant(&shared, reuse, 3);

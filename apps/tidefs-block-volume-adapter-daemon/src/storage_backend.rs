@@ -1778,7 +1778,7 @@ fn flush_ready_volume(
             if let Some(result) = result {
                 return result;
             }
-            let mut guard = lock_pool_runtime(runtime)?;
+            let guard = lock_pool_runtime(runtime)?;
             if let Some(prepared) = prepared {
                 if !guard.standalone_checkpoint_closed() && guard.can_protect_coupled_raw_root() {
                     return publish_standalone_pack(runtime, prepared, guard);
@@ -2004,7 +2004,7 @@ fn flush_standalone_volume<'a>(
                 admission.read_stage_finished();
                 if let Some(read) = read {
                     let prepared = read.prepare(volume).map_err(map_pool_runtime_error)?;
-                    let mut guard = lock_pool_runtime(runtime)?;
+                    let guard = lock_pool_runtime(runtime)?;
                     return publish_standalone_pack(runtime, prepared, guard);
                 }
             }
@@ -2012,7 +2012,7 @@ fn flush_standalone_volume<'a>(
             let permit = permit.or_else(|| runtime.early_serial.try_lock().ok());
             if let Some(_permit) = permit {
                 if let Some(prepared) = volume.prepare_local_flush() {
-                    let mut guard = lock_pool_runtime(runtime)?;
+                    let guard = lock_pool_runtime(runtime)?;
                     return publish_standalone_pack(runtime, prepared, guard);
                 }
             }

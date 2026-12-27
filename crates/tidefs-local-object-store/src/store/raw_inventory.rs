@@ -139,7 +139,7 @@ pub(super) fn encode_delta(layout: Layout, ceiling: u64, rows: &StoreIndex) -> R
             key: record.key.as_bytes32(), sequence: record.sequence, start: record.record_offset,
             end: 0, len: record.payload_len, checksum: record.payload_checksum.get(), kind: Kind::Current,
         };
-        if record.sequence == 0 || record.sequence >= ceiling || !layout.encode_row(&row, dest) {
+        if record.sequence == 0 || record.sequence >= ceiling || layout.encode_row(&row, dest).is_none() {
             return Err(invalid("raw inventory delta is outside its funded birth or address range"));
         }
     }

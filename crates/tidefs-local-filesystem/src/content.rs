@@ -1989,6 +1989,7 @@ impl MemberReadPlan {
     pub(crate) const MIN_DETACHED_BYTES: usize = 128 * 1024;
     pub(crate) const MIN_FIXED_PAGE_REPLY: usize = 2048;
 
+    #[cfg(test)]
     pub(crate) fn fixed_buffered_page(offset: u64, len: usize, buffered: bool) -> bool {
         buffered && len == 4096 && offset % 4096 == 0
     }
@@ -2032,6 +2033,7 @@ impl MemberReadPlan {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn prepare_for_open(
         reader: tidefs_local_object_store::pool::DetachedMemberRead,
         keyspace: FilesystemObjectKeyspace,

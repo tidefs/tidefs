@@ -545,7 +545,10 @@ fn physical_chain_saturates_without_foreground_fold_then_warm_recovers_credit() 
         assert_eq!(pool.raw_primary_store().test_hosted_replay_window(), window);
         // Pool receipt high-water can append ordinary records independently,
         // but the detached reservations cannot change the active Store span.
-        assert!(pool.raw_member_next_records()[0].1 >= before[0].1);
+        let after = pool.raw_member_next_records();
+        assert_eq!(before.len(), 1);
+        assert_eq!(after.len(), before.len());
+        for (member, birth) in before { assert!(after[&member] >= birth); }
         assert!(pool.host_body_refill_due(2 << 20));
         let cold = fixture.reopen().unwrap();
         for birth in 0..written {
@@ -708,9 +711,15 @@ fn selected_retirement_reuses_detached_pair_address_only_with_fresh_births() {
     let first = [0x11; 96];
     let live = [0x22; 96];
     let next = [0x33; 96];
-    // Leave strict append growth after splitting at the first detached
-    // address, and put the retained pair immediately beyond its full grant.
+    // Two adjacent pairs are unreachable. The first grant can pay for
+    // rounding up the next serial window and strictly growing it. The
+    // retained pair beyond them must stay at its original address.
     pool.put(IoClass::Data, key(b"advance ordinary stop"), b"ordinary data").unwrap();
+    let guard = key(b"retired before first lifetime");
+    let padding = [0x39; 96];
+    let mut spare = pool.post_host_body(&host, IoClass::Data, guard, &padding).unwrap().unwrap();
+    finish(&mut pool, &mut spare);
+    drop(spare);
     let mut a = pool.post_host_body(&host, IoClass::Data, retired, &first).unwrap().unwrap();
     let old = locations(&a);
     let first_receipt = finish(&mut pool, &mut a);
@@ -720,6 +729,8 @@ fn selected_retirement_reuses_detached_pair_address_only_with_fresh_births() {
     finish(&mut pool, &mut b);
     drop(b);
 
+    pool.sync_all().unwrap();
+    assert!(pool.raw_primary_store().hosted_runway_quiescent());
     let turn = host.try_checkpoint().unwrap();
     let mut released = Vec::new();
     let store = pool.raw_primary_store();
@@ -739,16 +750,24 @@ fn selected_retirement_reuses_detached_pair_address_only_with_fresh_births() {
     // Install the same receipt-verifying plan used by the bounded caller.
     // Skip only the pressure gate so this fixture does not need unrelated debt.
     let (plan, _) = pool.plan_raw_checkpoint_retirement(None, &std::collections::BTreeSet::new(), None,
-        &[retired], |key, bytes| key == retired && bytes == first.as_slice(), None).unwrap().unwrap();
-    assert_eq!(plan.omitted_keys(), &[retired]);
+        &[retired, guard], |key, bytes| (key == retired && bytes == first.as_slice())
+            || (key == guard && bytes == padding.as_slice()), None).unwrap().unwrap();
+    let mut omitted = [retired, guard];
+    omitted.sort();
+    assert_eq!(plan.omitted_keys(), &omitted);
     assert!(plan.has_no_relocations());
     assert_eq!(pool.raw_primary_store().test_hosted_span_copies(), selector);
     assert!(pool.raw_primary_store_mut().install_raw_checkpoint(plan, &mut released, None).unwrap().0 > 0);
-    assert_eq!(released.as_slice(), &[retired]);
+    assert_eq!(released.as_slice(), &omitted);
     assert_ne!(pool.raw_primary_store().test_hosted_span_copies(), selector);
     assert!(pool.raw_retirement_slots_empty(retired));
     drop(turn);
 
+    // Advance the new empty serial stop just as the first arm did. No
+    // additional checkpoint may donate or replace the retired region.
+    let chosen = pool.raw_primary_store().test_hosted_span_copies();
+    pool.put(IoClass::Data, key(b"advance new ordinary stop"), b"ordinary data").unwrap();
+    assert_eq!(pool.raw_primary_store().test_hosted_span_copies(), chosen);
     let mut c = pool.post_host_body(&host, IoClass::Data, replacement, &next).unwrap().unwrap();
     let new = locations(&c);
     assert_eq!(new.len(), old.len());

@@ -232,11 +232,11 @@ impl Selection {
 
     pub fn collect(&mut self) -> std::result::Result<HostedStep, Errno> {
         let mut guard = match self.owner.try_borrow_checked() {
-            Ok(guard) => guard.owner,
+            Ok(guard) => guard,
             Err(Errno::EBUSY) => return Ok(HostedStep::Busy),
             Err(errno) => return Err(errno),
         };
-        let owner: &mut PoolDatasetOwner = &mut guard;
+        let owner: &mut PoolDatasetOwner = &mut guard.owner;
         let flight = self.flight.as_mut().ok_or(Errno::EIO)?;
         if !owner.selecting.as_ref().is_some_and(|cut| {
             cut.dataset == owner.filesystem.mounted_dataset_id && cut.dataset == self.owner.dataset
@@ -261,12 +261,16 @@ impl Selection {
         };
         let flight = self.flight.take().expect("selected checkpoint");
         let accessed = owner.selecting.take().expect("validated selecting cut").accessed;
-        if let Err(error) = owner.join_hosted_checkpoint(*flight, publication, accessed) {
-            // Every engine and volume shares the same selected physical
-            // root. A post-selection failure cannot be dataset-local.
-            owner.abandon_hosted_checkpoint();
-            self.owner.open_file_reads.lock().unwrap().fill(None);
-            return Err(map_errno(&error));
+        match owner.join_hosted_checkpoint(*flight, publication, accessed) {
+            Ok(Some(file)) => guard.service_synced_file(Some(file)),
+            Ok(None) => (),
+            Err(error) => {
+                // Every engine and volume shares the same selected physical
+                // root. A post-selection failure cannot be dataset-local.
+                owner.abandon_hosted_checkpoint();
+                self.owner.open_file_reads.lock().unwrap().fill(None);
+                return Err(map_errno(&error));
+            }
         }
         Ok(HostedStep::Complete)
     }
@@ -326,7 +330,7 @@ impl SharedPoolDatasetOwner {
             Err(errno) => return Err(errno),
         };
         let preserve = !owner.has_buffered_file_state(inode) && !owner.inode_has_pending_sync_work(inode);
-        let flight = self.scoped_file_change_locked(owner, Some(inode), false, preserve, |owner| {
+        let flight = self.scoped_file_change_locked(owner, Some(inode), true, preserve, |owner| {
             let (started, prior) = if datasync {
                 let Some(started) = owner.prepare_inode_datasync(inode, true)? else { return Ok(None); };
                 (started, None)
@@ -474,17 +478,9 @@ impl PoolDatasetOwner {
             }
             result => {
                 self.settle_mounted_commit(attempt, result.map(drop))?;
-                let file = boundary.file();
                 boundary.finish(self, None, across_sibling)?;
-                self.service_after_barrier(file);
                 Ok(None)
             }
-        }
-    }
-
-    fn service_after_barrier(&mut self, file: Option<InodeId>) {
-        if let Some(inode) = file {
-            if !self.serve_synced_truncate_reclaim(inode) { self.serve_raw_file_checkpoint(); }
         }
     }
 
@@ -590,7 +586,7 @@ impl PoolDatasetOwner {
         Ok(index.encode_log())
     }
 
-    fn join_hosted_checkpoint(&mut self, flight: Flight, publication: VerifiedFilesystemRoot, accessed: BTreeSet<InodeId>) -> Result<()> {
+    fn join_hosted_checkpoint(&mut self, flight: Flight, publication: VerifiedFilesystemRoot, accessed: BTreeSet<InodeId>) -> Result<Option<InodeId>> {
         let Flight { mut cut, mut attempt, boundary, pending, reserved, mut job, across_sibling } = flight;
         let fs = &mut *self.filesystem;
         // Admission uses the same counters while the old permits are in
@@ -689,9 +685,9 @@ impl PoolDatasetOwner {
                 if self.filesystem.state.inodes.contains_key(&id) { self.mark_inode_metadata_dirty(id); }
             }
         } else if !across_sibling && clean {
-            self.service_after_barrier(file);
+            return Ok(file);
         }
-        Ok(())
+        Ok(None)
     }
 }
 

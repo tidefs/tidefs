@@ -31,7 +31,7 @@ fn await_fd(fd: BorrowedFd<'_>) {
 fn configure(fs: &mut LocalFileSystem) {
     fs.stop_background_scheduler();
     fs.set_auto_commit(false).unwrap();
-    fs.set_dedup_enabled(false).unwrap();
+    assert!(!fs.filesystem.dedup_enabled);
     fs.set_write_buffer_flush_threshold_bytes(1 << 20).unwrap();
 }
 
@@ -170,7 +170,7 @@ fn run_sibling_cut(case: SiblingCase) {
         let record = owner.stat("/file").unwrap();
         (owner.object_keyspace().scope(content_object_key_for_version(b, record.data_version)),
             owner.latest_local_ack_receipt(), owner.store.generation(),
-            *owner.store.dataset_root(ROOT_DATASET_ID).unwrap(), *owner.store.dataset_root(child_id).unwrap(),
+            *owner.store.dataset_root(DatasetId::from_bytes(ROOT_DATASET_ID)).unwrap(), *owner.store.dataset_root(child_id).unwrap(),
             owner.store.filesystem_reclaim_index_reference(child_id))
     };
     assert!(root.post_sibling_file_sync(b).unwrap().is_none(), "cannot drain a buffered root file");
@@ -186,6 +186,10 @@ fn run_sibling_cut(case: SiblingCase) {
     assert_eq!(activity("write").2, 1);
     await_fd(a_close.readiness().unwrap());
     assert!(matches!(child.collect_hosted_close(&mut a_close, true).unwrap(), HostedClosePoll::Busy));
+    // Reap the physical WRITE behind B. The port is free but A still
+    // owns the unselected placement, outstanding debit and install turn.
+    assert!(a_close.readiness().is_none() && host.installing());
+    assert_eq!((activity("write").2, activity("write").3), (0, write.3 + 1));
     await_fd(b_close.readiness().unwrap());
     if pressure {
         let a_debit = child.borrow().filesystem.buffered_space[&a].claim.reserved_bytes();
@@ -204,7 +208,7 @@ fn run_sibling_cut(case: SiblingCase) {
             assert_eq!(owner.read_file("/file").unwrap(), root_data);
             assert!(owner.stat("/older").is_ok());
             assert_eq!(owner.store.generation(), old_generation);
-            assert_eq!(owner.store.dataset_root(ROOT_DATASET_ID), Some(&old_b));
+            assert_eq!(owner.store.dataset_root(DatasetId::from_bytes(ROOT_DATASET_ID)), Some(&old_b));
             assert_eq!(owner.store.dataset_root(child_id), Some(&old_a));
             let pool = owner.store.pool();
             let birth = pool.raw_protection_identity(DeviceIoClass::Data, b_key).expect("B's original joined placement");
@@ -248,7 +252,7 @@ fn run_sibling_cut(case: SiblingCase) {
                 assert!(owner.filesystem.staged_checkpoint.is_some());
                 assert_eq!(owner.uncommitted_mutation_count(), count + 1);
                 assert_eq!(owner.store.pool().raw_member_next_records(), frontier);
-                assert_eq!(owner.store.dataset_root(ROOT_DATASET_ID), Some(&old_b));
+                assert_eq!(owner.store.dataset_root(DatasetId::from_bytes(ROOT_DATASET_ID)), Some(&old_b));
                 assert!(owner.stat("/older").is_ok());
                 assert_eq!(owner.read_file("/file").unwrap(), root_data);
             }
@@ -264,13 +268,14 @@ fn run_sibling_cut(case: SiblingCase) {
                 assert!(work.readiness().is_none());
                 work
             };
-            let mut waiters = if case == SiblingCase::DroppedDue {
+            let first = if case == SiblingCase::DroppedDue {
                 let mut first = retry();
-                let mut peer = retry();
+                // One active assembly and one waiter exhaust the budget at
+                // width one. The second waiter cannot bypass either owner.
+                assert!(matches!(root.post_hosted_close(handle.inode_id), Ok(HostedClosePost::Busy)));
                 assert!(matches!(root.collect_hosted_close(&mut first, true).unwrap(), HostedClosePoll::Busy));
-                assert!(matches!(root.collect_hosted_close(&mut peer, true).unwrap(), HostedClosePoll::Busy));
                 assert!(host.commit_requested() && host.installing());
-                Some((first, peer))
+                Some(first)
             } else { None };
             let deadline = Instant::now() + Duration::from_secs(5);
             loop {
@@ -283,6 +288,8 @@ fn run_sibling_cut(case: SiblingCase) {
             }
             assert_eq!(child.borrow().store.dataset_root(child_id), Some(&old_a));
             assert!(child.borrow().filesystem.forced_group.is_none());
+            drop(a_close);
+            let mut waiters = first.map(|first| (first, retry()));
             if let Some((first, _)) = &mut waiters {
                 loop {
                     assert!(Instant::now() < deadline, "the replacement must publish B");
@@ -321,7 +328,7 @@ fn run_sibling_cut(case: SiblingCase) {
                 assert_eq!(owner.filesystem.commit_group.last_commit_log.as_ref().unwrap().commit_group.0, epoch);
                 assert_eq!(owner.store.pool().raw_protection_identity(DeviceIoClass::Data, b_key), Some(birth));
                 assert!(owner.filesystem.staged_checkpoint.is_none());
-                assert_ne!(owner.store.dataset_root(ROOT_DATASET_ID), Some(&old_b));
+                assert_ne!(owner.store.dataset_root(DatasetId::from_bytes(ROOT_DATASET_ID)), Some(&old_b));
                 (owner.store.generation(), owner.store.pool().raw_member_next_records(), activity("barrier").3)
             };
             if let Some((first, mut peer)) = waiters {
@@ -345,7 +352,7 @@ fn run_sibling_cut(case: SiblingCase) {
                 owner.filesystem.recovery_policy = RecoveryPolicy::ReadOnly;
             }
             child.borrow_mut().filesystem.recovery_policy = RecoveryPolicy::ReadOnly;
-            drop((a_close, child, root));
+            drop((child, root));
             let cold = read_only_root(dir.path(), &member);
             assert_eq!(cold.read_file("/file").unwrap(), root_data);
             assert_eq!(cold.stat("/older").unwrap().inode_id, older.unwrap());
@@ -369,7 +376,7 @@ fn run_sibling_cut(case: SiblingCase) {
                     _ => panic!("A must join without replay or guarded fallback"),
                 };
                 let owner = child.borrow();
-                assert_eq!(owner.store.dataset_root(ROOT_DATASET_ID) != Some(&old_b), b_done);
+                assert_eq!(owner.store.dataset_root(DatasetId::from_bytes(ROOT_DATASET_ID)) != Some(&old_b), b_done);
                 assert_eq!(owner.store.dataset_root(child_id) != Some(&old_a), automatic_child && a_done);
             }
             if !b_done {
@@ -379,7 +386,7 @@ fn run_sibling_cut(case: SiblingCase) {
                     _ => panic!("B must select its already-materialized state"),
                 };
                 let owner = root.borrow();
-                assert_eq!(owner.store.dataset_root(ROOT_DATASET_ID) != Some(&old_b), b_done);
+                assert_eq!(owner.store.dataset_root(DatasetId::from_bytes(ROOT_DATASET_ID)) != Some(&old_b), b_done);
                 assert_eq!(owner.store.dataset_root(child_id) != Some(&old_a), automatic_child && a_done);
             }
             if !a_done || !b_done { std::thread::sleep(Duration::from_millis(1)); }
@@ -391,7 +398,7 @@ fn run_sibling_cut(case: SiblingCase) {
             assert_eq!(owner.store.pool().raw_protection_identity(DeviceIoClass::Data, b_key), Some(birth));
             assert_eq!(owner.uncommitted_mutation_count(), 0);
             assert!(owner.filesystem.staged_checkpoint.is_none());
-            (*owner.store.dataset_root(ROOT_DATASET_ID).unwrap(), *owner.store.dataset_root(child_id).unwrap())
+            (*owner.store.dataset_root(DatasetId::from_bytes(ROOT_DATASET_ID)).unwrap(), *owner.store.dataset_root(child_id).unwrap())
         };
         {
             let mut owner = child.borrow_mut();
@@ -403,7 +410,7 @@ fn run_sibling_cut(case: SiblingCase) {
         root.borrow_mut().filesystem.recovery_policy = RecoveryPolicy::ReadOnly;
         drop((a_close, b_close, child, root));
         let cold = read_only_root(dir.path(), &member);
-        assert_eq!(cold.store.dataset_root(ROOT_DATASET_ID), Some(&selected_b));
+        assert_eq!(cold.store.dataset_root(DatasetId::from_bytes(ROOT_DATASET_ID)), Some(&selected_b));
         assert_eq!(cold.store.dataset_root(child_id), Some(&selected_a));
         assert_eq!(cold.read_file("/file").unwrap(), root_data);
         assert!(cold.stat("/older").is_ok());
@@ -449,7 +456,7 @@ fn run_sibling_cut(case: SiblingCase) {
         assert!(root.post_sibling_file_sync(b).unwrap().is_none(), "oversized cut must decline, not publish or fence");
         assert!(!host.checkpoint_active() && !host.lost());
         assert_eq!((activity("barrier").2, activity("barrier").3), (0, barriers));
-        assert_eq!((activity("write").2, activity("write").3), (1, write.3));
+        assert_eq!((activity("write").2, activity("write").3), (0, write.3 + 1));
         assert!(std::fs::read(&member).unwrap() == before, "decline must not write even unselected frames");
         {
             let owner = root.borrow();
@@ -458,7 +465,7 @@ fn run_sibling_cut(case: SiblingCase) {
             assert!(owner.inode_has_pending_sync_work(b) && !owner.has_buffered_file_state(b));
             assert_eq!(owner.latest_local_ack_receipt(), b_ack);
             assert_eq!(owner.store.generation(), old_generation);
-            assert_eq!(owner.store.dataset_root(ROOT_DATASET_ID), Some(&old_b));
+            assert_eq!(owner.store.dataset_root(DatasetId::from_bytes(ROOT_DATASET_ID)), Some(&old_b));
             assert_eq!(owner.store.dataset_root(child_id), Some(&old_a));
             assert_eq!(pool.raw_member_next_records(), frontier);
             assert_eq!(pool.raw_canonical_selection(), selection);
@@ -499,13 +506,13 @@ fn run_sibling_cut(case: SiblingCase) {
             assert_eq!(owner.mounted_dataset_id(), *child_id.as_bytes());
             assert_eq!(owner.store.generation(), old_generation);
             assert_eq!(owner.store.dataset_root(child_id), Some(&old_a));
-            assert_eq!(owner.store.dataset_root(ROOT_DATASET_ID), Some(&old_b));
+            assert_eq!(owner.store.dataset_root(DatasetId::from_bytes(ROOT_DATASET_ID)), Some(&old_b));
             assert_eq!(owner.latest_local_ack_receipt(), a_ack);
             assert!(owner.store.pool().raw_primary_store().location_of(a_key).is_none());
         }
         assert_eq!(root.borrow().latest_local_ack_receipt(), b_ack);
         assert!(matches!(child.collect_hosted_close(&mut a_close, true).unwrap(), HostedClosePoll::Busy));
-        assert_eq!((activity("write").2, activity("write").3), (1, write.3));
+        assert_eq!((activity("write").2, activity("write").3), (0, write.3 + 1));
         if selected && case == SiblingCase::DamagedQuietTail {
             // SELECT_FULL has completed on the provider. Damage an actual
             // receipt-backed frame outside B's canonical dependency list.
@@ -529,11 +536,11 @@ fn run_sibling_cut(case: SiblingCase) {
             let selected_b = {
                 let owner = root.borrow();
                 assert_eq!(owner.store.generation(), old_generation + 1, "fault must be after the canonical join");
-                assert_ne!(owner.store.dataset_root(ROOT_DATASET_ID), Some(&old_b));
+                assert_ne!(owner.store.dataset_root(DatasetId::from_bytes(ROOT_DATASET_ID)), Some(&old_b));
                 assert_eq!(owner.store.dataset_root(child_id), Some(&old_a));
                 assert_eq!(owner.latest_local_ack_receipt(), b_ack);
                 assert!(owner.mutation_requires_reopen() && owner.store.publication_requires_reopen());
-                *owner.store.dataset_root(ROOT_DATASET_ID).unwrap()
+                *owner.store.dataset_root(DatasetId::from_bytes(ROOT_DATASET_ID)).unwrap()
             };
             {
                 let mut owner = child.borrow_mut();
@@ -544,7 +551,7 @@ fn run_sibling_cut(case: SiblingCase) {
                 assert!(owner.write_file("/file", 0, b"no new bytes").is_err());
             }
             assert!(child.collect_hosted_close(&mut a_close, true).is_err(), "A may not spend the original WRITE after B's late fault");
-            assert_eq!((activity("write").2, activity("write").3), (1, write.3));
+            assert_eq!((activity("write").2, activity("write").3), (0, write.3 + 1));
             assert!(root.borrow().store.pool().raw_primary_store().location_of(a_key).is_none());
 
             // Remove only the injected byte, without using the fenced
@@ -556,7 +563,7 @@ fn run_sibling_cut(case: SiblingCase) {
             std::fs::copy(&member, &copy).unwrap();
             let cold = read_only_root(image.path(), &copy);
             assert_eq!(cold.read_file("/file").unwrap(), root_data);
-            assert_eq!(cold.store.dataset_root(ROOT_DATASET_ID), Some(&selected_b));
+            assert_eq!(cold.store.dataset_root(DatasetId::from_bytes(ROOT_DATASET_ID)), Some(&selected_b));
             assert_eq!(cold.store.dataset_root(child_id), Some(&old_a));
             assert!(cold.store.pool().raw_primary_store().location_of(a_key).is_none());
             return;
@@ -565,7 +572,7 @@ fn run_sibling_cut(case: SiblingCase) {
         assert!(if selected { matches!(step, HostedStep::Complete) } else { matches!(step, HostedStep::Pending(())) });
     }
     assert_eq!(activity("barrier").3, barriers + 2, "only the original prepare and full selector were collected");
-    assert_eq!((activity("write").2, activity("write").3), (1, write.3));
+    assert_eq!((activity("write").2, activity("write").3), (0, write.3 + 1));
     let selected_b = {
         let owner = root.borrow();
         assert_eq!(owner.stat("/file").unwrap().posix_time, visible_time);
@@ -578,11 +585,11 @@ fn run_sibling_cut(case: SiblingCase) {
         assert_eq!(owner.store.generation(), old_generation + 1);
         assert_eq!(owner.store.dataset_root(child_id), Some(&old_a));
         assert_eq!(owner.store.filesystem_reclaim_index_reference(child_id), old_a_queue);
-        assert_ne!(owner.store.dataset_root(ROOT_DATASET_ID), Some(&old_b));
-        *owner.store.dataset_root(ROOT_DATASET_ID).unwrap()
+        assert_ne!(owner.store.dataset_root(DatasetId::from_bytes(ROOT_DATASET_ID)), Some(&old_b));
+        *owner.store.dataset_root(DatasetId::from_bytes(ROOT_DATASET_ID)).unwrap()
     };
     let selected_receipt = root.borrow().store.pool().placement_receipt_for_key(DeviceIoClass::Metadata,
-        Pool::canonical_root_key()).unwrap();
+        Pool::canonical_root_key()).unwrap().expect("root has a selected receipt");
 
     // All provider writes have returned, but A still owns unselected bytes.
     // Observe the selected image through a separate read-only import, not
@@ -594,13 +601,13 @@ fn run_sibling_cut(case: SiblingCase) {
         let cold = read_only_root(image.path(), &copy);
         assert_eq!(cold.stat("/file").unwrap().posix_time, sealed_time);
         assert_eq!(cold.read_file("/file").unwrap(), root_data);
-        assert_eq!(cold.store.dataset_root(ROOT_DATASET_ID), Some(&selected_b));
+        assert_eq!(cold.store.dataset_root(DatasetId::from_bytes(ROOT_DATASET_ID)), Some(&selected_b));
         assert_eq!(cold.store.dataset_root(child_id), Some(&old_a));
         assert!(cold.store.pool().raw_primary_store().location_of(a_key).is_none());
     }
 
     for _ in 0..4 {
-        await_fd(a_close.readiness().expect("remaining A placement"));
+        if let Some(fd) = a_close.readiness() { await_fd(fd); }
         match child.collect_hosted_close(&mut a_close, true).unwrap() {
             HostedClosePoll::Ready(_) => break,
             HostedClosePoll::Pending => (),
@@ -616,7 +623,7 @@ fn run_sibling_cut(case: SiblingCase) {
         assert_eq!(owner.store.dataset_root(child_id), Some(&old_a), "physical A join alone is not a filesystem checkpoint");
         owner.sync_all().unwrap();
         assert_ne!(owner.store.dataset_root(child_id), Some(&old_a));
-        assert_eq!(owner.store.dataset_root(ROOT_DATASET_ID), Some(&selected_b));
+        assert_eq!(owner.store.dataset_root(DatasetId::from_bytes(ROOT_DATASET_ID)), Some(&selected_b));
         assert_eq!(owner.read_file("/file").unwrap(), child_data);
         owner.filesystem.recovery_policy = RecoveryPolicy::ReadOnly;
     }
@@ -624,7 +631,7 @@ fn run_sibling_cut(case: SiblingCase) {
     drop((a_close, sync, child, root));
     let cold = read_only_root(dir.path(), &member);
     assert_eq!(cold.read_file("/file").unwrap(), root_data);
-    assert_eq!(cold.store.dataset_root(ROOT_DATASET_ID), Some(&selected_b));
+    assert_eq!(cold.store.dataset_root(DatasetId::from_bytes(ROOT_DATASET_ID)), Some(&selected_b));
     let attached = LocalFileSystem::open_named_pool_filesystem_dataset_with_allocator_policy_and_root_authentication_key(
         dir.path(), "tidefs", PoolRedundancyPolicy::default(), "child", LocalFileSystemOpenConfig {
             options: StoreOptions::default(), allocator_policy: LocalStorageAllocatorPolicy::default(),

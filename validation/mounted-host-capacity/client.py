@@ -158,6 +158,8 @@ def main():
         access, os.O_RDWR if writable else os.O_RDONLY)
     if access == 'noatime-reader':
         flags |= os.O_NOATIME
+    if access == 'interruptible':
+        flags |= os.O_DIRECT
     fd = os.open(root / name, flags)
     duplicate = os.dup(fd) if access in ('dup-writer', 'dup-reader') else None
     directory = os.open(root, os.O_DIRECTORY | os.O_RDONLY) if access == 'dup-reader' else None
@@ -169,9 +171,10 @@ def main():
             signal.signal(signal.SIGUSR1, interrupt_read)
         emit('issuing', command=cmd)
         try:
-            if cmd == 'write':
+            if cmd in ('write', 'revert'):
                 require(writable, 'write requires independent writer')
-                require(os.pwrite(fd, contents(pool, name, 'new'), 0) == BLOCK, 'short overwrite')
+                image = contents(pool, name, 'base' if cmd == 'revert' else 'new')
+                require(os.pwrite(fd, image, 0) == BLOCK, 'short overwrite')
             elif cmd == 'deny-read':
                 try:
                     os.pread(fd, 1, 0)
@@ -183,11 +186,16 @@ def main():
                 require(os.pwrite(fd, PATCH, PATCH_AT) == len(PATCH), 'short partial write')
             elif cmd == 'stat-times':
                 details = force_stat(fd)
+            elif cmd == 'age':
+                os.utime(fd, ns=(OLD_ATIME_NS, OLD_MTIME_NS))
+                os.fsync(fd)
             elif cmd == 'eof':
-                require(os.pread(fd, BLOCK, BLOCK) == b'', 'expected EOF on the one-page fixture')
+                with mmap.mmap(-1, BLOCK) as aligned:
+                    require(os.preadv(fd, [aligned], BLOCK) == 0, 'expected EOF on the one-page fixture')
             elif cmd == 'interrupt-read':
                 try:
-                    os.pread(fd, BLOCK, 0)
+                    with mmap.mmap(-1, BLOCK) as aligned:
+                        os.preadv(fd, [aligned], 0)
                 except InterruptedError:
                     details['interrupted'] = True
                 else:

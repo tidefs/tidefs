@@ -10712,6 +10712,11 @@ impl Filesystem for FuseVfsAdapter {
     }
 
     #[cfg(target_os = "linux")]
+    fn defer_attribute_view(&self, ino: u64) -> bool {
+        self.foreground.as_ref().is_some_and(|jobs| jobs.editing_attributes(ino))
+    }
+
+    #[cfg(target_os = "linux")]
     fn completion_sources(&self) -> fuser::CompletionSources<'_> {
         self.foreground.as_ref().map(foreground::Requests::sources).unwrap_or_default()
     }
@@ -10836,7 +10841,7 @@ impl Filesystem for FuseVfsAdapter {
 
     fn destroy(&mut self) -> Result<(), i32> {
         #[cfg(target_os = "linux")]
-        if let Some(jobs) = self.foreground.take() { jobs.stop(self); }
+        let joined = self.foreground.take().map(|jobs| jobs.stop(self));
         #[cfg(target_os = "linux")]
         self.directory_cache_policy.store(0, Ordering::Release);
         // Step 1: stop deferred advisory-lock waits before tearing down the
@@ -10857,6 +10862,10 @@ impl Filesystem for FuseVfsAdapter {
         if self.guest_transport {
             Ok(())
         } else {
+            #[cfg(target_os = "linux")]
+            let _drain = joined.as_ref()
+                .map(|owner| owner.pause_for_carrier_drain(std::time::Duration::from_secs(1)))
+                .transpose().map_err(|error| i32::from(error.raw()))?;
             self.shutdown().map_err(|error| i32::from(error.raw()))
         }
     }

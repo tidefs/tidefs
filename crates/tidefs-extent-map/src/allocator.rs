@@ -83,6 +83,7 @@ pub struct ExtentAllocator {
 /// and call [`Self::retain_whole`] before any wider mutation or replacement.
 /// Never use this for a selected allocator or an independent allocator.
 #[must_use]
+#[derive(Debug)]
 pub struct ExtentAllocatorUndo {
     next_extent_id: u64,
     next_locator: u64,

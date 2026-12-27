@@ -863,7 +863,7 @@ impl SingleDevice {
 }
 
 impl SingleDevice {
-    fn account_public_put(&mut self, result: Result<StoredObject>) -> Result<StoredObject> {
+    fn account_public_put<T>(&mut self, result: Result<T>) -> Result<T> {
         match result {
             Ok(obj) => {
                 self.write_ops = self.write_ops.saturating_add(1);
@@ -3579,7 +3579,7 @@ impl Device {
         match device.store.reserve_repair_body(host, key, payload) {
             Ok(result) => Ok(result.map(ReservedRepairWrite)),
             Err(error) if crate::store::repair_body_is_backpressure(&error) => Err(error),
-            Err(error) => device.account_public_put(Err(error)).map(Some),
+            Err(error) => device.account_public_put(Err(error)),
         }
     }
 

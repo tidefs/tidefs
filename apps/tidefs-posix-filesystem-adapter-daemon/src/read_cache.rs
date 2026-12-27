@@ -456,6 +456,7 @@ pub(super) struct FillTicket<C: Borrow<Mutex<ReadCache>>> {
 enum FillShape {
     Complete,
     Window(u32),
+    #[cfg(test)]
     Forward(u32),
     EofTail(u32),
 }
@@ -464,7 +465,9 @@ impl FillShape {
     fn page(self) -> Option<u32> {
         match self {
             Self::Complete => None,
-            Self::Window(page) | Self::Forward(page) | Self::EofTail(page) => Some(page),
+            Self::Window(page) | Self::EofTail(page) => Some(page),
+            #[cfg(test)]
+            Self::Forward(page) => Some(page),
         }
     }
 }
@@ -486,10 +489,12 @@ impl<C: Borrow<Mutex<ReadCache>>> FillTicket<C> {
 
     // Take the wider fill only with spare local credit. On refusal, the
     // demanded page still follows the ordinary replacement policy.
+    #[cfg(test)]
     pub(super) fn install_forward(self, page: u32, data: &[u8]) {
         self.install_forward_with(page, data, ReadCache::prepare_payload);
     }
 
+    #[cfg(test)]
     fn install_forward_with(
         mut self, page: u32, data: &[u8], prepare: impl FnOnce(&[u8]) -> Option<Box<[u8]>>,
     ) {
@@ -568,10 +573,13 @@ pub(super) enum FixedReadRefusal {
     /// The request, view, or executor cannot use pinned worker dispatch.
     Unavailable,
     /// The Pool or host has no usable optional worker configuration.
+    #[cfg(test)]
     WorkerUnconfigured,
     /// The Pool's optional worker credit was unavailable.
+    #[cfg(test)]
     PoolWorkerCredit,
     /// The host could not admit the optional worker.
+    #[cfg(test)]
     HostWorkerCredit,
 }
 
@@ -1987,13 +1995,15 @@ impl ReadCache {
     pub(super) fn record_fixed_read_refusal(&mut self, refusal: FixedReadRefusal) {
         let stats = &mut self.stats;
         stats.fixed_reads_inline_unavailable = stats.fixed_reads_inline_unavailable.saturating_add(1);
-        let count = match refusal {
-            FixedReadRefusal::PoolWorkerCredit => &mut stats.fixed_reads_inline_pool_credit,
-            FixedReadRefusal::HostWorkerCredit => &mut stats.fixed_reads_inline_host_credit,
-            FixedReadRefusal::WorkerUnconfigured => &mut stats.fixed_reads_inline_unconfigured,
-            FixedReadRefusal::Unavailable => return,
-        };
-        *count = count.saturating_add(1);
+        match refusal {
+            FixedReadRefusal::Unavailable => (),
+            #[cfg(test)]
+            FixedReadRefusal::PoolWorkerCredit => stats.fixed_reads_inline_pool_credit = stats.fixed_reads_inline_pool_credit.saturating_add(1),
+            #[cfg(test)]
+            FixedReadRefusal::HostWorkerCredit => stats.fixed_reads_inline_host_credit = stats.fixed_reads_inline_host_credit.saturating_add(1),
+            #[cfg(test)]
+            FixedReadRefusal::WorkerUnconfigured => stats.fixed_reads_inline_unconfigured = stats.fixed_reads_inline_unconfigured.saturating_add(1),
+        }
     }
 
     pub(crate) fn record_probe_time(&mut self, hit: bool, elapsed: std::time::Duration) {
@@ -2431,7 +2441,9 @@ impl ReadCache {
                     ino, shape.page(), data, generation, self.bound, self.max_bytes, self.budget.as_ref(),
                 ).is_some(),
                 // Do not assume a short partial window proves EOF.
-                FillShape::Forward(_) | FillShape::EofTail(_) => false,
+                FillShape::EofTail(_) => false,
+                #[cfg(test)]
+                FillShape::Forward(_) => false,
             };
             if inserted {
                 self.record_fill(ino, shape, data.len(), FillFunding::Local);
@@ -2464,6 +2476,7 @@ impl ReadCache {
         }
     }
 
+    #[cfg(test)]
     fn try_insert_forward(
         &mut self, ino: u64, page: u32, data: &[u8],
         prepare: impl FnOnce(&[u8]) -> Option<Box<[u8]>>,
@@ -2936,7 +2949,9 @@ impl ReadCache {
         let extension = match shape {
             // The forward caller installs only into a vacant slot, so it
             // never reaches the ordinary extension or replacement policy.
-            FillShape::Complete | FillShape::Forward(_) => Ok(None),
+            FillShape::Complete => Ok(None),
+            #[cfg(test)]
+            FillShape::Forward(_) => Ok(None),
             FillShape::Window(page) => self.try_extend_windows(ino, page, data, generation),
             FillShape::EofTail(_) => local_extension(self.try_pair_eof_tail(ino, shape, data, generation)),
         };
@@ -3087,18 +3102,21 @@ impl ReadCache {
         generation: u64,
         tables: Option<TableRefill>,
     ) {
+        #[cfg(test)]
         let len = bytes.len();
         self.install_entry(ino, ReadCacheEntry {
             bytes,
             page: shape.page().unwrap_or(0),
-            back_pages: if matches!(shape, FillShape::Forward(_)) {
-                (1_u16 << (len / PAGE_BYTES)) - 2
-            } else {
-                0
+            back_pages: match shape {
+                #[cfg(test)]
+                FillShape::Forward(_) => (1_u16 << (len / PAGE_BYTES)) - 2,
+                _ => 0,
             },
             layout: match shape {
                 FillShape::Complete => CopyLayout::Complete,
-                FillShape::Window(_) | FillShape::Forward(_) => CopyLayout::Window,
+                FillShape::Window(_) => CopyLayout::Window,
+                #[cfg(test)]
+                FillShape::Forward(_) => CopyLayout::Window,
                 FillShape::EofTail(_) => CopyLayout::EofTail,
             },
             generation,

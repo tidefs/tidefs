@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Physical recovery checks with no provider daemon, label, or test-only reader.
 use super::*;
-use crate::pool::{DeviceBacking, DeviceClass, DeviceConfig, DeviceKind, IoClass, Pool,
-    PoolConfig, PoolProperties, PoolRedundancyPolicy};
+use crate::{DeviceBacking, DeviceClass, DeviceConfig, DeviceKind, DeviceIoClass as IoClass};
+use crate::pool::{Pool, PoolConfig, PoolProperties, PoolRedundancyPolicy};
 
 const HOSTED_ROOT: &[u8] = b"canonical predecessor";
 
@@ -27,6 +27,85 @@ fn hosted_store_fixture() -> (tempfile::TempDir, PoolConfig, PoolProperties, Sto
     assert!(started);
     assert!(pool.warm_host_body(2 << 20).unwrap());
     (dir, config, properties, options, pool)
+}
+
+#[test]
+fn recovered_stop_rejects_both_a_different_header_and_late_frame_completion() {
+    for complete in [false, true] {
+        let (_dir, config, properties, options, mut pool) = hosted_store_fixture();
+        let store = pool.raw_primary_store_mut();
+        let at = store.current_offset;
+        let file = store.current_file.try_clone().unwrap();
+        let key = ObjectKey::from_name(b"delayed raw frame");
+        let body = b"must not be lost after the preceding scan";
+        store.put(key, body).unwrap();
+        let record = store.location_of(key).unwrap();
+        assert_eq!(record.record_offset, at);
+        let mut frame = vec![0; (store.current_offset - at) as usize];
+        file.read_exact_at(&mut frame, at).unwrap();
+        drop(pool);
+        // Stop after a complete header. A later write can change that
+        // header, or finish the frame without changing the header at all.
+        file.write_all_at(&vec![0; frame.len() - RECORD_HEADER_LEN], at + RECORD_HEADER_LEN_U64).unwrap();
+        file.sync_all().unwrap();
+        let mut reopened = Pool::open(config, properties, &options).unwrap();
+        let store = reopened.raw_primary_store_mut();
+        let active = store.raw_span.unwrap();
+        let expected = store.recovered_header(active).expect("writable import captured the stopped header");
+        assert_eq!(&expected[..], &frame[..RECORD_HEADER_LEN]);
+        assert!(!store.contains_key(key));
+        assert!(RawBodyRefill::check_recovered_header(&file, &store.root, at, Some(expected)).unwrap());
+        store.verify_raw_checkpoint_predecessor(active, true, true).unwrap();
+        let selectors = store.test_hosted_span_copies();
+        if complete {
+            file.write_all_at(&frame, at).unwrap();
+        } else {
+            file.write_all_at(&[expected[0] ^ 1], at).unwrap();
+        }
+        file.sync_all().unwrap();
+        let verify = RawBodyRefill::check_recovered_header(&file, &store.root, at, Some(expected));
+        if complete {
+            assert!(verify.unwrap());
+            assert!(store.verify_raw_checkpoint_predecessor(active, true, true).is_err());
+        } else {
+            assert!(verify.is_err());
+        }
+        assert_eq!(store.test_hosted_span_copies(), selectors);
+    }
+}
+
+#[test]
+fn root_orphan_abort_requires_exact_unpublished_suffix() {
+    let key = ObjectKey::from_name(crate::FILESYSTEM_ORPHAN_INDEX_OBJECT_NAME);
+    let other = ObjectKey::from_name(b"not an orphan appendix");
+    let body = b"specific unpublished log";
+    for case in ["different key", "different bytes", "later append", "receipt", "exact"] {
+        let (_dir, _, _, _, mut pool) = hosted_store_fixture();
+        // Fixture setup has already folded the stream and reserved new
+        // receipt generations. Publish *after* that, immediately before
+        // the orphan body, exactly like the hosted rename.
+        let next = b"selected root before orphan appendix";
+        let mut started = false;
+        pool.put_canonical_root_with_dependencies(&[], next.len(), None, &mut started,
+            |_| next.to_vec()).unwrap();
+        assert!(started);
+        let store = pool.raw_primary_store_mut();
+        let subject = if case == "different key" { other } else { key };
+        store.put(subject, body).unwrap();
+        let birth = store.location_of(subject);
+        if case == "later append" {
+            store.put(other, b"next").unwrap();
+        } else if case == "receipt" {
+            store.put_pool_internal(crate::pool::placement_receipt_object_key(key), b"not a valid receipt").unwrap();
+        }
+        let selected = pool.raw_canonical_selection().unwrap();
+        let mut expected = body.to_vec();
+        if case == "different bytes" { expected[0] ^= 1; }
+        let removed = pool.abort_unpublished_root_orphan(&expected).unwrap();
+        assert_eq!(removed, case == "exact", "{case}");
+        assert_eq!(pool.raw_primary_store().location_of(subject), if removed { None } else { birth });
+        assert_eq!(pool.raw_canonical_selection(), Some(selected));
+    }
 }
 
 #[test]
@@ -265,7 +344,8 @@ fn canonical_append_allows_one_disjoint_write_but_no_detached_selection_before_j
             drop(checkpoint);
             let store = pool.raw_primary_store_mut();
             assert!(store.stage_raw_body_batch(&grant, &witness).is_err());
-            assert!(store.reserve_raw_body_batch(&[(other, b"retry", b"receipt")]).unwrap().is_none());
+            assert!(matches!(store.reserve_raw_body_batch(&[(other, b"retry", b"receipt")]),
+                Err(StoreError::InvalidOptions { reason: "parked raw write requires reopening the Pool member" })));
         }
         drop(grant);
         drop(follower);
@@ -346,7 +426,7 @@ fn unselected_bytes_are_ignored_and_a_split_chooses_whole_exact_pairs() {
     let mut media = Media::new();
     let (meta, expected) = media.pair(2, 8 << 20, b"detached body");
     let transition = media.stage(meta, &expected);
-    let (cold, _, _, next, stop, _, _) = media.recover().unwrap();
+    let (cold, _, _, next, stop, _, _, _) = media.recover().unwrap();
     assert!(cold.is_empty());
     assert_eq!((next, stop), (NEXT, media.active.start));
     let first = transition.next.selector().first_copy_offset();
@@ -355,7 +435,7 @@ fn unselected_bytes_are_ignored_and_a_split_chooses_whole_exact_pairs() {
     media.file.sync_data().unwrap();
     let (mut split, _, _) = raw_span::Active::recover(&media.file, &media.path, media.id, LIMIT).unwrap();
     assert!(split.needs_repair());
-    let (cold, _, _, next, stop, _, _) = media.recover().unwrap();
+    let (cold, _, _, next, stop, _, _, _) = media.recover().unwrap();
     assert_eq!(cold, expected);
     assert_eq!((next, stop), (NEXT, media.active.start));
     // A changed but invalid mate cannot be silently overwritten by this

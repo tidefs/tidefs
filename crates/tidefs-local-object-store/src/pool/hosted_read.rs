@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::*;
-use crate::host_io::{Completion, HostIo, Image, Lane, Pending, ReadResultSpace, WideReadSpace, MAX_IMAGE, MAX_WIDE_READ_IMAGE};
+use crate::host_io::{Completion, FileAssembly, HostIo, Image, Lane, Pending, ReadResultSpace, WideReadSpace, MAX_IMAGE, MAX_WIDE_READ_IMAGE};
 use crate::store::{io_error, RawReadLease, RawReadSource};
 use std::io;
 use std::ops::Range;
@@ -207,10 +207,10 @@ fn busy() -> StoreError {
     io_error("recheck or resume hosted read", Path::new("host READ lane"), io::ErrorKind::WouldBlock.into())
 }
 
-fn transfer(host: &HostIo, raw: &RawReadSource, ranges: Ranges, wide: Option<&WideReadSpace>) -> Result<Option<Pending>> {
+fn transfer(host: &HostIo, lane: Lane, raw: &RawReadSource, ranges: Ranges, wide: Option<&WideReadSpace>) -> Result<Option<Pending>> {
     let file = raw.hosted_file.as_ref().ok_or_else(invalid)?;
     let path = Path::new("host READ lane");
-    let Some(offer) = host.reserve(Lane::Read).map_err(|error| io_error("reserve hosted read", path, error))?
+    let Some(offer) = host.reserve(lane).map_err(|error| io_error("reserve hosted read", path, error))?
     else { return Ok(None); };
     match offer.read_framed(file, ranges, wide) {
         Ok(pending) => Ok(Some(pending)),
@@ -248,18 +248,17 @@ impl HostedMemberRead {
     pub fn post(&mut self, host: &HostIo, key: ObjectKey, expected: Option<(u64, u64)>)
         -> Result<HostedMemberPost>
     {
-        self.post_bound(host, key, expected, false, None)
+        self.post_bound(host, Lane::Read, key, expected, false, None)
     }
 
-    /// A filesystem chunk can have a shorter stored representation than
-    /// its plain envelope. The raw body and receipt still have to match
-    /// their exact indexed births and each other's actual length and digest.
-    /// The caller verifies the content frame and its decoded length.
-    pub fn post_chunk(&mut self, host: &HostIo, key: ObjectKey, generation: u64, plain_len: u64)
-        -> Result<HostedMemberPost>
+    /// A seal can require its old manifest and boundary chunks. Only its
+    /// charged assembly selects WRITE and the paying import. The frame,
+    /// receipt and mirror checks are the same as for application reads.
+    pub fn post_predecessor(&mut self, assembly: &FileAssembly, key: ObjectKey,
+        chunk: Option<(u64, u64)>) -> Result<HostedMemberPost>
     {
-        if generation == 0 || plain_len == 0 { return Err(invalid()); }
-        self.post_bound(host, key, Some((generation, plain_len)), true, None)
+        if chunk.is_some_and(|(generation, len)| generation == 0 || len == 0) { return Err(invalid()); }
+        self.post_bound(assembly.host(), Lane::Write, key, chunk, chunk.is_some(), None)
     }
 
     /// READ replies already hold a normal return slot. Opt in to the extra
@@ -270,10 +269,10 @@ impl HostedMemberRead {
         if chunk && expected.is_none_or(|(generation, len)| generation == 0 || len == 0) {
             return Err(invalid());
         }
-        self.post_bound(host, key, expected, chunk, Some(result))
+        self.post_bound(host, Lane::Read, key, expected, chunk, Some(result))
     }
 
-    fn post_bound(&mut self, host: &HostIo, key: ObjectKey, expected: Option<(u64, u64)>, chunk: bool, result: Option<&ReadResultSpace>)
+    fn post_bound(&mut self, host: &HostIo, lane: Lane, key: ObjectKey, expected: Option<(u64, u64)>, chunk: bool, result: Option<&ReadResultSpace>)
         -> Result<HostedMemberPost>
     {
         if self.posted.is_some() { return Err(invalid()); }
@@ -313,7 +312,7 @@ impl HostedMemberRead {
             let Some(debit) = result.and_then(|result| host.reserve_wide_read(result)) else { return Ok(HostedMemberPost::Busy); };
             Some(debit)
         } else { None };
-        let Some(pending) = transfer(host, &source.raw, primary_ranges, debit.as_ref())? else { return Ok(HostedMemberPost::Busy); };
+        let Some(pending) = transfer(host, lane, &source.raw, primary_ranges, debit.as_ref())? else { return Ok(HostedMemberPost::Busy); };
         self.posted = Some(Posted { pending, stamp, payload_frame_len: primary_ranges[0].1,
             generation: expected.map(|(generation, _)| generation),
             mate_offer: mate_ranges, primary: None, wide: debit });

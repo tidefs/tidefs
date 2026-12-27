@@ -26,7 +26,7 @@ pub const POOL_PROPERTIES_OBJECT_NAME: &str = "tidefs.local-filesystem.v1.pool-p
 pub const FILESYSTEM_INODE_OBJECT_PREFIX: &str = "tidefs.local-filesystem.v1.inode";
 pub const FILESYSTEM_DIRECTORY_OBJECT_PREFIX: &str = "tidefs.local-filesystem.v1.directory";
 pub use crate::root_authentication_wire::FILESYSTEM_CONTENT_OBJECT_PREFIX;
-pub const FILESYSTEM_ORPHAN_INDEX_OBJECT_NAME: &str = "tidefs.local-filesystem.v1.orphan-index";
+pub use tidefs_local_object_store::FILESYSTEM_ORPHAN_INDEX_OBJECT_NAME;
 
 // Chunk size is now runtime-configurable via content_chunk_size() below.
 // Default: DEFAULT_FILESYSTEM_CONTENT_CHUNK_SIZE (128 KiB).

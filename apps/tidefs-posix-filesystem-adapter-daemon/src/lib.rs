@@ -2820,12 +2820,16 @@ fn run_existing_mount(
         )
     });
     #[cfg(target_os = "linux")]
-    let refill_watch = live_owner.as_ref().and_then(|owner| owner.refill_wake())
+    let mut refill_watch = live_owner.as_ref().and_then(|owner| owner.refill_wake())
         .and_then(|wake| shared_pool_owner.watch_host_body_pressure(wake));
     #[cfg(target_os = "linux")]
     let mut next_reprice = std::time::Instant::now();
     #[cfg(target_os = "linux")]
-    let pressure = || shared_pool_owner.host_io().is_some_and(|host| host.refill_notified());
+    let disconnected = || shared_pool_owner.host_io().is_some_and(|host| host.lost());
+    #[cfg(not(target_os = "linux"))]
+    let disconnected = || false;
+    #[cfg(target_os = "linux")]
+    let pressure = || shared_pool_owner.host_io().is_some_and(|host| !host.lost() && host.refill_notified());
     #[cfg(not(target_os = "linux"))]
     let pressure = || false;
     let wait_for_tick = |millis, limit: std::time::Duration| {
@@ -2848,6 +2852,11 @@ fn run_existing_mount(
                 shutdown.store(true, Ordering::Release);
             }
         }
+        // An unknown member completion fences the import; it is not an
+        // export request. Stop all maintenance but keep the owner and its
+        // control socket alive so it can report the loss and serve teardown.
+        #[cfg(target_os = "linux")]
+        if disconnected() { refill_watch.take(); }
         #[cfg(target_os = "linux")]
         let tick_limit = if let Some(watch) = &refill_watch {
             if pressure() || std::time::Instant::now() >= next_reprice {
@@ -2861,6 +2870,7 @@ fn run_existing_mount(
                             25
                         }
                     }
+                    Err(_) if disconnected() => 500,
                     Err(error) => {
                         eprintln!("hosted placement refill failed; stopping Pool owner: {error}");
                         shutdown.store(true, Ordering::Release);
@@ -2875,7 +2885,9 @@ fn run_existing_mount(
         let tick_limit = std::time::Duration::MAX;
         // An older posted operation must finish to give us this turn.
         // Do not schedule more maintenance or skip carrier health polls.
-        if pressure() {
+        if disconnected() {
+            wait_for_tick(500, tick_limit);
+        } else if pressure() {
             std::thread::park_timeout(std::time::Duration::from_millis(1));
         } else {
             let report = background_scheduler.as_ref().and_then(|scheduler| {

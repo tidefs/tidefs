@@ -204,7 +204,7 @@ fn register_with(mut stream: UnixStream, count: usize) -> io::Result<Registratio
             if reply != [lane as u8] { return Err(invalid("invalid host lane")); }
             identities[received] = accept_endpoint(&socket, pid, provider.uid.as_raw(), &identities[..received])?;
             received += 1;
-            row.push(Port { socket, busy: AtomicBool::new(false), next: AtomicU64::new(1), windows: AtomicU64::new(0), members: AtomicU64::new(0) });
+            row.push(Port { socket, busy: AtomicBool::new(false), next: AtomicU64::new(1), other: AtomicU64::new(0), members: AtomicU64::new(0) });
         }
     }
     Ok((pid, ports))
@@ -313,7 +313,9 @@ impl Queue {
         for _ in 0..workers {
             let queue = queue.clone();
             thread::Builder::new().name(format!("tidefs-{lane:?}")).spawn(move || {
-                if std::panic::catch_unwind(|| queue.run()).is_err() {
+                // An unwinding worker cannot release its port or be replaced.
+                // No state is ever reused: any panic terminates the provider.
+                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| queue.run())).is_err() {
                     std::process::abort();
                 }
             })?;
@@ -800,7 +802,7 @@ pub(super) mod relocate_tests {
         let (socket, peer) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, flags, None).unwrap();
         let mut ports = std::array::from_fn(|_| Vec::new());
         ports[Lane::Rebalance as usize].push(Port { socket, busy: AtomicBool::new(false),
-            next: AtomicU64::new(1), windows: AtomicU64::new(0), members: AtomicU64::new(0) });
+            next: AtomicU64::new(1), other: AtomicU64::new(0), members: AtomicU64::new(0) });
         (HostIo::from_registration(Image::empty().unwrap(), 0, ports, WorkerBudget::new(Some(0))), peer)
     }
 
@@ -892,13 +894,15 @@ mod wide_read_tests {
         let (socket, peer) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, flags, None).unwrap();
         let mut ports = std::array::from_fn(|_| Vec::new());
         ports[Lane::Read as usize].push(Port { socket, busy: AtomicBool::new(false),
-            next: AtomicU64::new(1), windows: AtomicU64::new(0), members: AtomicU64::new(0) });
+            next: AtomicU64::new(1), other: AtomicU64::new(0), members: AtomicU64::new(0) });
         (HostIo::from_registration(Image::empty().unwrap(), 0, ports, WorkerBudget::new(Some(0))), peer)
     }
 
     #[test]
     fn wide_read_does_not_change_other_wire_bounds_or_lanes() {
         assert_eq!(contract(1).unwrap()[9 + Lane::Read as usize], 178);
+        assert_eq!(contract(1).unwrap()[9 + Lane::Write as usize], 6);
+        assert!(!Lane::WriteInput.allows(Op::Read));
         assert!(LANES.iter().all(|&lane| lane.allows(Op::WideRead) == (lane == Lane::Read)));
         let at = (2 * MAX_WIDE_READ_IMAGE) as u64;
         let wide = [(0, MAX_WIDE_READ_IMAGE - 1), (at, 1)];
