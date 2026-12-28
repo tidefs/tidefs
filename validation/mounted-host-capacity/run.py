@@ -314,7 +314,7 @@ class Trial:
                              'read-atime-noatime': 'noatime', 'read-atime-wb': 'relatime'}.get(case)
         self.atime_wb = case == 'read-atime-wb'
         self.trace_fuse = self.same_install or self.ro_sibling_case or self.wb_case or self.atime_policy is not None
-        self.reclaim_case = case in ('reclaim', 'reclaim-live')
+        self.reclaim_case = case in ('reclaim', 'reclaim-live', 'reclaim-reuse')
         self.single_pool = self.sibling_case or self.trace_fuse or self.reclaim_case
         self.roots = 'a' if self.single_pool else 'ab'
         self.lane_case = self.slot_case or self.single_pool or case in (
@@ -1999,7 +1999,7 @@ MATRIX = [('close', 1), ('close', 2), ('sync', 1), ('sync', 2),
           ('primitive-slots', 2),
           ('read-atime-relatime', 1), ('read-atime-strict', 1),
           ('read-atime-noatime', 1), ('read-atime-wb', 1)]
-PRESSURE = [('reclaim', 2), ('reclaim-live', 2)]
+PRESSURE = [('reclaim', 2), ('reclaim-live', 2), ('reclaim-reuse', 2)]
 
 
 def isolated(args):

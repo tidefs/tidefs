@@ -68,6 +68,32 @@ each fill, then export, reopen, verify, scrub and perform the fresh
 read-only check. Reopening between cycles can mask pressure because the
 next owner starts with new reclaim scheduling state.
 
+### Observe reuse on the member
+
+`--only reclaim-reuse-2` runs the continuous case with one additional
+survivor. Keep the eighth 1 MiB file open across all eight fills. After
+the first eight creates in each fill, replace that file in 128 KiB writes
+through the same descriptor and call `fsync`. Read the replacement both
+immediately and after filling the member. Never count the replacement or
+an earlier fill's survivors toward the 32 MiB minimum for new files.
+
+Read the disposable member before each overwrite and after each fill.
+Locate uncompressed chunks by inode, logical index and the SHA-256 digest
+of the expected bytes. Skip ambiguous locations. Check the record framing,
+the adjacent receipt's key, length and next sequence. Count only whole
+4 KiB pages inside file data. For each pair of successive fills, require
+new files to occupy pages held by deleted files. In at least one fill,
+require a file created after `fsync` to occupy a page from the overwritten
+file while the original descriptor is still open. Each reused address must
+have a different inode, key and content and both a newer record sequence
+and a newer placement receipt generation. See `member-reuse` in
+`events.jsonl` for byte counts and an example address per observation.
+
+This structural check does not choose a root, authenticate the member or
+show that the allocator had no intermediate uses for a page. Scrub and
+the fresh read-only import still have to pass. The member reads perturb
+timing and are absent from the other refill tests.
+
 ## What must be observed
 
 Both foreground owners must identify the same explicitly launched peer via

@@ -226,6 +226,28 @@ preserved both files. CPU steal ranged from 34% to 40%, so this does not
 establish a causal slowdown. Keep the existing frame construction. Fewer
 hash passes alone do not justify adding a second input to it.
 
+### Two barriers did not make a direct file sync faster
+
+In a trial on `8d805e82fc`, one complete overwrite on the root filesystem
+could join its own full `fsync` without first sealing the data separately.
+The first member sync covered data and metadata together. The second
+covered the selector. Closing a duplicate before sync still required
+the separate seal. Stopping the provider at each sync returned `EIO` to
+the caller and a later sync. Fresh readers recovered the predecessor at
+the first stop and the replacement at the second. These were process
+cuts, not power cuts.
+
+Three untraced rounds on fresh 1 GiB file members used 32 whole-file
+overwrites per case. The trial completed 64 Barrier jobs instead of 96
+for direct sync and 96 with the duplicate close. Median times per direct
+write and sync at 4 KiB and 128 KiB were 76 and 111 ms, versus 44 and
+94 ms before, 64 and 95 ms on stock, and 17 and 20 ms on OpenZFS. Median
+per-run p95 rose from 159 to 182 ms and from 201 to 279 ms. All twelve
+exports and reimports preserved both files. The unchanged duplicate-close
+control also slowed, and the trial lost about 39% of guest CPU time to
+host contention. This does not isolate a cause. Keep the original route:
+the barrier count fell but neither elapsed time nor tail latency improved.
+
 ### Read a small file and its authority in one turn
 
 At `377f7b9d36` the first read of 128 small files after the archive cut
@@ -430,6 +452,17 @@ Three optimized runs of `reclaim-live-2` with this split admitted
 files. The three-fill test with a reopen at each boundary also recovered
 exactly. These runs test progress and recovery, not throughput or a
 minimum usable fraction for every layout.
+
+The [address check](../../validation/mounted-host-capacity/README.md#observe-reuse-on-the-member)
+kept a second file open across eight fills on the installed `fab20e33a1`
+build. Files created after its overwrite and sync used 928, 920 and
+932 KiB of its former data pages in fills four, seven and eight. For
+example, at byte 28,717,056 in fill four, the record sequence changed
+from 16,679 to 23,000 and the receipt generation from 7,753 to 9,761.
+Each of the seven refills also reused pages from deleted files. Scrub
+verified all 458 blocks. The fresh read-only import matched all 116 files.
+This checks physical reuse, not a bound on how soon an individual address
+returns or whether recovery can find it without scanning the member.
 
 ### Keep selection and retirement ordered
 
