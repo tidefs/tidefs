@@ -102,9 +102,10 @@ impl Filesystem for MountedReplyFixture {
     }
 
     fn open(&mut self, _: &Request<'_>, ino: u64, _: i32, reply: ReplyOpen) {
-        // Fixture handles never write. After the stop, their close must not
-        // send a fresh FLUSH to a receiver that has already returned.
-        reply.opened(ino, crate::consts::FOPEN_DIRECT_IO | crate::consts::FOPEN_NOFLUSH);
+        let flags = crate::consts::FOPEN_DIRECT_IO;
+        #[cfg(feature = "abi-7-31")]
+        let flags = flags | crate::consts::FOPEN_NOFLUSH;
+        reply.opened(ino, flags);
     }
 
     fn read(
@@ -231,14 +232,20 @@ fn mounted_stop_cancels_the_parked_sync_without_waiting_for_its_worker() {
 
     let sync = std::fs::OpenOptions::new().write(true).open(mount.path().join("sync")).unwrap();
     let (done, result) = mpsc::sync_channel(1);
-    let waiter = thread::spawn(move || done.send(sync.sync_all()).unwrap());
+    let waiter = thread::spawn(move || {
+        done.send(sync.sync_all()).unwrap();
+        sync
+    });
     pending.recv_timeout(TIMEOUT).expect("kernel fsync parked");
     signal_stop.send(&[1]).unwrap();
     assert_eq!(result.recv_timeout(TIMEOUT).unwrap().unwrap_err().raw_os_error(), Some(libc::ECANCELED));
-    waiter.join().unwrap();
+    // The mount owns a second device descriptor. On older ABIs a
+    // close can still send FLUSH after the last receiver has exited.
+    // Observe cancellation before disconnecting, then release the file.
+    let sync = waiter.join().unwrap();
     owner.join().unwrap().unwrap();
-    // The test client has released its open file; unmount after the stop.
     drop(mounted.lock().unwrap().take());
+    drop(sync);
 }
 
 #[test]

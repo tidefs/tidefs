@@ -5,7 +5,7 @@ use super::*;
 use std::time::Instant;
 use std::os::fd::BorrowedFd;
 use tidefs_local_filesystem::{HostedClose, HostedClosePoll, HostedClosePost, HostedStep, HostedSync};
-use tidefs_local_object_store::host_io::{Image, ParkedImage, MAX_IMAGE};
+use tidefs_local_object_store::host_io::{CheckpointTurn, Image, ParkedImage, MAX_IMAGE};
 use tidefs_vfs_engine::FlushEffect;
 use tidefs_local_filesystem::{HostedRead, HostedReadPoll, HostedReadPost, SharedPoolDatasetOwner};
 use tidefs_local_object_store::host_io::{Completion, HostIo, Lane, Pending, ReadResultSpace};
@@ -1154,7 +1154,7 @@ struct CutProgress {
 
 impl CutProgress {
     fn advance(&mut self, boundary: &Boundary, owner: &SharedPoolDatasetOwner,
-        host: &HostIo, adapter: &mut FuseVfsAdapter, expired: bool,
+        host: &HostIo, adapter: &mut FuseVfsAdapter, expired: bool, reserved: Option<CheckpointTurn>,
     ) -> Result<HostedStep, Errno> {
         if let Boundary::ReleaseDirectory { fh } = boundary {
             let _turn = if adapter.read_only { None } else { host.try_checkpoint() };
@@ -1171,7 +1171,9 @@ impl CutProgress {
                 Boundary::ReleaseDirectory { .. } => unreachable!(),
             }.map(|()| HostedStep::Complete);
         }
-        let Some(turn) = host.try_checkpoint() else { return Ok(HostedStep::Busy); };
+        // The first attempt inherits preflight custody. A drain or an
+        // owner-lock miss may yield it; later attempts must buy a new turn.
+        let Some(turn) = reserved.or_else(|| host.try_checkpoint()) else { return Ok(HostedStep::Busy); };
         if matches!(boundary, Boundary::Rename(_) | Boundary::Metadata(_)) {
             let post = match boundary {
                 Boundary::Rename(edit) => owner.post_rename(Arc::clone(edit), turn)?,
@@ -1230,6 +1232,13 @@ impl CutProgress {
     }
 }
 
+// This slot belongs to the one native callback being dispatched. Both
+// resources are linear; neither belongs to a waiting raw request.
+enum Incoming {
+    Write(ParkedImage),
+    Mutation(CheckpointTurn),
+}
+
 pub(super) struct Requests {
     owner: SharedPoolDatasetOwner,
     host: HostIo,
@@ -1237,7 +1246,7 @@ pub(super) struct Requests {
     edits: Vec<Edit>,
     cuts: std::collections::VecDeque<Cut>,
     progress: CutProgress,
-    incoming: Option<ParkedImage>,
+    incoming: Option<Incoming>,
 }
 
 impl Requests {
@@ -1251,16 +1260,23 @@ impl Requests {
         match queue {
             fuser::NativeQueue::Read => self.reads.len() < SLOTS,
             fuser::NativeQueue::Write => edit && (self.host.lost() || self.host.ingress_available()),
-            fuser::NativeQueue::Edit => edit,
+            fuser::NativeQueue::Edit | fuser::NativeQueue::Mutation => edit,
         }
     }
 
-    pub(super) fn reserve_write(&mut self) -> bool {
-        self.incoming = self.host.park_image();
+    pub(super) fn reserve(&mut self, queue: fuser::NativeQueue, writable: bool) -> bool {
+        use fuser::NativeQueue;
+        debug_assert!(self.incoming.is_none());
+        self.incoming = match queue {
+            NativeQueue::Write => self.host.park_image().map(Incoming::Write),
+            NativeQueue::Mutation if writable => self.host.try_checkpoint().map(Incoming::Mutation),
+            _ => return true,
+        };
+        // A fenced import must still deliver its error and permit teardown.
         self.incoming.is_some() || self.host.lost()
     }
 
-    pub(super) fn finish_write(&mut self) { self.incoming.take(); }
+    pub(super) fn finish_dispatch(&mut self) { self.incoming.take(); }
 
     pub(super) fn defer_mutations(&self, read_only: bool) -> bool {
         !self.host.lost() && (!self.edits.is_empty() || !self.cuts.is_empty() || (!read_only
@@ -1446,7 +1462,12 @@ impl Requests {
         if !shutdown && (next.before != 0 || next.retry.is_some_and(|at| now < at)) { return; }
         let expired = shutdown || self.host.lost() || now.duration_since(next.started) >= DEADLINE;
         next.retry = None;
-        let result = match self.progress.advance(&next.boundary, &self.owner, &self.host, adapter, expired) {
+        let reserved = match self.incoming.take() {
+            Some(Incoming::Mutation(turn)) => Some(turn),
+            Some(Incoming::Write(_)) => unreachable!("WRITE uses the file edit queue"),
+            None => None,
+        };
+        let result = match self.progress.advance(&next.boundary, &self.owner, &self.host, adapter, expired, reserved) {
             Ok(HostedStep::Pending(())) => return,
             Ok(HostedStep::Busy) => {
                 next.retry = Some(now + RETRY);
@@ -1747,7 +1768,7 @@ impl Requests {
             if data.len() > MAX_IMAGE { return Err(Errno::EINVAL); }
             // The serial native loop reserved this debit before dispatch;
             // a sibling cannot race it between inspection and capture.
-            let charge = self.incoming.take().ok_or(Errno::EIO)?;
+            let Some(Incoming::Write(charge)) = self.incoming.take() else { return Err(Errno::EIO); };
             // The Linux fallback may need a temporary open/release and
             // inode-wide O_SYNC reconciliation. Retain the full barrier
             // turn for these writes; it is not an ordinary disjoint grant.

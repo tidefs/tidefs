@@ -447,6 +447,25 @@ impl<'a> Request<'a> {
         if code == op::FUSE_WRITE as u32 { return Some(crate::NativeQueue::Write); }
         if self.global_barrier() || code == op::FUSE_FLUSH as u32 || code == op::FUSE_RELEASE as u32
         { return Some(crate::NativeQueue::Edit); }
+        // Unlike WRITE and FLUSH these enter a synchronous writable
+        // preflight. Exclude an exclusive writer across that check, even
+        // if the eventual operation uses the guarded compatibility path.
+        if [op::FUSE_CREATE, op::FUSE_SETATTR, op::FUSE_RENAME, op::FUSE_SYMLINK,
+            op::FUSE_MKNOD, op::FUSE_MKDIR, op::FUSE_LINK, op::FUSE_UNLINK, op::FUSE_RMDIR,
+            op::FUSE_SETXATTR, op::FUSE_REMOVEXATTR,
+            #[cfg(feature = "abi-7-19")]
+            op::FUSE_FALLOCATE,
+            #[cfg(feature = "abi-7-23")]
+            op::FUSE_RENAME2,
+            #[cfg(feature = "abi-7-28")]
+            op::FUSE_COPY_FILE_RANGE,
+            #[cfg(feature = "linux-tmpfile")]
+            op::FUSE_TMPFILE,
+        ].map(|op| op as u32).contains(&code) || code == op::FUSE_OPEN as u32
+            && matches!(self.request.operation(), Ok(ll::Operation::Open(x)) if x.flags() & libc::O_TRUNC != 0)
+        {
+            return Some(crate::NativeQueue::Mutation);
+        }
         None
     }
 

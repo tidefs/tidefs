@@ -163,8 +163,13 @@ mod deferred {
         }
 
         pub(super) fn reserve<FS: Filesystem>(fs: &mut FS, queue: Option<NativeQueue>) -> bool {
-            queue.map_or(true, |q| fs.native_ready(q)
-                && (q != NativeQueue::Write || fs.reserve_native_write()))
+            queue.map_or(true, |q| fs.native_ready(q) && fs.reserve_native(q))
+        }
+
+        pub(super) fn dispatch_reserved<FS: Filesystem>(request: &Request<'_>,
+            dispatch: &mut DispatchState<FS>, queue: Option<NativeQueue>) {
+            request.dispatch(dispatch);
+            if let Some(queue) = queue { dispatch.filesystem.finish_native(queue); }
         }
 
         pub(super) fn ingress(&mut self, request: &Request<'_>, blocked: bool) -> bool {
@@ -274,8 +279,7 @@ mod deferred {
             // From here normal request dispatch (including ACL and abort
             // registration) owns the only reply. Never hold a parsed view.
             frame.armed = false;
-            frame.request().dispatch(dispatch);
-            if queue == Some(NativeQueue::Write) { dispatch.filesystem.finish_native_write(); }
+            Self::dispatch_reserved(&frame.request(), dispatch, queue);
             if restore_receiver { std::mem::swap(receiver, &mut frame.raw); }
         }
     }
@@ -289,13 +293,30 @@ mod deferred {
         use std::{fs::File, os::fd::OwnedFd, os::unix::net::UnixDatagram};
 
         #[derive(Default)]
-        struct Fixture { gated: bool, read_full: bool, calls: Vec<u64> }
+        struct Fixture {
+            gated: bool,
+            read_full: bool,
+            manager: bool,
+            reserved: bool,
+            calls: Vec<u64>,
+        }
 
         impl Filesystem for Fixture {
             fn defer_mutations(&self) -> bool { self.gated }
 
             fn native_ready(&self, queue: NativeQueue) -> bool {
                 queue != NativeQueue::Read || !self.read_full
+            }
+
+            fn reserve_native(&mut self, queue: NativeQueue) -> bool {
+                if queue != NativeQueue::Mutation { return true; }
+                assert!(!self.reserved);
+                self.reserved = !self.manager;
+                self.reserved
+            }
+
+            fn finish_native(&mut self, queue: NativeQueue) {
+                if queue == NativeQueue::Mutation { assert!(std::mem::take(&mut self.reserved)); }
             }
 
             fn open(&mut self, req: &Request<'_>, _: u64, _: i32, reply: ReplyOpen) {
@@ -310,6 +331,7 @@ mod deferred {
 
             fn rename(&mut self, req: &Request<'_>, _: u64, _: &std::ffi::OsStr,
                 _: u64, _: &std::ffi::OsStr, _: u32, reply: ReplyEmpty) {
+                assert!(self.reserved);
                 self.calls.push(req.unique());
                 reply.ok();
             }
@@ -466,11 +488,11 @@ mod deferred {
                 let opcode = if case == 7 { Op::FUSE_WRITE } else { Op::FUSE_READ };
                 let size = frame(&mut receiver, opcode, 3, node, &handle_body::<40>(fh));
                 let req = Request::new(sender.clone(), &aligned_sub_buf(&mut receiver, ALIGN)[..size]).unwrap();
-                assert!(held.ingress(&req, true), "case {case}");
+                assert!(held.ingress(&req, true), "case {}", case);
                 drop(req);
                 held.hold(&mut receiver, size, sender.clone()).unwrap();
                 held.replay(&mut dispatch, &mut receiver);
-                assert!(dispatch.filesystem.calls.is_empty(), "case {case}");
+                assert!(dispatch.filesystem.calls.is_empty(), "case {}", case);
                 assert!(held.interrupt(3).unwrap());
                 let mut reply = [0; 16];
                 assert_eq!(peer.recv(&mut reply).unwrap(), reply.len());
@@ -480,6 +502,36 @@ mod deferred {
                 assert_eq!(held.fifo.iter().map(|f| f.unique).collect::<Vec<_>>(),
                     if case == 5 { vec![1, 2, 4] } else { vec![1, 2] });
             }
+        }
+
+        #[test]
+        fn lost_mutation_turn_preserves_original_until_reserved() {
+            let (mut dispatch, sender, peer) = dispatch();
+            let mut held = Frames::default();
+            let mut receiver = vec![0; 512 + ALIGN - 1];
+            let mut args = 2_u64.to_ne_bytes().to_vec();
+            args.extend_from_slice(b"left\0right\0");
+            let n = frame(&mut receiver, Op::FUSE_RENAME, 7, 1, &args);
+            let request = Request::new(sender.clone(), &aligned_sub_buf(&mut receiver, ALIGN)[..n]).unwrap();
+            assert!(!held.ingress(&request, dispatch.filesystem.defer_mutations()));
+            // Maintenance starts after the idle observation but before
+            // parsing the mutation into an adapter command.
+            dispatch.filesystem.manager = true;
+            assert!(!Frames::reserve(&mut dispatch.filesystem, request.native_queue()));
+            drop(request);
+            held.hold(&mut receiver, n, sender).unwrap();
+            let charge = held.charged;
+            held.replay(&mut dispatch, &mut receiver);
+            assert_eq!(held.charged, charge);
+            assert_eq!(held.front().unwrap().unique, 7);
+            assert!(dispatch.filesystem.calls.is_empty());
+            dispatch.filesystem.manager = false;
+            held.replay(&mut dispatch, &mut receiver);
+            receive_reply(&peer, 7);
+            assert_eq!(dispatch.filesystem.calls, [7]);
+            assert_eq!(held.charged, 0);
+            assert!(held.front().is_none());
+            assert!(!dispatch.filesystem.reserved);
         }
 
         fn park_rename(held: &mut Frames, receiver: &mut Vec<u8>, sender: &crate::channel::ChannelSender) {
@@ -732,6 +784,7 @@ impl<FS: Filesystem> DispatchState<FS> {
         }
     }
 
+    #[cfg(all(target_os = "linux", target_endian = "little", feature = "abi-7-16"))]
     pub(crate) fn restart_guest_mount(&mut self) {
         debug_assert!(self.guest.is_some() && self.destroy_result == Some(Ok(())));
         self.initialized = false;
@@ -1093,10 +1146,7 @@ impl<FS: Filesystem> Session<FS> {
                                 continue;
                             }
                             held.record_bypass(&req);
-                            req.dispatch(&mut self.dispatch);
-                            if queue == Some(crate::NativeQueue::Write) {
-                                self.dispatch.filesystem.finish_native_write();
-                            }
+                            deferred::Frames::dispatch_reserved(&req, &mut self.dispatch, queue);
                         } else {
                             req.dispatch(&mut self.dispatch);
                         }

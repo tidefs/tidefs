@@ -226,6 +226,24 @@ preserved both files. CPU steal ranged from 34% to 40%, so this does not
 establish a causal slowdown. Keep the existing frame construction. Fewer
 hash passes alone do not justify adding a second input to it.
 
+### Sharing the encoder workers did not meet the latency target
+
+The integrated build at `de9c265f97` sent 42 write inputs for 36 new files
+from 4 KiB to 1 MiB. The largest two sizes used the encoding workers but
+the Pool asked for checksums one chunk at a time. A trial used the same
+workers to checksum the encoded rows before releasing the batch. The
+Pool accepted a result only for the identical live slice. All 12 large
+files in the routing test used both stages. With ten of eleven worker
+slots occupied, none used either stage and the files still matched.
+
+In a separate four-way comparison using the new-file sequence below,
+median time through directory sync for the 512 KiB and 1 MiB batches
+together fell from 9.70 to 8.52 seconds. Stock took 10.80 seconds and
+OpenZFS took 0.31. Median per-run p95 for individual creates through close
+rose from 151 to 199 ms and from 360 to 407 ms. All twelve reimports
+matched. Guest CPU steal was 39%. Retire the trial: this shows that
+workers ran, not that they improved the whole path reliably.
+
 ### Two barriers did not make a direct file sync faster
 
 In a trial on `8d805e82fc`, one complete overwrite on the root filesystem
@@ -314,6 +332,65 @@ and after acknowledgement. Verify the exact recovered names, identities,
 times and bytes. Reject any early synchronous reply, erosion of other
 grants, or loss of the held older-file controls. Repeat the installed
 archive and count waits through sync; do not score deferred work as saved.
+
+### Reserve before entering a native mutation
+
+At `de9c265f97` an ordinary blocking exclusive create on a fresh raw
+singleton returned `EAGAIN` after seven 128 KiB files. The preceding
+files matched and the failed name was absent. The manager was syncing
+inventory. Delaying the dispatched CREATE by 12 ms in a diagnostic build
+reproduced the error at the writable check: an exclusive physical writer
+had won between the dispatcher's idle observation and that check. The
+two earlier files survived export and reimport. A longer poll or another
+idle check leaves this race. Repeating a callback after an error could
+apply a mutation twice.
+
+Reserve the Pool's existing publication turn **before** dispatching a
+guarded edit, on both fresh and retained Linux frames. If the manager
+wins, keep the unmodified request in the bounded native queue. If the
+request wins, keep the turn through preflight and transfer it into the
+first hosted metadata or rename attempt. The normal owner still checks
+the bindings, credit and fence. An ACL failure, a synchronous path or a
+declined plan leaves no turn behind. Allow the existing drain to give up
+its turn before posting an install. Never queue a second edit or wait
+for a worker from inside the dispatch hook. Reads and independent write
+input retain their own admission. The cost is earlier exclusion of a
+competing physical writer during permission and path checks, not another
+member operation or a change to the recovery frontier.
+
+Repeat the contended create sequence with and without the delay, verify
+the whole directory after import and check the losing reservation on
+both queue paths. Reject a leaked turn, extra reply, missed interruption,
+spurious error, loss of maintenance progress or changed barrier result.
+
+The same delay with the reservation completed three sets of 24 creates.
+All 72 files matched twice after export and reimport. The manager still
+performed member syncs in two sets. With no delay, the packaged build
+passed 31 host capacity cases on Linux 6.8 and the read-only sibling case
+on 7.4-rc6. The first nested run lacked the Nix loader and never created a
+Pool. Adding the loader and libraries let the same executable run. The
+kernel acknowledged `SYNCFS` and both filesystems recovered after owner
+loss. These are process cuts, not tests of power loss.
+
+In three untraced rounds per build, write 32 new files at each of
+128 KiB, 512 KiB and 1 MiB to a fresh 1 GiB file member. Use a single
+writer, one exclusive create, whole-file write and close per file, then
+sync the directory after each size. No compression or atime updates.
+All 1,152 files matched twice after reimport. Medians in seconds for the
+sum of the three batches through sync; median per-run p95 in milliseconds
+for create through close, excluding the directory sync:
+
+| Build | Through sync (s) | 128 KiB | 512 KiB | 1 MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Before | 10.81 | 63 | 188 | 466 |
+| Reserve at dispatch | 13.60 | 91 | 311 | 421 |
+| Stock TideFS | 11.58 | 217 | 302 | 350 |
+| OpenZFS 2.2.2 | 0.87 | 0.30 | 0.94 | 53 |
+
+Guest CPU steal was 39% across the write phases. The three prior runs
+ranged from 9.61 to 16.23 seconds, the reserved runs from 9.76 to 14.69.
+The cost of reserving earlier remains unresolved. Keep the correctness
+fix in validation, not as evidence of competitive speed.
 
 ### Offer a clean cut before reserving a new group
 

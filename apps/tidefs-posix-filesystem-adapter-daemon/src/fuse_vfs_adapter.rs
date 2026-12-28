@@ -10747,13 +10747,14 @@ impl Filesystem for FuseVfsAdapter {
     }
 
     #[cfg(target_os = "linux")]
-    fn reserve_native_write(&mut self) -> bool {
-        self.foreground.as_mut().is_none_or(foreground::Requests::reserve_write)
+    fn reserve_native(&mut self, queue: fuser::NativeQueue) -> bool {
+        let writable = !self.read_only && !self.guest_transport;
+        self.foreground.as_mut().is_none_or(|jobs| jobs.reserve(queue, writable))
     }
 
     #[cfg(target_os = "linux")]
-    fn finish_native_write(&mut self) {
-        if let Some(jobs) = &mut self.foreground { jobs.finish_write(); }
+    fn finish_native(&mut self, _queue: fuser::NativeQueue) {
+        if let Some(jobs) = &mut self.foreground { jobs.finish_dispatch(); }
     }
 
     #[cfg(target_os = "linux")]

@@ -169,3 +169,39 @@ Theorem independent_preflight a b :
   b <> a -> pass true false [a] b = true.
 Proof. intro H. apply Nat.eqb_neq in H. unfold pass. simpl. now rewrite H. Qed.
 End AttributeProbe.
+
+(* The poll observation is advisory. Both the receiver and the retained
+   stream must reserve on the same Pool word that maintenance uses, before
+   consuming a request. Tokens stand for whole frames, not a decoded plan. *)
+Module MutationTurn.
+Inductive seat := Free | Inventory | Dispatch (id : nat) | Posting (id : nat).
+Definition enter (q : list nat) s :=
+  match q, s with
+  | id :: rest, Free => (rest, Dispatch id)
+  | _, _ => (q, s)
+  end.
+Definition maintain s := match s with Free => Inventory | _ => s end.
+Definition finish (post : bool) s :=
+  match s with Dispatch id => if post then Posting id else Free | _ => s end.
+
+Theorem racing_manager_keeps_frame q : enter q (maintain Free) = (q, Inventory).
+Proof. now destruct q. Qed.
+Theorem entered_excludes_manager q rest id :
+  enter q Free = (rest, Dispatch id) ->
+  q = id :: rest /\ maintain (Dispatch id) = Dispatch id /\
+  (forall other, enter other (Dispatch id) = (other, Dispatch id)).
+Proof.
+  destruct q as [|head tail]; simpl; intro H; inversion H; subst.
+  repeat split. intro other. now destruct other.
+Qed.
+Theorem finish_once post id :
+  finish post (Dispatch id) = (if post then Posting id else Free) /\
+  (forall again, finish again (finish post (Dispatch id)) = finish post (Dispatch id)).
+Proof. destruct post; split; auto. Qed.
+Theorem posted_retains_turn q id :
+  enter q (maintain (finish true (Dispatch id))) = (q, Posting id).
+Proof. now destruct q. Qed.
+Theorem synchronous_exit_releases id :
+  maintain (finish false (Dispatch id)) = Inventory.
+Proof. reflexivity. Qed.
+End MutationTurn.

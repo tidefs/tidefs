@@ -468,7 +468,7 @@ pub struct CompletionSources<'a> {
 /// Bounded native reply tables. An undispatched WRITE also needs input
 /// space on the shared owner. Control requests never consume these slots.
 #[cfg(target_os = "linux")]
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NativeQueue {
     /// A data reply.
     Read,
@@ -476,6 +476,8 @@ pub enum NativeQueue {
     Write,
     /// A file or directory barrier, flush or release.
     Edit,
+    /// A guarded mutation that can inspect writable state before posting.
+    Mutation,
 }
 
 /// Filesystem trait.
@@ -524,15 +526,15 @@ pub trait Filesystem {
     #[cfg(target_os = "linux")]
     fn native_ready(&self, _queue: NativeQueue) -> bool { true }
 
-    /// Try to reserve shared input space for the next WRITE. A refusal
-    /// precedes dispatch, so the complete native frame remains retryable.
+    /// Reserve input space for WRITE or authority for a guarded edit.
+    /// Refuse before consuming the frame. Only one dispatch can be live.
     #[cfg(target_os = "linux")]
-    fn reserve_native_write(&mut self) -> bool { true }
+    fn reserve_native(&mut self, _queue: NativeQueue) -> bool { true }
 
-    /// Release any unconsumed reservation after dispatch, including on an
-    /// ACL, protocol or admission error before the write callback.
+    /// Release any unused reservation, even when dispatch stopped at an
+    /// ACL, protocol or admission check before the operation callback.
     #[cfg(target_os = "linux")]
-    fn finish_native_write(&mut self) {}
+    fn finish_native(&mut self, _queue: NativeQueue) {}
 
     /// Optional demand signal for an owner sharing resources with maintenance.
     /// The serial session sets it around request dispatch, not while waiting
