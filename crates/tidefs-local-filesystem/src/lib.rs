@@ -3403,6 +3403,15 @@ impl Deref for PoolOwnerTurn<'_> {
     }
 }
 
+/// Only an accepted nonempty write into an existing hole leaves a
+/// timestamp for the open-handle path. A recorded edit already owns its
+/// times and subtree revision, even if a threshold forced it to media.
+enum WriteEffect {
+    Empty,
+    ExistingHole,
+    Recorded,
+}
+
 /// Lifetime is the current owner turn. Materialization must be able to
 /// finish an ordinary guarded commit; a later writer may only buffer.
 #[cfg(target_os = "linux")]
@@ -4584,7 +4593,7 @@ impl SharedPoolDatasetOwner {
                     return Ok(false);
                 }
             }
-            if result.is_ok() && !bytes.is_empty() {
+            if matches!(result, Ok(WriteEffect::ExistingHole)) {
                 let _ = owner.apply_deferred_timestamp_update(inode, TimestampUpdate::Write, timestamp);
             }
             #[cfg(target_os = "linux")]
@@ -16856,7 +16865,8 @@ impl PoolDatasetOwner {
         let parts = parse_absolute_path(path)?;
         let inode_id = self.resolve_parts(&parts, path)?;
         let inode_ancestors = self.quota_ancestor_chain_for_parts(&parts);
-        self.write_file_by_inode_with_ancestors(inode_id, &inode_ancestors, path, offset, WriteInput::Borrowed(bytes), None)
+        self.write_file_by_inode_with_ancestors(inode_id, &inode_ancestors, path, offset, WriteInput::Borrowed(bytes), None)?;
+        self.inode(inode_id)
     }
 
     #[cfg(test)]
@@ -16866,7 +16876,8 @@ impl PoolDatasetOwner {
         offset: u64,
         bytes: &[u8],
     ) -> Result<InodeRecord> {
-        self.write_file_by_inode_with_manifest(inode_id, offset, WriteInput::Borrowed(bytes), None)
+        self.write_file_by_inode_with_manifest(inode_id, offset, WriteInput::Borrowed(bytes), None)?;
+        self.inode(inode_id)
     }
 
     fn write_file_by_inode_with_manifest(
@@ -16875,7 +16886,7 @@ impl PoolDatasetOwner {
         offset: u64,
         input: WriteInput<'_>,
         retained: Option<RetainedPatchManifest>,
-    ) -> Result<InodeRecord> {
+    ) -> Result<WriteEffect> {
         let inode_ancestors = self.quota_ancestors_for_inode(inode_id);
         self.write_file_by_inode_with_ancestors(
             inode_id,
@@ -16942,14 +16953,14 @@ impl PoolDatasetOwner {
         offset: u64,
         input: WriteInput<'_>,
         retained: Option<RetainedPatchManifest>,
-    ) -> Result<InodeRecord> {
+    ) -> Result<WriteEffect> {
         let bytes = input.bytes();
         self.ensure_file_data_edit(inode_id, "write mounted file by inode")?;
         #[cfg(target_os = "linux")]
         if self.current_group_owes_close() || self.member_service.as_ref().is_some_and(|host| host.transactions().commit_requested()) {
             return Err(FileSystemError::DirtyAdmissionDeferred);
         }
-        let initial_record = self.inode(inode_id)?.clone();
+        let initial_record = self.inode(inode_id)?;
         if initial_record.kind() != NodeKind::File {
             if initial_record.kind() == NodeKind::Dir {
                 return Err(FileSystemError::IsDirectory {
@@ -16968,7 +16979,7 @@ impl PoolDatasetOwner {
             requested: u64::MAX,
         })?;
         if bytes_len == 0 {
-            return Ok(initial_record);
+            return Ok(WriteEffect::Empty);
         }
         let end = offset
             .checked_add(bytes_len)
@@ -17007,11 +17018,11 @@ impl PoolDatasetOwner {
             dirty_ops,
             price,
         ) = loop {
-            let record = self.inode(inode_id)?.clone();
+            let record = self.inode(inode_id)?;
             let new_size = record.size.max(end);
             if all_zero && self.sparse_zero_write_is_noop(inode_id, &record, offset, bytes.len())?
             {
-                return Ok(record);
+                return Ok(WriteEffect::ExistingHole);
             }
 
             // Capacity reservation follows unique dirty-buffer growth.
@@ -17339,11 +17350,10 @@ impl PoolDatasetOwner {
             }
         }
 
-        let result = self.inode(inode_id)?.clone();
         // Net logical capacity was committed inline before the write. On
         // error paths the caller must roll back that exact charge via
         // record_free.
-        Ok(result)
+        Ok(WriteEffect::Recorded)
     }
 
     pub(crate) fn write_file_ranges_direct(

@@ -49,3 +49,25 @@ Qed.
 Theorem rollback_floor selected live : selected <= live -> Nat.max selected live = live.
 Proof. apply Nat.max_r. Qed.
 End MountedReadyPartition.
+
+(* Same-version mtime and ctime belong to write acceptance. A separate
+   metadata operation is a real constraint: it is not proof of a later
+   buffered overwrite and cannot be dropped from the cut. *)
+Module WriteStamp.
+Inductive Effect := Empty | ExistingHole | Recorded.
+Definition admission e := match e with Recorded => 1 | _ => 0 end.
+Definition handle e := match e with ExistingHole => 1 | _ => 0 end.
+Definition stamps e := admission e + handle e.
+Definition writes e := match e with Empty => 0 | _ => 1 end.
+Theorem exactly_once e : stamps e = writes e.
+Proof. destruct e; reflexivity. Qed.
+Definition pure (edits metadata : nat) := Nat.eqb edits metadata.
+Theorem recorded_prefix n : pure (S n) (n + stamps Recorded) = true.
+Proof. unfold stamps, admission, handle, pure. apply Nat.eqb_eq. lia. Qed.
+Theorem independent_metadata_is_not_a_write n m : 0 < m ->
+  pure (S n) (n + stamps Recorded + m) = false.
+Proof. unfold stamps, admission, handle, pure. intro H. apply Nat.eqb_neq. lia. Qed.
+Print Assumptions exactly_once.
+Print Assumptions recorded_prefix.
+Print Assumptions independent_metadata_is_not_a_write.
+End WriteStamp.

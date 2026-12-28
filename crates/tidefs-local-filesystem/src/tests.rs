@@ -19213,6 +19213,46 @@ fn metadata_version_bump_does_not_impersonate_dir_rev() {
 }
 
 #[test]
+fn buffered_handle_write_owns_its_stamp_until_sync() {
+    use tidefs_inode_attributes::timestamp::TimestampPolicy;
+    let work = tempfile::tempdir().unwrap();
+    let mut fs = LocalFileSystem::open(work.path()).unwrap();
+    fs.stop_background_scheduler();
+    let inode = fs.create_file("/file", 0o644).unwrap().inode_id;
+    fs.write_file_by_inode(inode, 0, &[1; 4096]).unwrap();
+    fs.sync_all().unwrap();
+    let before = fs.inode(inode).unwrap();
+    fs.set_auto_commit(false).unwrap();
+    let owner = SharedPoolDatasetOwner::new(fs);
+    let mut offset = 0;
+    let policy = TimestampPolicy::Noatime;
+    owner.write_open_handle(inode, &mut offset, false, &[], policy).unwrap();
+    assert_eq!(owner.lock_selected().inode(inode).unwrap(), before);
+    owner.write_open_handle(inode, &mut offset, false, &[2; 4096], policy).unwrap();
+    let accepted = {
+        let fs = owner.lock_selected();
+        let row = &fs.filesystem.dirty_set.dirty_inodes[&inode];
+        assert_eq!((row.buffered, row.metadata), (1, 1));
+        let after = fs.inode(inode).unwrap();
+        assert_eq!(after.subtree_rev, before.subtree_rev + 1);
+        assert!(after.posix_time.mtime_ns > before.posix_time.mtime_ns);
+        assert!(after.posix_time.ctime_ns > before.posix_time.ctime_ns);
+        assert_eq!(after.posix_time.atime_ns, before.posix_time.atime_ns);
+        after
+    };
+    owner.sync_open_handle(inode, false).unwrap();
+    let persisted = owner.lock_selected().inode(inode).unwrap();
+    assert_eq!(persisted.subtree_rev, accepted.subtree_rev);
+    assert_eq!(persisted.posix_time, accepted.posix_time);
+    drop(owner);
+    let fs = LocalFileSystem::open(work.path()).unwrap();
+    let cold = fs.inode(inode).unwrap();
+    assert_eq!(cold.posix_time, accepted.posix_time);
+    assert_eq!(cold.subtree_rev, accepted.subtree_rev);
+    assert_eq!(fs.read_file("/file").unwrap(), vec![2; 4096]);
+}
+
+#[test]
 fn deferred_write_timestamp_update_advances_subtree_rev_independently() {
     let root = temp_root("deferred-write-subtree-rev");
     let mut fs = LocalFileSystem::open_with_options(&root, options()).expect("open fs");
