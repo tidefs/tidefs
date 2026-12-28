@@ -104,6 +104,18 @@ impl CheckpointTurn {
         self.4.lock().ok()?.take()
     }
 
+    /// A read-only dependency check used this ticket's original port.
+    /// A different import or a released prior file cannot lend it back.
+    pub(super) fn restore_checked_barrier(&mut self, offer: Offer) -> bool {
+        if !self.prepost_stamp_current() || !self.2.needs_barrier() || !offer.reserved_by(&self.0) {
+            return false;
+        }
+        let Ok(slot) = self.4.get_mut() else { return false; };
+        if slot.is_some() { return false; }
+        *slot = Some(offer);
+        true
+    }
+
     /// Transfer *this* turn to a posting, not whichever checkpoint some
     /// other clone of the registration happens to be holding. A delayed
     /// issue cannot attach to a later incarnation or a different cut.

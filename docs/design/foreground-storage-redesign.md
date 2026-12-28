@@ -45,6 +45,43 @@ requests across the same owner, and repeat the complete mounted workloads
 through recovery. This replaces parallel paths in the unfinished design;
 it makes no change to the on-disk contract.
 
+### Publish the ready closure, not an intermediate inventory
+
+At `6e7b4d7a34` a small mounted or standalone volume flush that fits the
+ordinary raw checkpoint first tries to place a private graph. On an idle
+Pool that means an extra install, an inventory prepare, two choices, a
+physical reread under the owner and another quote. None can acknowledge
+the flush. Ask for the publication turn first. If available, send the
+whole funded closure to the same prepare and selection used by file sync.
+Only real contention before transfer justifies an independent placement.
+An existing cut, a lost import or a refused shape is not another route to
+publication. Keep the reservation through delivery and the same ability to
+place a prepaid file behind the cut. The tradeoff is that a ready root
+takes the ordered turn earlier. Later roots cannot overtake that turn.
+
+When a dependency already exists it still needs its own proof. Retain the
+actual ordered receipts of a paid graph, not reconstructed generations.
+Observe that graph before authorizing a suffix. For a reused immutable
+entry in a file or volume checkpoint, retain the initial collision check
+and reobserve every copy after prepare and before the first selection.
+Use the same bounded member read and exact frame, byte and receipt check
+for both. Pass the original protected port from one comparison to the
+next. Only that port may resume publication. The owner checks the result;
+it must not wait on a disk or compete for a new foreground slot. This
+costs one in-flight pair per publishing Pool, not one buffer per member
+or key. Registration must reject a provider that cannot read on the
+protected port. No persistent format change or alternative replay rule.
+
+Reject a duplicate install, lost peer credit, a different birth or
+receipt, a skipped mirror, or a selection after a failed comparison.
+Hold the protected operation and check independent work and exact
+recovery. Exercise the direct and contended cuts through mounted and
+standalone exports, including owner loss and fresh import. Compare
+durable small writes against stock and a matched zvol, including p95 and
+the next flush, and recheck mounted file sync against OpenZFS. A smaller
+barrier count alone does not qualify either workload or change strict
+close or media failure semantics.
+
 ### Admission must survive the handoff
 
 The unit of admission is a proposed semantic edit, not a queued FUSE

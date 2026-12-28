@@ -50,13 +50,9 @@ fn volume_cut_admits_only_prepaid_file_placement_until_selection_joins() {
         panic!("small funded singleton must use the provider");
     };
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !pending.join_body(&mut runtime).unwrap() {
-        assert!(Instant::now() < deadline);
-        pending.wait_ready(deadline).unwrap();
-    }
-    assert!(matches!(pending.phase, InstallPhase::Paid(_)));
-    assert!(!pending.collect(&mut runtime, &mut || panic!("must post the hosted volume checkpoint")).unwrap());
-    assert!(pending.checkpoint_readiness().is_some());
+    assert!(pending.checkpoint_readiness().is_some(), "an idle flush must publish the entire closure");
+    assert!(!host.transactions().installing());
+    assert_eq!(runtime.dataset_root(id).unwrap(), before);
     assert!(runtime.volume_covers_file(&file_claim));
     let seal = file_claim.pin_file(&runtime).unwrap().unwrap();
     assert!(!runtime.volume_covers_file(&file_claim), "the same debit cannot be pinned twice");
@@ -106,17 +102,19 @@ fn paid_volume_selects_over_sole_prior_file_without_reinstalling_the_volume_grap
     let before = runtime.dataset_root(id).unwrap();
     let data = [0x54; volume_ranges::BLOCK];
     volume.write_blocks(&runtime, 0, &data).unwrap();
+    let barrier = host.reserve(tidefs_local_object_store::host_io::Lane::Barrier).unwrap().unwrap();
     let plan = volume.prepare_local_flush().unwrap();
     let HostVolumeTurn::Posted(mut pending) = plan.post_volume_install(&mut runtime, &host, false, &mut || {}).unwrap() else {
         panic!("small funded singleton must use the provider");
     };
+    drop(barrier);
     let deadline = Instant::now() + Duration::from_secs(5);
     while !pending.join_body(&mut runtime).unwrap() {
         assert!(Instant::now() < deadline);
         pending.wait_ready(deadline).unwrap();
     }
     let InstallPhase::Paid(receipt) = &pending.phase else { panic!("expected a paid graph") };
-    let parent = receipt.object_key;
+    let parent = receipt.last().unwrap().object_key;
     let birth = runtime.pool.raw_protection_identity(DeviceIoClass::Data, parent).unwrap();
     let mut prefix_claim = funded_file(&runtime);
     let mut file_claim = funded_file(&runtime);
@@ -141,7 +139,17 @@ fn paid_volume_selects_over_sole_prior_file_without_reinstalling_the_volume_grap
 
     assert!(host.transactions().installing() && !host.transactions().checkpoint_active());
     assert!(!pending.collect(&mut runtime, &mut || panic!("reverse cuts may not fall back")).unwrap());
-    assert!(pending.checkpoint_readiness().is_some(), "paid stage should post over the sole original WRITE");
+    assert!(matches!(pending.phase, InstallPhase::Checking(_)));
+    // The dependency loan excludes publication but does not close the
+    // selected read view. It owes the very same primary and receipt.
+    assert_eq!(runtime.pool.raw_receipt_identity(DeviceIoClass::Data, parent),
+        runtime.pool.hosted_prior_receipt_identity(DeviceIoClass::Data, parent));
+    while pending.checkpoint_readiness().is_none() {
+        assert!(Instant::now() < deadline);
+        assert!(file.waiting_on_selector());
+        pending.wait_ready(deadline).unwrap();
+        assert!(!pending.collect(&mut runtime, &mut || panic!("lost paid prior-file cut")).unwrap());
+    }
     assert!(!runtime.volume_covers_file(&file_claim), "a reverse cut cannot admit a second file");
     loop {
         assert!(Instant::now() < deadline);
@@ -179,6 +187,7 @@ fn paid_volume_prefix_survives_checkpoint_contention_without_reinstall() {
         let data = [0x9b; volume_ranges::BLOCK];
         volume.write_blocks(&runtime, 0, &data).unwrap();
         let debit = volume.claim.reserved_bytes();
+        let barrier = host.reserve(tidefs_local_object_store::host_io::Lane::Barrier).unwrap().unwrap();
         let plan = volume.prepare_local_flush().unwrap();
         let mut pending = match if standalone {
             plan.post_standalone_volume_install(&mut runtime, &host)
@@ -188,6 +197,7 @@ fn paid_volume_prefix_survives_checkpoint_contention_without_reinstall() {
             HostVolumeTurn::Posted(pending) => pending,
             _ => panic!("small funded singleton must use hosted placement"),
         };
+        drop(barrier);
         assert_eq!(pending.standalone, standalone);
         let deadline = Instant::now() + Duration::from_secs(5);
         while !pending.join_body(&mut runtime).unwrap() {
@@ -195,7 +205,7 @@ fn paid_volume_prefix_survives_checkpoint_contention_without_reinstall() {
         }
         assert!(!host.transactions().installing(), "paid stage must return its original host turn");
         let InstallPhase::Paid(receipt) = &pending.phase else { panic!("expected a paid graph") };
-        let parent = receipt.object_key;
+        let parent = receipt.last().unwrap().object_key;
         let birth = runtime.pool.raw_protection_identity(DeviceIoClass::Data, parent).unwrap();
         let frontier = runtime.pool.raw_member_next_records();
         // Before parking, compare the two projections over this exact
@@ -206,8 +216,11 @@ fn paid_volume_prefix_survives_checkpoint_contention_without_reinstall() {
             let seal = pending.grant.as_ref().unwrap();
             let paid = pending.parent + 1;
             let whole = flush.quote(&runtime, seal, 0).unwrap().unwrap();
+            // Only one candidate can borrow the selected table bases.
+            // Compare the projection, not two simultaneous publishers.
+            let RootClosure { next, entries: whole_entries } = whole.closure.unwrap();
+            drop(next);
             let suffix = flush.quote(&runtime, seal, paid).unwrap().unwrap();
-            let whole_entries = &whole.closure.as_ref().unwrap().entries;
             let suffix_entries = &suffix.closure.as_ref().unwrap().entries;
             assert_eq!(whole_entries[paid..], suffix_entries[..]);
             assert_eq!(whole_entries[paid - 1].0, parent);
@@ -293,9 +306,11 @@ fn volume_deadline_returns_private_terminal_without_reacquiring_the_owner() {
         let data = [0x49; volume_ranges::BLOCK];
         volume.write_blocks(&runtime, 0, &data).unwrap();
         let debit = volume.claim.reserved_bytes();
+        let barrier = host.reserve(tidefs_local_object_store::host_io::Lane::Barrier).unwrap().unwrap();
         let prepared = volume.prepare_local_flush().unwrap();
         let HostVolumeTurn::Posted(mut pending) = prepared.post_standalone_volume_install(
             &mut runtime, &host).unwrap() else { panic!("expected a hosted install"); };
+        drop(barrier);
         let InstallPhase::Installing(body) = &mut pending.phase else {
             panic!("a canonical selector cannot take the private timeout path");
         };
@@ -332,9 +347,11 @@ fn abandoning_a_body_choice_fences_before_releasing_the_export() {
     let mut volume = runtime.open_volume_export("abandoned-body").unwrap();
     let before = runtime.dataset_root(id).unwrap();
     volume.write_blocks(&runtime, 0, &[0x36; volume_ranges::BLOCK]).unwrap();
+    let barrier = host.reserve(tidefs_local_object_store::host_io::Lane::Barrier).unwrap().unwrap();
     let prepared = volume.prepare_local_flush().unwrap();
     let HostVolumeTurn::Posted(mut pending) = prepared.post_standalone_volume_install(
         &mut runtime, &host).unwrap() else { panic!("expected a hosted body"); };
+    drop(barrier);
     pending.wait_for_progress(Instant::now() + Duration::from_secs(5)).unwrap();
     assert!(!pending.join_body(&mut runtime).unwrap());
     assert!(runtime.pool.host_selector_busy());

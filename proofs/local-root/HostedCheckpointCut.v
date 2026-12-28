@@ -756,3 +756,80 @@ Print Assumptions between_bodies.
 Print Assumptions sticky.
 Print Assumptions retry.
 End AttachmentClosure.
+
+(* The closure is ready before deciding to place a private prefix. The
+   protected executor can check existing records, but a completion is not
+   authority to choose a new root. Each token denotes the full tuple of
+   member, payload birth and bytes, receipt birth and bytes. The two
+   members of a mirror are distinct consecutive obligations. *)
+Module ClosureEvidence.
+Inductive route := Whole | PlaceOnly | Park.
+Definition choose (turn fits spare : bool) :=
+  if turn then Whole else if fits && spare then PlaceOnly else Park.
+Theorem no_extra_install t f s : choose t f s = PlaceOnly ->
+  t = false /\ f = true /\ s = true.
+Proof. destruct t, f, s; simpl; intuition discriminate. Qed.
+
+Record cut := Cut { ticket : nat; port : nat; unpaid : list nat }.
+Definition confirm c stamp serial seen :=
+  match unpaid c with
+  | [] => None
+  | x :: rest =>
+    if (ticket c =? stamp) && (port c =? serial) && (x =? seen)
+    then Some (Cut stamp (S serial) rest) else None
+  end.
+Fixpoint consume c stamp serial replies :=
+  match replies with
+  | [] => Some c
+  | x :: rest => match confirm c stamp serial x with
+    | Some c' => consume c' stamp (S serial) rest
+    | None => None end
+  end.
+Theorem exact_prefix replies serial stamp todo after :
+  consume (Cut stamp serial todo) stamp serial replies = Some after ->
+  todo = replies ++ unpaid after /\ ticket after = stamp /\
+  port after = serial + length replies.
+Proof.
+  revert serial todo after. induction replies as [|r rs IH]; intros serial todo after H.
+  - simpl in H. inversion H. simpl. auto with arith.
+  - destruct todo as [|x xs]; cbn [consume confirm unpaid ticket port] in H; try discriminate.
+    rewrite !Nat.eqb_refl in H. simpl in H.
+    destruct (x =? r) eqn:E; try discriminate.
+    apply Nat.eqb_eq in E. subst x. apply IH in H.
+    destruct H as [T [K P]]. simpl. rewrite T. split; [reflexivity|]. split; [exact K|lia].
+Qed.
+Theorem no_missing_mate stamp p expected responses final :
+  consume (Cut stamp p expected) stamp p responses = Some final ->
+  unpaid final = [] -> responses = expected.
+Proof.
+  intros H E. apply exact_prefix in H. destruct H as [H _].
+  rewrite E, app_nil_r in H. symmetry. exact H.
+Qed.
+Theorem no_foreign_turn c s p token next : confirm c s p token = Some next ->
+  ticket c = s /\ port c = p /\ unpaid c = token :: unpaid next.
+Proof.
+  destruct c as [t q [|x xs]]; cbn [confirm unpaid ticket port]; try discriminate.
+  destruct ((t =? s) && (q =? p) && (x =? token)) eqn:E; try discriminate.
+  intros H. inversion H. repeat rewrite andb_true_iff in E.
+  repeat rewrite Nat.eqb_eq in E. simpl. destruct E as [[-> ->] ->]. auto.
+Qed.
+Print Assumptions no_extra_install.
+Print Assumptions no_missing_mate.
+Print Assumptions no_foreign_turn.
+End ClosureEvidence.
+
+(* A dependency walk never changes the selected index. Readers can use
+   the settled cut while mutation is excluded, not while a selector is
+   changing it. Fencing wins over both permissions. *)
+Module ObservationDuty.
+Inductive duty := Idle | Observe | Mutate | Fenced.
+Definition settled d := match d with Idle | Observe => true | _ => false end.
+Definition may_start d := match d with Idle => true | _ => false end.
+Definition release d := match d with Observe => Idle | _ => Fenced end.
+Theorem observe_only d : settled d = true /\ may_start d = false <-> d = Observe.
+Proof. destruct d; simpl; intuition discriminate. Qed.
+Theorem no_foreign_release d : release d = Idle -> d = Observe.
+Proof. destruct d; simpl; intuition discriminate. Qed.
+Print Assumptions observe_only.
+Print Assumptions no_foreign_release.
+End ObservationDuty.

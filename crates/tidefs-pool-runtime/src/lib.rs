@@ -6671,10 +6671,11 @@ impl<'volume, 'data> PlannedLocalVolumeEdit<'volume, 'data> {
             || self.volume.root.geometry.block_size_bytes as usize != volume_ranges::BLOCK
         { return Ok(false); }
         let VolumeEdit::Data(write) = self.operation else { return Ok(false); };
-        let Some(count) = self.operation.bounded_block_count() else { return Ok(false); };
+        // An edit that still needs a leaf read belongs to ordinary
+        // admission. Do not ask a parked selector for a fresh read or
+        // convert this clean handback into a terminal busy error.
+        if !self.can_stage_file_sibling() { return Ok(false); }
         self.volume.check_hosted_write(owner, self.start_block, write.payload.len())?;
-        let Some(ranges) = self.volume.bounded_leaf_ranges(self.start_block, count) else { return Ok(false); };
-        if !self.volume.hosted_write_leaves_private(&ranges) { return Ok(false); }
         let offset = self.start_block.checked_mul(volume_ranges::BLOCK as u64).ok_or(PoolRuntimeError::Bounds)?;
         let admitted = match self.volume.admit_edit(owner, offset, write.payload.len(), self.operation, None, &mut None) {
             Err(error) if error.is_volume_selector_busy() => return Ok(false),

@@ -613,18 +613,19 @@ pub(crate) struct RawMutationGate(
 );
 
 // These bits are mutually exclusive duties, not independent capabilities.
-// A direct Store append is legal only outside the three maintenance cuts.
+// Maintenance rewrites media. Observation excludes a writer but never
+// changes the read view. Only a selector may advance a prepared choice.
 #[cfg(target_os = "linux")]
 #[derive(Clone, Copy)]
 #[repr(u8)]
-enum PhysicalDuty { Selector = 0, Repack = 8, Repair = 16, Retain = 32 }
+enum PhysicalDuty { Selector = 0, Repack = 8, Repair = 16, Retain = 32, Observe = 64 }
 
 impl RawMutationGate {
     const RECEIPT_ALLOWED: u8 = 1;
     const TRANSITION_FENCED: u8 = 2;
     const HOST_SELECTING: u8 = 4;
     const MAINTENANCE: u8 = 8 | 16 | 32;
-    const OCCUPIED: u8 = Self::HOST_SELECTING | Self::MAINTENANCE;
+    const OCCUPIED: u8 = Self::HOST_SELECTING | Self::MAINTENANCE | 64;
 
     pub(crate) const fn new(allowed: bool) -> Self {
         Self(AtomicU8::new(if allowed { Self::RECEIPT_ALLOWED } else { 0 }),
@@ -733,6 +734,24 @@ impl RawMutationGate {
     pub(crate) fn host_selecting(&self) -> bool {
         self.0.load(Ordering::Acquire) & Self::HOST_SELECTING != 0
     }
+
+    /// Verification excludes physical edits just like a selector, but
+    /// leaves the settled read view intact. Sample the duty atomically.
+    #[cfg(target_os = "linux")]
+    fn changing_read_view(&self) -> bool {
+        let state = self.0.load(Ordering::Acquire);
+        state & Self::HOST_SELECTING != 0
+            && state != (Self::RECEIPT_ALLOWED | Self::HOST_SELECTING | PhysicalDuty::Observe as u8)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn observing(&self) -> bool { self.owns(PhysicalDuty::Observe) }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn begin_observation(&self) -> bool { self.acquire(PhysicalDuty::Observe) }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn finish_observation(&self) { self.release(PhysicalDuty::Observe); }
 
     fn parked(&self) -> bool {
         self.0.load(Ordering::Acquire) & Self::MAINTENANCE != 0

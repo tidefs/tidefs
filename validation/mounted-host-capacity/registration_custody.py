@@ -80,7 +80,7 @@ def register(process, width, admitted, stack):
     # Refusals must not carry even a first endpoint.
     with connect() as conn:
         require(peer(conn) == process.pid, 'wrong registration provider')
-        mask = [0xf0 | width, 40, 48, 8, 16, 178, 6, 1, 8, 6, 2, 66]
+        mask = [0xf0 | width, 40, 48, 8, 16, 178, 6, 1, 10, 6, 2, 66]
         conn.sendall(b'TIO4' + bytes(mask))
         lanes = [lane for lane in range(7) for _ in range(width if lane in (0, 1, 2) else 1)]
         bank = []

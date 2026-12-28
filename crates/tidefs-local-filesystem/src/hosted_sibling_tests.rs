@@ -1154,6 +1154,17 @@ fn mounted_file_write_uses_volume_residual_without_extending_placement() {
         || panic!("append cannot use residual credit")).unwrap(), None::<()>);
     assert_eq!(root.apply_hosted_write(inode, 0, false, len as u64, true,
         || panic!("a fresh exclusive WRITE cannot pass the volume cut")).unwrap(), None::<()>);
+    // Reserving an overwrite while the volume is selecting must not
+    // grant capacity for any other inode, extension or ordinary mutation.
+    {
+        let mut owner = root.borrow_mut();
+        owner.file_drain_ticket = Some(FileDrainAccess::VolumePeer(inode));
+        for (target, credit) in [(Some(prior), 1), (Some(inode), 0), (None, 1)] {
+            assert!(matches!(owner.reserve_dataset_replacement(target, 1, credit),
+                Err(FileSystemError::DirtyAdmissionDeferred)));
+        }
+        owner.file_drain_ticket = None;
+    }
     let admit = |inode, handle| {
         root.apply_hosted_write(inode, 0, false, len as u64, false, || {
             engine.check_write_admission(len as u64)?;

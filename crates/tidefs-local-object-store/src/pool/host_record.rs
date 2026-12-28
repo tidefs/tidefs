@@ -69,8 +69,8 @@ impl Placement {
 
 /// The wire never leaves its charged image. A selected object checksum
 /// belongs to the exact leased record, not another observation of its key.
-pub(super) fn verify_pair<'a>(
-    lease: &FrameBounds, pair: Pair, n: usize, frames: &'a [u8], selected: Option<Selected<'_>>,
+pub(super) fn verify_pair<'a, P: std::ops::Deref<Target = std::path::PathBuf>>(
+    lease: &FrameBounds<P>, pair: Pair, n: usize, frames: &'a [u8], selected: Option<Selected<'_>>,
 ) -> Result<(&'a [u8], &'a [u8], IntegrityDigest64)> {
     if pair.1.key != placement_receipt_object_key(pair.0.key) || pair.0.sequence >= pair.1.sequence {
         return Err(invalid());

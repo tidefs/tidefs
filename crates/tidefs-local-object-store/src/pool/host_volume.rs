@@ -327,20 +327,6 @@ impl HostedVolumeReads {
 }
 
 impl Pool {
-    /// Rejoin the hosted prefix under the same owner that will publish its
-    /// remaining dependencies. Use normal immutable prepublication checks,
-    /// including pending deletion refusal, not a serving read or cache hit.
-    pub fn rejoin_hosted_volume_body(&self, key: ObjectKey, expected: &[u8], generation: u64)
-        -> Result<PlacementReceipt>
-    {
-        if self.raw_singleton_has_subject_handoff(key) || self.raw_receipt_identity(IoClass::Data, key).is_none() {
-            return Err(invalid());
-        }
-        let (bytes, receipt) = self.read_prepublication_input(IoClass::Data, key)?.ok_or_else(invalid)?;
-        if bytes != expected || receipt.generation != generation { return Err(invalid()); }
-        Ok(receipt)
-    }
-
     /// The caller still owes digest verification and a same-birth rejoin.
     /// A busy append can lend its predecessor, never its staged record.
     pub(super) fn hosted_volume_birth(&self, key: ObjectKey) -> Option<RawReceiptIdentity> {

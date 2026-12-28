@@ -3,7 +3,7 @@
 //! prefix. The original export and payment survive both canonical barriers.
 use super::*;
 use crate::pending_payload::VolumeSeal;
-use tidefs_local_object_store::{host_io::HostIo, pool::transactions::CheckpointTurn, pool::{PendingHostBody, PlacementReceipt}};
+use tidefs_local_object_store::{host_io::HostIo, pool::transactions::CheckpointTurn, pool::{PendingGraphCheck, PendingHostBody, PlacementReceipt}};
 
 #[cfg(test)]
 #[path = "volume_install_tests.rs"]
@@ -52,7 +52,6 @@ pub struct PendingVolumeInstall<'a> {
     flush: Option<PreparedLocalVolumeFlush<'a>>,
     host: HostIo,
     parent: usize,
-    generations: Vec<u64>,
     wait_for_install: bool,
     standalone: bool,
 }
@@ -61,7 +60,8 @@ enum InstallPhase {
     Installing(PendingHostBody),
     // The host operation and install turn are gone. The original debit,
     // volume borrow, and exact receipt identities are still held.
-    Paid(PlacementReceipt),
+    Paid(Vec<PlacementReceipt>),
+    Checking(PendingGraphCheck),
     Selecting(Box<VolumeCheckpoint>),
     Finished,
 }
@@ -320,38 +320,28 @@ impl<'a> PreparedLocalVolumeFlush<'a> {
             drop(grant);
             return guarded(runtime, self);
         };
-        // Only quiescent maintenance may refill the runway. With no
-        // eligible prefix (e.g. a discard), the same canonical publisher
-        // can take the entire prepared closure in one turn.
-        if let Some(parent) = self.hosted_prefix().filter(|_| {
-            payment.combined && !mirror && !host.transactions().installing() && !runtime.pool.checkpoint_needs_receipt_refill(5)
-                && runtime.pool.raw_primary_store().raw_hosted_runway_ready(payment.floor)
-        }) {
-            let objects = &self.prepared.objects;
-            let leaves: Vec<_> = objects[..parent].iter().map(|(key, bytes)| (*key, bytes.as_slice())).collect();
-            let (key, bytes) = &objects[parent];
-            // Volume spans already name whole allocation digests. The Pool's
-            // reserved generations are placement facts, not span wire fields.
-            let mut generations = Vec::with_capacity(parent);
-            if expired() {
-                drop(payment);
-                return Ok(HostVolumeTurn::Deferred(self));
-            }
-            let body = runtime.pool.post_host_body_with_parent(host, &leaves, *key, |rows| {
-                generations.extend(rows.iter().map(|row| row.generation));
-                bytes.as_slice()
-            })?;
-            if let Some(body) = body {
-                drop(payment);
-                return Ok(HostVolumeTurn::Posted(PendingVolumeInstall {
-                    phase: InstallPhase::Installing(body), grant: Some(grant), flush: Some(self),
-                    host: host.clone(), parent, generations, wait_for_install: false, standalone,
-                }));
-            }
-        }
+        // A ready closure already includes its immutable graph. A free
+        // publisher can prepare it once, without an intermediate inventory
+        // or a subsequent read of a separately installed prefix. Only an
+        // actual pre-effect wait may justify placing disjoint bytes first.
         let Some(turn) = runtime.pool.try_host_checkpoint(host, None) else {
             if host.lost() { return Err(PoolRuntimeError::PublicationRequiresReopen); }
+            let can_place = payment.combined && !mirror && !runtime.volume_publication_waiting(host, standalone)
+                && !host.transactions().installing() && !runtime.pool.checkpoint_needs_receipt_refill(5)
+                && runtime.pool.raw_primary_store().raw_hosted_runway_ready(payment.floor);
             drop(payment);
+            if let Some(parent) = can_place.then(|| self.hosted_prefix()).flatten() {
+                let objects = &self.prepared.objects;
+                let leaves: Vec<_> = objects[..parent].iter().map(|(key, bytes)| (*key, bytes.as_slice())).collect();
+                let (key, bytes) = &objects[parent];
+                if expired() { return Ok(HostVolumeTurn::Deferred(self)); }
+                if let Some(body) = runtime.pool.post_host_body_with_parent(host, &leaves, *key, |_| bytes.as_slice())? {
+                    return Ok(HostVolumeTurn::Posted(PendingVolumeInstall {
+                        phase: InstallPhase::Installing(body), grant: Some(grant), flush: Some(self),
+                        host: host.clone(), parent, wait_for_install: false, standalone,
+                    }));
+                }
+            }
             return Ok(HostVolumeTurn::Deferred(self));
         };
         if expired() {
@@ -391,7 +381,7 @@ impl<'a> PreparedLocalVolumeFlush<'a> {
         };
         Ok(HostVolumeTurn::Posted(PendingVolumeInstall {
             phase: payment.selecting(job, turn), grant: Some(grant), flush: Some(self),
-            host: host.clone(), parent: 0, generations: Vec::new(), wait_for_install: false, standalone,
+            host: host.clone(), parent: 0, wait_for_install: false, standalone,
         }))
     }
 }
@@ -443,6 +433,7 @@ impl PendingVolumeInstall<'_> {
         let ready = match &self.phase {
             InstallPhase::Installing(body) if !body.waiting_on_selector() => body.completion_readiness(),
             InstallPhase::Installing(_) | InstallPhase::Paid(_) => None,
+            InstallPhase::Checking(check) => Some(check.readiness()),
             InstallPhase::Selecting(checkpoint) => Some(checkpoint.flight.pending.readiness()),
             InstallPhase::Finished => return Err(stale()),
         };
@@ -467,13 +458,15 @@ impl PendingVolumeInstall<'_> {
         }
         let body = match &mut self.phase {
             InstallPhase::Installing(body) => body,
-            InstallPhase::Paid(_) => return Ok(true),
+            InstallPhase::Paid(_) | InstallPhase::Checking(_) => return Ok(true),
             InstallPhase::Selecting(_) | InstallPhase::Finished => return Err(stale()),
         };
         if body.waiting_on_selector() { return Ok(false); }
-        let Some(receipt) = runtime.pool.collect_host_body(body)? else { return Ok(false); };
-        // Returning the lower turn here is what makes a later cut possible.
-        self.phase = InstallPhase::Paid(receipt);
+        let Some(receipts) = runtime.pool.collect_host_graph(body)? else { return Ok(false); };
+        if receipts.len() != self.parent + 1 { return Err(stale()); }
+        // Retain every original receipt, including the leaves. Returning
+        // the lower turn here is what makes a later cut possible.
+        self.phase = InstallPhase::Paid(receipts);
         Ok(true)
     }
 
@@ -493,25 +486,29 @@ impl PendingVolumeInstall<'_> {
         if matches!(self.phase, InstallPhase::Selecting(_)) {
             return self.collect_checkpoint(runtime);
         }
-        if !self.join_body(runtime)? || runtime.pool.host_selector_busy() { return Ok(false); }
-        if self.wait_for_install && self.host.transactions().installing() { return Ok(false); }
-        let Some(turn) = runtime.pool.try_host_checkpoint(&self.host, None) else {
-            if self.host.lost() { return Err(PoolRuntimeError::PublicationRequiresReopen); }
-            return Ok(false);
-        };
+        if !self.join_body(runtime)? { return Ok(false); }
         let flush = self.flush.as_ref().ok_or_else(stale)?;
         let grant = self.grant.as_ref().ok_or_else(stale)?;
-        flush.current(runtime)?;
-        let InstallPhase::Paid(receipt) = &self.phase else { return Err(stale()); };
-        // A fresh cut must still name this export, its exact immutable
-        // dependencies and its protected peers. Busy retries do not reread.
-        for (i, (key, expected)) in flush.prepared.objects[..=self.parent].iter().enumerate() {
-            let generation = if i == self.parent { receipt.generation } else {
-                *self.generations.get(i).ok_or_else(stale)?
+        let InstallPhase::Checking(check) = &mut self.phase else {
+            if runtime.pool.host_selector_busy() || self.wait_for_install && self.host.transactions().installing() {
+                return Ok(false);
+            }
+            let Some(turn) = runtime.pool.try_host_checkpoint(&self.host, None) else {
+                if self.host.lost() { return Err(PoolRuntimeError::PublicationRequiresReopen); }
+                return Ok(false);
             };
-            let live = runtime.pool.rejoin_hosted_volume_body(*key, expected, generation)?;
-            if i == self.parent && &live != receipt { return Err(stale()); }
-        }
+            flush.current(runtime)?;
+            if deadline.is_some_and(|end| Instant::now() >= end) { return Ok(false); }
+            let InstallPhase::Paid(receipts) = &mut self.phase else { return Err(stale()); };
+            self.phase = InstallPhase::Checking(runtime.pool.post_graph_check(turn, std::mem::take(receipts))?);
+            return Ok(false);
+        };
+        let objects = flush.prepared.objects.get(..=self.parent).ok_or_else(stale)?;
+        let Some((turn, receipts)) = runtime.pool.collect_graph_check(check, objects)? else { return Ok(false); };
+        // The Pool released the observation duty, not its original cut.
+        // Reprice the suffix before spending that cut or waiting again.
+        self.phase = InstallPhase::Paid(receipts);
+        flush.current(runtime)?;
         let mut payment = match flush.quote(runtime, grant, self.parent + 1) {
             Ok(Some(payment)) => payment,
             Ok(None) if !turn.belongs_to(&self.host) => {
@@ -633,7 +630,8 @@ impl Drop for PendingVolumeInstall<'_> {
         match &mut self.phase {
             InstallPhase::Installing(body) => body.abort_volume(),
             InstallPhase::Selecting(checkpoint) => checkpoint.flight.abort(),
-            InstallPhase::Paid(_) | InstallPhase::Finished => (),
+            // The protected check owns the physical exclusion and its loan.
+            InstallPhase::Paid(_) | InstallPhase::Checking(_) | InstallPhase::Finished => (),
         }
     }
 }

@@ -80,7 +80,7 @@ impl Lane {
 
     fn allows(self, op: Op) -> bool {
         matches!((self, op),
-            (Self::Read | Self::Write | Self::Scrub | Self::Rebalance | Self::Trim, Op::Read)
+            (Self::Read | Self::Write | Self::Scrub | Self::Rebalance | Self::Trim | Self::Barrier, Op::Read)
             | (Self::Read, Op::Window | Op::Assemble | Op::WideRead)
             | (Self::WriteInput, Op::Prepare)
             | (Self::Write | Self::Scrub, Op::Install)
@@ -991,6 +991,10 @@ impl Offer {
 
     fn port(&self) -> &Port { &self.host.0.ports[self.lane as usize][self.index] }
 
+    pub(crate) fn reserved_by(&self, host: &HostIo) -> bool {
+        !self.posted && self.lane == Lane::Barrier && self.host.same_import(host)
+    }
+
     pub(crate) fn check_idle_barrier(&self) -> bool {
         if self.lane != Lane::Barrier || self.posted || self.host.lost() { return false; }
         if !matches!(idle_endpoint_open(self.port()), Ok(true)) {
@@ -1173,7 +1177,9 @@ impl Pending {
     }
 
     pub(crate) fn continue_barrier(self) -> io::Result<Offer> {
-        if self.op != Op::Sync || self.offer.lane != Lane::Barrier || !self.successful {
+        if !matches!(self.op, Op::Sync | Op::Read) || self.offer.lane != Lane::Barrier
+            || !self.successful || self.output.is_some() || self.offer.host.lost()
+        {
             return Err(invalid("barrier continuation needs its exact successful terminal"));
         }
         self.next_offer()

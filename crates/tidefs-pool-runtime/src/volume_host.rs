@@ -79,7 +79,7 @@ impl PoolVolume {
                 .is_some_and(|ranges| self.hosted_write_leaves_private(&ranges))
     }
 
-    pub(super) fn hosted_write_leaves_private(&self, ranges: &[VolumeLeafRange; 2]) -> bool {
+    fn hosted_write_leaves_private(&self, ranges: &[VolumeLeafRange; 2]) -> bool {
         self.root.map_root.is_none() || ranges.iter().all(|range| range.count == 0 || self.dirty_ranges.contains_key(&range.index))
     }
 

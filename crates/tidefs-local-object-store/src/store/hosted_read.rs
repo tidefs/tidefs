@@ -176,7 +176,7 @@ impl LocalObjectStore {
     /// pair on the same live member; this does not widen ordinary evidence.
     pub(crate) fn hosted_read_slots_available(&self) -> bool {
         let Some(reader) = &self.hosted_read_file else { return false; };
-        let parked = self.pool_raw_mutation_allowed.as_ref().is_some_and(|gate| gate.host_selecting());
+        let parked = self.pool_raw_mutation_allowed.as_ref().is_some_and(|gate| gate.changing_read_view());
         self.prepublication_append_start.is_none() && !self.raw_span_transition_uncertain
             && self.raw_receipt_selection.is_some_and(|selection| !selection.needs_repair())
             && if parked {
@@ -195,7 +195,7 @@ impl LocalObjectStore {
     /// a cached source. Ordinary proofs do not use this exception.
     pub(crate) fn hosted_selected_evidence(&self, key: ObjectKey) -> Option<(ObjectLocation, ObjectLocation)> {
         if !self.hosted_read_slots_available() { return None; }
-        if self.pool_raw_mutation_allowed.as_ref()?.host_selecting() {
+        if self.pool_raw_mutation_allowed.as_ref()?.changing_read_view() {
             return self.hosted_prior_evidence_locations(key);
         }
         let pair = self.raw_evidence_locations(key, crate::pool::placement_receipt_object_key(key))?;
@@ -282,7 +282,7 @@ impl RawReadSource {
             Err(TryLockError::Poisoned(_)) => return Err(invalid()),
         };
         if view.owner.transition_requires_reopen() { return Err(invalid()); }
-        let parked = view.owner.host_selecting();
+        let parked = view.owner.changing_read_view();
         let hold = match (&*cut, parked) {
             (MemberCut::Draft, _) | (MemberCut::Settled, true) => return Ok((HostedPair::Pending, None)),
             (MemberCut::Append(hold), true) => {
@@ -326,7 +326,7 @@ impl RawReadSource {
         let second = if matches!(first, HostedPair::Current(_)) { other.map(lookup) } else { None };
         if view.owner.transition_requires_reopen() { return Err(invalid()); }
         if hold.is_some_and(|hold| !hold.readable_at(epoch) || !view.owner.allows_mutation())
-            || view.owner.host_selecting() != parked || self.read_epoch() != epoch
+            || view.owner.changing_read_view() != parked || self.read_epoch() != epoch
         { return Ok((HostedPair::Pending, None)); }
         Ok((first, second))
     }
@@ -354,12 +354,33 @@ impl RawReadLease {
 }
 
 /// No member descriptor, mutable index or positioning authority.
-pub(crate) struct FrameBounds {
-    path: Arc<PathBuf>,
+pub(crate) struct FrameBounds<P = Arc<PathBuf>> {
+    path: P,
     data_end: u64,
 }
 
-impl FrameBounds {
+impl LocalObjectStore {
+    /// A publisher controls the entire cut, so it can borrow the path
+    /// during verification. The worker only receives the read-only loan.
+    pub(crate) fn checkpoint_view(&self, host: &crate::host_io::HostIo, key: ObjectKey, copy: ObjectKey)
+        -> Result<(&File, FrameBounds<&PathBuf>, Pair, [LeasedRawRecord; 2])>
+    {
+        let invalid = || StoreError::InvalidOptions { reason: "missing checkpoint member evidence" };
+        let data_end = self.raw_member_geometry.ok_or_else(invalid)?.data_end;
+        let payload = self.leased_raw_record(key).ok_or_else(invalid)?;
+        let receipt = self.leased_raw_record(copy).ok_or_else(invalid)?;
+        let pair = (payload.location, receipt.location);
+        let retired = self.retired_raw_births.read().map_err(|_| invalid())?;
+        if self.raw_span_transition_uncertain || self.raw_span.is_none() || !self.replicas.is_empty()
+            || pair.0.sequence >= pair.1.sequence || retired.contains(&pair.0.sequence)
+            || retired.contains(&pair.1.sequence) || pair.1.payload_len > 4096
+        { return Err(invalid()); }
+        let file = self.hosted_read_file.as_ref().ok_or_else(invalid)?.loan(host)?;
+        Ok((file, FrameBounds { path: &self.root, data_end }, pair, [payload, receipt]))
+    }
+}
+
+impl<P: std::ops::Deref<Target = PathBuf>> FrameBounds<P> {
     pub(crate) fn hosted_range(&self, at: ObjectLocation) -> Option<(u64, usize)> {
         checked_range(at, self.data_end)
     }
@@ -387,7 +408,7 @@ impl FrameBounds {
         }
         let (payload, mut trailer) = tail.split_at_checked(at.payload_len as usize).ok_or_else(invalid)?;
         verify_stored_record_tail(
-            &mut trailer, &self.path, at.segment_id, header, header_bytes, range, payload, Some(at),
+            &mut trailer, self.path.as_path(), at.segment_id, header, header_bytes, range, payload, Some(at),
         )?;
         if let Some(record) = selected { record.verify_payload(payload)?; }
         Ok((payload, header.payload_checksum))

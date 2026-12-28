@@ -15,6 +15,146 @@ pub enum CheckpointProtection {
     MirrorHandoff { predecessor: [u8; 32] },
 }
 
+/// One outstanding read against the publishing cut. The worker cannot
+/// choose either slot. The original turn, not a second reader registration,
+/// excludes reuse and pays for the receipt and payload together.
+#[derive(Clone, Copy)]
+struct Observation {
+    member: usize,
+    births: [(u64, u64); 2],
+}
+
+impl Observation {
+    fn positions(pair: super::host_record::Pair) -> [(u64, u64); 2] {
+        [pair.0, pair.1].map(|at| (at.record_offset, at.sequence))
+    }
+
+    fn post(pool: &Pool, host: &HostIo, offer: Offer, roster: &[usize], member: usize,
+        receipt: &PlacementReceipt) -> Result<(Self, Pending)>
+    {
+        let key = receipt.object_key;
+        if !offer.reserved_by(host) || !roster.contains(&member) || !pool.host_checkpoint_targets(receipt, roster)
+            || pool.pending_deletions.has_subject(key) || receipt.epoch != pool.placement_epoch
+            || receipt.generation > pool.reserved_placement_receipt_generation_through
+        { return Err(invalid("dependency lost its placement authority")); }
+        pool.refuse_unfinished_raw_mirror_retirement(key)?;
+        let store = pool.devices[member].store();
+        let (file, bounds, pair, _) = store.checkpoint_view(host, key, placement_receipt_object_key(key))?;
+        let [Some(payload), Some(wire)] = [pair.0, pair.1].map(|at| bounds.hosted_range(at))
+            else { return Err(invalid("checkpoint dependency outside member")); };
+        let read = offer.read(file, [payload, wire])
+            .map_err(|error| io_error("post checkpoint dependency", path(), error))?;
+        Ok((Self { member, births: Self::positions(pair) }, read))
+    }
+
+    fn verify(self, pool: &Pool, host: &HostIo, expected: &[u8], receipt: &PlacementReceipt,
+        image: &[u8]) -> Result<()>
+    {
+        let key = receipt.object_key;
+        let store = pool.devices[self.member].store();
+        let (_, bounds, pair, slots) = store.checkpoint_view(host, key, placement_receipt_object_key(key))?;
+        if Self::positions(pair) != self.births || pool.pending_deletions.has_subject(key) {
+            return Err(invalid("checkpoint dependency changed during verification"));
+        }
+        let (_, n) = bounds.hosted_range(pair.0).ok_or_else(|| invalid("checkpoint dependency outside member"))?;
+        let (bytes, wire, _) = super::host_record::verify_pair(&bounds, pair, n, image, Some((&slots[0], &slots[1])))?;
+        if bytes != expected || &decode_strict_receipt(wire, key)? != receipt {
+            return Err(invalid("checkpoint dependency differs from its submitted record"));
+        }
+        verify_detached_payload(bytes, receipt)
+    }
+}
+
+/// Pre-publication walk of an already installed graph. While reading,
+/// retain both the exact checkpoint ticket and the prior-file exclusion.
+/// No receipt is returned as permission to publish a different closure.
+#[must_use]
+pub struct PendingGraphCheck {
+    pending: Option<Pending>,
+    owner: Arc<RawMutationGate>,
+    host: HostIo,
+    turn: Option<CheckpointTurn>,
+    receipts: Vec<PlacementReceipt>,
+    index: usize,
+    check: Observation,
+}
+
+impl PendingGraphCheck {
+    pub fn readiness(&self) -> BorrowedFd<'_> {
+        self.pending.as_ref().expect("checkpoint verification is terminal").readiness()
+    }
+}
+
+impl Drop for PendingGraphCheck {
+    fn drop(&mut self) {
+        // An unaccounted loan has to revoke this import before releasing
+        // the exclusion. No selector has been sent by this walk.
+        if self.pending.as_ref().is_some_and(|p| !p.terminal()) {
+            self.owner.fence_transition();
+            self.host.disconnect();
+        }
+        if self.turn.is_some() { self.owner.finish_observation(); }
+    }
+}
+
+impl Pool {
+    pub fn post_graph_check(&self, turn: CheckpointTurn, receipts: Vec<PlacementReceipt>)
+        -> Result<PendingGraphCheck>
+    {
+        let error = || invalid("paid graph lost its checkpoint turn");
+        let host = turn.publication_host().ok_or_else(error)?.clone();
+        self.require_host(&host)?;
+        self.ensure_writable_owner("verify paid checkpoint graph")?;
+        if !self.has_host_checkpoint_layout(&[0]) || receipts.is_empty()
+            || receipts.len() > LocalObjectStore::MAX_RAW_BODY_OBJECTS
+            || receipts.iter().any(|receipt| self.raw_receipt_identity(IoClass::Data, receipt.object_key).is_none())
+        { return Err(error()); }
+        let offer = turn.take_barrier().ok_or_else(error)?;
+        let owner = Arc::clone(&self.raw_store_mutation_allowed);
+        if !owner.begin_observation() { return Err(error()); }
+        let (check, pending) = Observation::post(self, &host, offer, &[0], 0, &receipts[0])
+            .inspect_err(|_| owner.finish_observation())?;
+        Ok(PendingGraphCheck { pending: Some(pending), owner, host, turn: Some(turn), receipts, index: 0, check })
+    }
+
+    /// Advance at most one pair. Restoring the original offer does not
+    /// authorize selection; the semantic owner must validate and price the
+    /// remaining closure again under that very turn.
+    pub fn collect_graph_check(&self, job: &mut PendingGraphCheck, objects: &[(ObjectKey, Vec<u8>)])
+        -> Result<Option<(CheckpointTurn, Vec<PlacementReceipt>)>>
+    {
+        let error = || invalid("paid graph lost its installed dependencies");
+        if !Arc::ptr_eq(&self.raw_store_mutation_allowed, &job.owner) || !job.owner.observing()
+            || !job.owner.allows_mutation() || job.host.lost() || !self.has_host_checkpoint_layout(&[0])
+            || objects.len() != job.receipts.len()
+        { return Err(error()); }
+        let pending = job.pending.as_mut().ok_or_else(error)?;
+        match pending.poll().map_err(|e| io_error("collect checkpoint dependency", path(), e))? {
+            None => return Ok(None),
+            Some(Completion::Read(image)) => {
+                let (key, bytes) = &objects[job.index];
+                let receipt = &job.receipts[job.index];
+                if *key != receipt.object_key || receipt.epoch != self.placement_epoch { return Err(error()); }
+                job.check.verify(self, &job.host, bytes, receipt, &image)?;
+            }
+            Some(_) => return Err(error()),
+        }
+        let offer = job.pending.take().ok_or_else(error)?.continue_barrier()
+            .map_err(|e| io_error("advance paid checkpoint graph", path(), e))?;
+        job.index += 1;
+        if let Some(next) = job.receipts.get(job.index) {
+            let (check, pending) = Observation::post(self, &job.host, offer, &[0], 0, next)?;
+            job.check = check;
+            job.pending = Some(pending);
+            return Ok(None);
+        }
+        if !job.turn.as_mut().ok_or_else(error)?.restore_checked_barrier(offer) { return Err(error()); }
+        let turn = job.turn.take().ok_or_else(error)?;
+        job.owner.finish_observation();
+        Ok(Some((turn, std::mem::take(&mut job.receipts))))
+    }
+}
+
 struct ReusedDependency {
     bytes: Vec<u8>,
     receipt: PlacementReceipt,
@@ -38,6 +178,7 @@ struct PostedDerivative {
 #[derive(Clone, Copy)]
 enum Phase {
     Prepare(usize),
+    Recheck(usize, Observation),
     Select(usize),
     Handoff(usize),
     AwaitingDerivative,
@@ -96,6 +237,15 @@ impl PendingHostCheckpoint {
 
     fn current_turn(&self) -> bool {
         self.custody.as_ref().is_some_and(CheckpointCustody::current)
+    }
+
+    fn observe_reused(&mut self, pool: &Pool, row: usize, member: usize) -> Result<()> {
+        let offer = self.next_barrier()?;
+        let (check, pending) = Observation::post(pool, &self.host, offer, self.roster,
+            self.roster[member], &self.reused[row].receipt)?;
+        self.phase = Phase::Recheck(row, check);
+        self.pending = Some(pending);
+        Ok(())
     }
 
     fn next_barrier(&mut self) -> Result<Offer> {
@@ -296,8 +446,18 @@ impl Pool {
             { return Err(invalid("hosted checkpoint has overlapping physical names")); }
             match self.read_prepublication_input(IoClass::Data, dependency)? {
                 Some((current, receipt)) if current.as_slice() == bytes => {
-                    if mirror && !self.host_checkpoint_targets(&receipt, roster) { return Ok(None); }
+                    if !self.host_checkpoint_targets(&receipt, roster) || receipt.epoch != self.placement_epoch
+                        || receipt.generation > self.reserved_placement_receipt_generation_through
+                    { return Ok(None); }
                     if mirror { self.verify_host_mirror_dependency(&receipt, bytes, roster)?; }
+                    // Price the entire recheck before the prepare write.
+                    for &idx in roster {
+                        let store = self.devices[idx].store();
+                        let (_, bounds, pair, _) = store.checkpoint_view(host, dependency, placement_receipt_object_key(dependency))?;
+                        let [Some(payload), Some(wire)] = [pair.0, pair.1].map(|at| bounds.hosted_range(at))
+                            else { return Err(invalid("checkpoint dependency outside member")); };
+                        if payload.1.saturating_add(wire.1) > crate::host_io::MAX_IMAGE { return Ok(None); }
+                    }
                     reused.push(ReusedDependency { bytes: current, receipt });
                 }
                 Some(_) => return Err(StoreError::ImmutableKeyOccupied { key: dependency }),
@@ -424,7 +584,7 @@ impl Pool {
             job.abort();
             return Err(invalid("hosted canonical checkpoint belongs to a different Pool"));
         }
-        if !matches!(job.phase, Phase::Prepare(_) | Phase::Select(_) | Phase::Handoff(_)) {
+        if !matches!(job.phase, Phase::Prepare(_) | Phase::Recheck(..) | Phase::Select(_) | Phase::Handoff(_)) {
             return Err(invalid("hosted canonical checkpoint is already terminal"));
         }
         let result = self.advance_host_checkpoint(job);
@@ -446,9 +606,27 @@ impl Pool {
         { return Err(invalid("hosted canonical checkpoint lost its exact Pool turn")); }
         match job.pending.as_mut().ok_or_else(|| invalid("missing hosted canonical completion"))?.poll() {
             Ok(None) => return Ok(false),
-            Ok(Some(Completion::Done)) => {}
+            Ok(Some(Completion::Done)) if !matches!(job.phase, Phase::Recheck(..)) => {}
+            Ok(Some(Completion::Read(image))) => {
+                let Phase::Recheck(row, check) = job.phase else {
+                    return Err(invalid("unsolicited checkpoint dependency"));
+                };
+                let prior = &job.reused[row];
+                check.verify(self, &job.host, &prior.bytes, &prior.receipt, &image)?;
+            }
             Ok(Some(_)) => return Err(invalid("unexpected hosted canonical completion")),
             Err(error) => return Err(io_error("collect hosted canonical barrier", path(), error)),
+        }
+        // The outstanding read has no selector rights. Rejoin the full
+        // write set at each barrier and immediately before selection, not
+        // once per record (which would make a mixed closure quadratic).
+        if let Phase::Recheck(row, check) = job.phase {
+            let (row, member) = if check.member + 1 == job.roster.len() { (row + 1, 0) }
+                else { (row, check.member + 1) };
+            if row < job.reused.len() {
+                job.observe_reused(self, row, member)?;
+                return Ok(false);
+            }
         }
         if let Phase::Handoff(idx) = job.phase {
             self.validate_receipt_generation_high_water()?;
@@ -470,15 +648,12 @@ impl Pool {
         }
         let next = match job.phase {
             Phase::Prepare(idx) if idx + 1 < job.raw.len() => Some(Phase::Prepare(idx + 1)),
-            Phase::Prepare(_) => {
-                // Exact retries did not enter either image. Reobserve them
-                // before changing either member's normal choice.
-                for previous in &job.reused {
-                    if job.roster == [0, 1] {
-                        self.verify_host_mirror_dependency(&previous.receipt, &previous.bytes, job.roster)?;
-                    } else if !self.get_with_current_receipt(IoClass::Data, previous.receipt.object_key)?
-                        .is_some_and(|(bytes, receipt)| bytes == previous.bytes && receipt == previous.receipt)
-                    { return Err(invalid("hosted canonical checkpoint lost an exact reused dependency")); }
+            Phase::Prepare(_) | Phase::Recheck(..) => {
+                // Reused records are outside the prepared image. Only the
+                // last observation may fall through to selector issue.
+                if matches!(job.phase, Phase::Prepare(_)) && !job.reused.is_empty() {
+                    job.observe_reused(self, 0, 0)?;
+                    return Ok(false);
                 }
                 #[cfg(test)]
                 if std::mem::take(&mut self.fail_placement_receipt_verification_once) {

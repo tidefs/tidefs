@@ -25,7 +25,7 @@ pub use host_body::{BodyWindow, FileBodyWait, HostBodyRefill, PendingHostBody, P
 #[cfg(target_os = "linux")]
 mod host_checkpoint;
 #[cfg(target_os = "linux")]
-pub use host_checkpoint::{CheckpointProtection, PendingHostCheckpoint};
+pub use host_checkpoint::{CheckpointProtection, PendingGraphCheck, PendingHostCheckpoint};
 #[cfg(target_os = "linux")]
 mod host_record;
 #[cfg(target_os = "linux")]
@@ -21274,7 +21274,12 @@ impl Pool {
         {
             return None;
         }
-        let (payload, receipt) = self.raw_primary_store().hosted_prior_evidence_locations(key)?;
+        let member = self.raw_primary_store();
+        let (payload, receipt) = if self.raw_store_mutation_allowed.observing() {
+            member.hosted_selected_evidence(key)?
+        } else {
+            member.hosted_prior_evidence_locations(key)?
+        };
         Some(RawReceiptIdentity { member: self.device_guids[0], topology: self.placement_epoch, payload, receipt })
     }
 

@@ -44,6 +44,29 @@ Print Assumptions owner_required.
 Print Assumptions private_edit_possible.
 End VolumeSibling.
 
+(* The sibling ticket buys a specific overwrite, never a generic
+   filesystem mutation or an edit that requires a committed volume read.
+   Rechecking the same authority at reservation must allow zero growth. *)
+Module PrivateReservation.
+Inductive request := Overwrite (inode dirty credit : nat) | Change | Leaf (private : bool).
+Definition permit (bound : nat) (live : bool) (r : request) :=
+  if live then match r with
+  | Overwrite i d c => (i =? bound) && (d =? c)
+  | Change => false
+  | Leaf private => private
+  end else false.
+Theorem constrained n live i d c : permit n live (Overwrite i d c) = true <->
+  live = true /\ i = n /\ d = c.
+Proof.
+  destruct live; simpl; [rewrite andb_true_iff, !Nat.eqb_eq; tauto | intuition discriminate].
+Qed.
+Theorem no_escalation n live :
+  permit n live Change = false /\ permit n live (Leaf false) = false.
+Proof. destruct live; split; reflexivity. Qed.
+Print Assumptions constrained.
+Print Assumptions no_escalation.
+End PrivateReservation.
+
 Module MixedSuccessors.
 (* A volume can require more conversion workspace than a file writer.
    A probe must account for both already funded and proposed owners. *)

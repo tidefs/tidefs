@@ -7314,10 +7314,18 @@ impl PoolDatasetOwner {
 
     fn reserve_dataset_replacement(
         &self,
+        buffered: Option<InodeId>,
         requested_bytes: u64,
         replacement_credit_bytes: u64,
     ) -> Result<CapacityReservationHandle<'_>> {
-        self.ensure_mutation_allowed("reserve replacement filesystem capacity")?;
+        // A private buffer ticket cannot authorize a general mutation.
+        // The only narrower reservation is the exact replacement already
+        // checked by the buffered write, on that same inode under this owner.
+        const OP: &str = "reserve replacement filesystem capacity";
+        match buffered {
+            Some(id) if requested_bytes == replacement_credit_bytes => self.ensure_file_data_edit(id, OP)?,
+            _ => self.ensure_mutation_allowed(OP)?,
+        }
         if requested_bytes == 0 {
             return self
                 .dataset_capacity
@@ -16483,7 +16491,7 @@ impl PoolDatasetOwner {
             let admission = self.store.ensure_physical_capacity(content_bytes)
                 .map_err(|error| self.map_physical_capacity_error(error))
                 .and_then(|()| {
-                    self.reserve_dataset_replacement(content_bytes, replaced_reservation_bytes)
+                    self.reserve_dataset_replacement(None, content_bytes, replaced_reservation_bytes)
                         .map(CapacityReservationHandle::commit)
                 });
             if let Err(err) = admission {
@@ -17180,7 +17188,7 @@ impl PoolDatasetOwner {
         if physical_admit_bytes > 0 {
             let reservation_error = {
                 match self
-                    .reserve_dataset_replacement(physical_admit_bytes, replacement_credit_bytes)
+                    .reserve_dataset_replacement(Some(inode_id), physical_admit_bytes, replacement_credit_bytes)
                 {
                     Ok(handle) => {
                         // Immediately commit: reserved bytes become transient
@@ -17446,7 +17454,7 @@ impl PoolDatasetOwner {
                 .ensure_physical_capacity(physical_admit_bytes)
                 .map_err(|error| self.map_physical_capacity_error(error))?;
             let handle =
-                self.reserve_dataset_replacement(physical_admit_bytes, replacement_credit_bytes)?;
+                self.reserve_dataset_replacement(None, physical_admit_bytes, replacement_credit_bytes)?;
             handle.commit();
         }
 

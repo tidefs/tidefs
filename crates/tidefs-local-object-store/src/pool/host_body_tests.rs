@@ -1466,3 +1466,73 @@ fn file_port_refusal_changes_neither_frontier_nor_provider_custody() {
     await_worker(&body);
     assert_eq!(pool.collect_host_body(&mut body).unwrap().unwrap().object_key, parent);
 }
+
+#[test]
+#[ignore = "requires isolated Linux root and a running production tidefs-io provider"]
+fn canonical_reuse_must_observe_each_copy_before_first_choice() {
+    use std::os::fd::AsRawFd;
+    for (count, damage) in [(1u8, false), (2, false), (1, true), (2, true)] {
+        let (fixture, mut pool) = Fixture::with_members(count);
+        assert!(pool.warm_host_body(2 << 20).unwrap());
+        let host = fixture.host(&pool);
+        let dep = key(b"immutable dependency of two successive roots");
+        let data = b"shared row";
+        let mut prefix = pool.post_host_file_batch(&host, &[], dep, 1 << 20, |_| data.to_vec()).unwrap().unwrap();
+        let receipt = loop {
+            await_worker(&prefix);
+            if let Some(result) = pool.collect_host_body(&mut prefix).unwrap() { break result; }
+        };
+        drop(prefix);
+        let canonical = Pool::canonical_root_key();
+        let prior = pool.get_with_current_receipt(IoClass::Metadata, canonical).unwrap().unwrap();
+        let next = b"next root using the existing immutable pair";
+        let protection = if count == 1 { crate::pool::CheckpointProtection::Selected }
+            else { crate::pool::CheckpointProtection::MirrorInventory { predecessor: prior.1.payload_digest } };
+        let turn = host.transactions().try_checkpoint().unwrap();
+        let mut job = pool.post_host_checkpoint(&turn, protection, &[(dep, data)], next.len(), 1 << 20,
+            |_| next.to_vec()).unwrap().expect("funded raw checkpoint");
+        let fd = job.readiness().as_raw_fd();
+        // Both normal work lanes may be full. No resubmission or work
+        // from the foreground accounts is required to complete the cut.
+        let read = host.reserve(Lane::Read).unwrap().unwrap();
+        let write = host.reserve(Lane::Write).unwrap().unwrap();
+        let last = usize::from(count - 1);
+        let file = OpenOptions::new().read(true).write(true).open(&fixture.config.devices[last].path).unwrap();
+        let offset = pool.devices[last].store().location_of(placement_receipt_object_key(dep)).unwrap().payload_offset;
+        let mut saved = [0u8];
+        file.read_exact_at(&mut saved, offset).unwrap();
+        if damage {
+            // Corrupt only the final member *after* initial validation,
+            // before collecting prepare. The first choice is still withheld.
+            file.write_all_at(&[saved[0] ^ 1], offset).unwrap();
+            file.sync_data().unwrap();
+        }
+        for _ in 0..(2 * count - 1) {
+            await_completion(job.readiness());
+            assert!(!pool.collect_host_checkpoint(&mut job).unwrap());
+            assert_eq!(job.readiness().as_raw_fd(), fd);
+            assert!(host.reserve(Lane::Barrier).unwrap().is_none());
+        }
+        await_completion(job.readiness());
+        if damage {
+            assert!(pool.collect_host_checkpoint(&mut job).is_err());
+            assert!(pool.mutation_requires_reopen() && host.lost());
+            // Restore just the damaged prior byte for the cold selector check.
+            file.write_all_at(&saved, offset).unwrap();
+            file.sync_data().unwrap();
+        } else {
+            assert!(!pool.collect_host_checkpoint(&mut job).unwrap());
+            for i in 1..=count {
+                assert_eq!(job.readiness().as_raw_fd(), fd);
+                await_completion(job.readiness());
+                assert_eq!(pool.collect_host_checkpoint(&mut job).unwrap(), i == count);
+            }
+        }
+        drop((job, turn, read, write, host, pool));
+        let cold = fixture.reopen().unwrap();
+        let selected = cold.get_with_current_receipt(IoClass::Metadata, canonical).unwrap().unwrap();
+        if damage { assert_eq!(selected, prior); }
+        else { assert_eq!(selected.0.as_slice(), next); }
+        assert_eq!(cold.get_with_current_receipt(IoClass::Data, dep).unwrap().unwrap(), (data.to_vec(), receipt));
+    }
+}
