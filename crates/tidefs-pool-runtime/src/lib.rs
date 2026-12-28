@@ -28,7 +28,7 @@ mod hosted_repair;
 pub use hosted_repair::HostedRepair;
 pub use pending_payload::{PayloadCut, PayloadSeal, PayloadClaim, StagedFileCheckpoint};
 #[cfg(target_os = "linux")]
-pub use pending_payload::{DrainEdit, FileAdmission, FileDependencies, FileDrain, FileVersion};
+pub use pending_payload::{DrainEdit, FileAdmission, FileDependencies, FileDrain, FileDrainHandoff, FileVersion};
 use pending_payload::PendingPayload;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -11796,6 +11796,39 @@ mod tests {
                 .unwrap(),
             [3; 4096]
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn installed_file_hands_back_a_live_root_not_a_sync_or_an_abandoned_drain() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = runtime(dir.path());
+        pool.create_dataset_with_root(
+            "root", ROOT_DATASET_ID, DatasetType::Filesystem, Vec::new(),
+            DatasetFlags::NONE, SyncGuarantee::Local, 1, b"predecessor",
+        ).unwrap();
+        let dataset = *ROOT_DATASET_ID.as_bytes();
+        let paid = StagedFileCheckpoint::try_metadata_group(&pool).unwrap().unwrap();
+        let price = pool.pending_payload.total();
+        let before = pool.pool().raw_member_next_records();
+        let mut file = pool.payload_claim();
+        file.replace_filesystem(&pool, ROOT_DATASET_ID, 0, std::iter::empty(),
+            pool.canonical_root_append_cost() + 4096, false).unwrap();
+        let rows = std::iter::once(Some((FileVersion { inode: 9, birth: 1, version: 2, base: 1 }, &file)));
+        let mut drain = pool.begin_file_drain(dataset, None, rows).unwrap().unwrap();
+        let body = file.into_staged_checkpoint();
+        drain.record_join(13, 0, 1);
+        assert!(!drain.handoff(dataset, FileDrainHandoff::Open { group: 13, checkpoint: &body }));
+        drop(body);
+        assert!(!drain.handoff(dataset, FileDrainHandoff::Open { group: 14, checkpoint: &paid }));
+        assert!(drain.handoff(dataset, FileDrainHandoff::Open { group: 13, checkpoint: &paid }));
+        drop(drain);
+        assert_eq!(pool.file_dependencies().abandoned_drain(), None);
+        assert!(pool.file_dependencies().permits(dataset, None));
+        assert_eq!(pool.pending_payload.total(), price);
+        assert_eq!(pool.pool().raw_member_next_records(), before);
+        drop(paid);
+        assert_eq!(pool.pending_payload.total(), 0);
     }
 
     #[cfg(target_os = "linux")]

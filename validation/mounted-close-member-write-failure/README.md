@@ -299,13 +299,14 @@ barrier. The original operation and the younger sync must fail with
 
 ### A new name and its times share a paid root
 
-`hold-batch-file` creates a regular file, refuses a duplicate, writes its
-bytes, sets explicit times and closes it. A second empty file joins the
-same group. Check the original selectors after each operation, read the
-first file and verify that the host worker installed its content. Hold the
-next member barrier. An `fsync` on the second file must not return before
-the entire group selects. Kill the owner without closing the second file;
-check both inode numbers, exact timestamps and bytes after cold import.
+`hold-batch-file` writes, timestamps and closes two new regular files in
+one paid group. An immediate sync after the first file could hide a leaked
+drain. The second file must make progress before publication. Refuse a
+duplicate create, then add an empty file. Check the original selectors
+after each operation, verify both bodies on the member and hold the next
+barrier after the marked body. Syncing the empty file must wait for the
+whole group. Kill the owner without closing the empty file and check all
+three inode numbers, exact timestamps and bytes after cold import.
 
 Use `hold-batch-directory` for a directory sync, `hold-batch-sync` for
 an `O_SYNC` create, and `hold-batch-pressure` for a stream of empty creates

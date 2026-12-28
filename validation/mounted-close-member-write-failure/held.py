@@ -517,7 +517,7 @@ def rejected(call, errors):
 
 
 def batch_test():
-    # Keep the first content barrier, then hold the next member sync.
+    # Keep the marked content barrier, then hold the next member sync.
     # No unrelated fd can cause FLUSH in the sampler (forked above).
     records = Path(work) / 'batch.json'
     surviving = stage not in {'hold-batch-cut', 'hold-batch-error'}
@@ -530,9 +530,9 @@ def batch_test():
             path = root / name
             st = path.stat()
             assert (st.st_ino, st.st_mode & 0o777, st.st_nlink) == (inode, 0o600, 1)
-            if name == 'new':
+            if name in ('new', 'first'):
                 assert (st.st_atime_ns, st.st_mtime_ns) == new_time, (st, new_time)
-                assert path.read_bytes() == updates['older']
+                assert path.read_bytes() == updates['older' if name == 'new' else 'younger']
             else:
                 assert path.read_bytes() == b''
         print('cold recovery:', stage, sorted(expected), flush=True)
@@ -571,6 +571,16 @@ def batch_test():
             assert not arrived.exists() and choices(raw_fd) == before, call
             return result
 
+        # A single successful install followed immediately by fsync can
+        # hide a leaked drain: the explicit barrier pays the same debt.
+        # Require a second data-bearing edit in the same open group. Only
+        # its content carries the injector marker. No timing assumption.
+        repeat = stage == 'hold-batch-file'
+        if repeat:
+            first = unselected(create_one, 'first')
+            assert unselected(os.pwrite, first, updates['younger'], 0) == len(updates['younger'])
+            unselected(lambda: os.utime(first, ns=new_time))
+            unselected(os.close, first)
         handle = unselected(create_one, 'new')
         try:
             unselected(create_one, 'new')
@@ -578,21 +588,24 @@ def batch_test():
             pass
         else:
             raise AssertionError('accepted duplicate create')
-        assert os.pwrite(handle, updates['older'], 0) == len(updates['older'])
+        assert unselected(os.pwrite, handle, updates['older'], 0) == len(updates['older'])
         assert os.pread(handle, 4096, 0) == updates['older']
         unselected(lambda: os.utime(handle, ns=new_time))
         assert os.fstat(handle).st_mtime_ns == new_time[1]
         unselected(os.close, handle)
         empty = unselected(create_one, 'empty')
-        assert identities['empty'] != identities['new']
+        assert len(set(identities.values())) == len(identities)
         after = status()['lanes']
         # The fresh singleton body takes the combined prefix route,
         # not a disjoint Install followed by a separate barrier.
-        assert after['write_input']['terminal'] == 1, after
-        assert after['barrier']['terminal'] == 1 and not after['barrier']['held'], after
+        bodies = 2 if repeat else 1
+        assert after['write_input']['terminal'] == bodies, after
+        assert after['barrier']['terminal'] == bodies and not after['barrier']['held'], after
         assert after['write']['install_terminal'] == 0, after
         with mmap.mmap(raw_fd, 0, access=mmap.ACCESS_READ) as media:
             assert media.find(updates['older']) >= 0, 'missing sealed body'
+            if repeat:
+                assert media.find(updates['younger']) >= 0, 'missing first sealed body'
         if stage != 'hold-batch-cut':
             if stage == 'hold-batch-sync':
                 future = clients.submit(create_one, 'sync', os.O_SYNC)

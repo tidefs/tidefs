@@ -382,6 +382,17 @@ posting. Release the lease only on selection handoff or terminal drop;
 never by scanning pending protocol replies. The numeric ID is local to the
 dataset. A drain on another dataset does not bar the same number here.
 
+Joining a body spends its placement. The Pool's drain ticket now owes a
+publication handoff, even if the request disappears. A covering completed
+barrier, an issued publisher for that group, or the same open group's
+live root and preparation grant can accept that duty. Only the first
+proves durability. For example, a newly created file can acquire explicit
+times after its bytes reach the member but before the name is selected.
+The name, data and times still belong to the same charged transaction.
+Dropping that successful request must not tell the manager to sync a
+supposedly abandoned drain. An interrupted handoff still leaves a duty
+in the original slot. An uncertain transfer fences the import.
+
 The publisher takes the candidate by value. A pre-transfer refusal returns
 that value. Once posted, only its completion owns the successor; neither
 engine submits a second candidate at join. A finalization error leaves an

@@ -32,13 +32,35 @@ impl Target {
         })
     }
 
-    fn select(&self, owner: &SharedPoolDatasetOwner, turn: CheckpointTurn, drain: Option<&Drain>) -> Reply<HostedStep<Selection>> {
-        match *self {
-            Self::Rename(ref edit) => owner.select_rename(edit, turn, drain),
-            Self::Metadata(ref edit) => owner.select_metadata(edit, turn, drain),
-            Self::File(inode, datasync) => owner.select_file_sync(inode, datasync, turn, drain),
-            Self::Namespace(directory) => owner.select_namespace_sync(directory, turn, drain),
-        }
+    /// Initial dispatch and resumed drains both hold the original admission
+    /// turn and the selected dataset. Do not release and reacquire the owner
+    /// between checking the dependency set and applying the operation.
+    fn select(&self, carrier: &SharedPoolDatasetOwner, mut owner: PoolOwnerTurn<'_>,
+        turn: CheckpointTurn, mut drain: Option<&mut FileDrain>) -> Reply<HostedStep<Selection>>
+    {
+        let host = carrier.host_io().filter(|host| turn.belongs_to(host)).ok_or(Errno::EIO)?;
+        let step = match *self {
+            Self::Rename(ref edit) => carrier.select_rename(&mut owner, edit, &turn, drain.as_deref_mut())?,
+            Self::Metadata(ref edit) => carrier.select_metadata(&mut owner, edit, host, &turn, drain.as_deref_mut())?,
+            Self::File(inode, datasync) => carrier.select_file_sync(owner, inode, datasync, &turn, drain.as_deref_mut())?,
+            Self::Namespace(directory) => carrier.select_namespace_sync(&mut owner, directory, &turn, drain.as_deref_mut())?,
+        };
+        Ok(match step {
+            HostedStep::Complete => HostedStep::Complete,
+            HostedStep::Busy => HostedStep::Busy,
+            HostedStep::Pending(flight) => {
+                let group = flight.cut.schedule.current_commit_group().0;
+                let selection = Selection { owner: carrier.clone(), flight: Some(flight), _turn: turn };
+                if let Some(drain) = drain {
+                    // After issue exactly this flight owns completion or
+                    // fencing. Even a failed handoff drops it through revoke.
+                    if !drain.handoff(carrier.dataset, FileDrainHandoff::Publishing(group)) {
+                        return Err(Errno::EIO);
+                    }
+                }
+                HostedStep::Pending(selection)
+            }
+        })
     }
 }
 
@@ -61,7 +83,6 @@ pub(crate) struct Drain {
     waiters: SyncGate,
     files: tidefs_pool_runtime::FileDrain,
     next: usize,
-    owes_root: std::sync::atomic::AtomicBool,
 }
 
 #[derive(PartialEq, Eq)]
@@ -115,11 +136,6 @@ impl Drain {
         })
     }
 
-    pub(super) fn ready_tail(&self, owner: &PoolDatasetOwner) -> Option<InodeId> {
-        if !self.files.ready_prefix() { return None; }
-        owner.filesystem.write_buffers.keys().next().copied()
-    }
-
     pub(crate) fn body_turn(&self) -> (&DrainStamp, &tidefs_pool_runtime::FileDrain) {
         (&self.stamp, &self.files)
     }
@@ -138,15 +154,6 @@ impl Drain {
         let ticket = self.files.ticket(&owner.store, owner.filesystem.mounted_dataset_id).ok_or(Errno::EIO)?;
         owner.file_drain_ticket = Some(crate::FileDrainAccess::Materialize(ticket));
         Ok(())
-    }
-
-    pub(super) fn observe_guarded_barrier(&self, owner: &PoolDatasetOwner) {
-        if owner.filesystem.mounted_dataset_id == self.stamp.dataset
-            && owner.filesystem.commit_group.last_commit_log.as_ref()
-                .is_some_and(|log| log.commit_group.0 >= self.stamp.group)
-        {
-            self.owes_root.store(false, std::sync::atomic::Ordering::Release);
-        }
     }
 
     fn validate(&self, owner: &PoolDatasetOwner) -> Reply<()> {
@@ -404,11 +411,10 @@ impl SharedPoolDatasetOwner {
             // An install cannot consume its own exclusive selector ticket.
             // Reacquire one only when the closure is ready to publish.
             drop(turn);
-            let drain = Drain { owner: self.clone(), target, files, stamp, waiters, next: 0, pending: None, awaiting_group_port: None, owes_root: std::sync::atomic::AtomicBool::new(false) };
+            let drain = Drain { owner: self.clone(), target, files, stamp, waiters, next: 0, pending: None, awaiting_group_port: None };
             return Ok(HostedStep::Pending(HostedSync(Progress::Drain(Box::new(drain)))));
         }
-        drop(owner);
-        Ok(match target.select(self, turn, None)? {
+        Ok(match target.select(self, owner, turn, None)? {
             HostedStep::Pending(work) => HostedStep::Pending(HostedSync(Progress::Selecting(work))),
             HostedStep::Busy => HostedStep::Busy,
             HostedStep::Complete => HostedStep::Complete,
@@ -468,11 +474,14 @@ impl HostedSync {
         let Some(turn) = host.transactions().try_checkpoint() else {
             return if host.lost() { Err(Errno::EIO) } else { Ok(HostedStep::Busy) };
         };
-        match drain.target.select(&drain.owner, turn, Some(drain))? {
+        let mut owner = match drain.owner.try_borrow_checked() {
+            Ok(guard) => guard.owner,
+            Err(Errno::EBUSY) => return Ok(HostedStep::Busy),
+            Err(errno) => return Err(errno),
+        };
+        drain.bind_selection(&mut owner)?;
+        match drain.target.select(&drain.owner, owner, turn, Some(&mut drain.files))? {
             HostedStep::Pending(work) => {
-                // The posted selector now owns either verified publication
-                // or fencing, including if its requester abandons delivery.
-                drain.owes_root.store(false, std::sync::atomic::Ordering::Release);
                 self.0 = Progress::Selecting(work);
                 Ok(HostedStep::Pending(()))
             }
@@ -552,8 +561,7 @@ impl Drain {
             };
             self.pending = None;
             if joined {
-                self.files.record_join(self.next, count);
-                self.owes_root.store(true, std::sync::atomic::Ordering::Release);
+                self.files.record_join(self.stamp.group, self.next, count);
             }
             self.next += count;
         }
@@ -624,9 +632,6 @@ impl Drop for Drain {
             self.waiters.fence();
         }
         drop(pending);
-        if self.owes_root.load(std::sync::atomic::Ordering::Acquire) && !self.owner.dependencies.fenced() {
-            self.files.retain_publication_on_drop(self.stamp.group);
-        }
     }
 }
 

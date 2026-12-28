@@ -16,13 +16,48 @@ Theorem no_replacement claim other version live :
   observed (Waiting claim version) (Some other) live = true -> claim = other.
 Proof. simpl. rewrite andb_true_iff, Nat.eqb_eq. intuition. Qed.
 
-Inductive duty := Unstarted | Owed | Verified.
-Definition join (_ : duty) := Owed.
-Definition abandon (d : duty) := d.
-Definition complete (_ : duty) := Verified.
+(* Installing a row spends its placement. Only the drain still holding
+   the duty at destruction must leave work for the management thread.
+   Returning work to a paid open group does not make it durable. *)
+Inductive duty := Unstarted | Owed | OpenGroup | Publisher | Verified.
+Inductive evidence := Interrupted | Paid (import dataset epoch : nat) (root : bool)
+  | Posted (dataset epoch : nat) | Finished (dataset through : nat).
+Definition transfer (pool ds group : nat) (e : evidence) :=
+  match e with
+  | Interrupted => Owed
+  | Paid i d g r => if (pool =? i) && (ds =? d) && (group =? g) && r
+                    then OpenGroup else Owed
+  | Posted d g => if (ds =? d) && (group =? g) then Publisher else Owed
+  | Finished d g => if (ds =? d) && (group <=? g) then Verified else Owed
+  end.
 
-Theorem abandon_after_join d : abandon (join d) = Owed.
+Theorem abandon_after_join pool ds group : transfer pool ds group Interrupted = Owed.
 Proof. reflexivity. Qed.
+
+Theorem accepted_is_still_volatile pool ds group :
+  transfer pool ds group (Paid pool ds group true) = OpenGroup.
+Proof. unfold transfer. rewrite !Nat.eqb_refl. reflexivity. Qed.
+
+Theorem only_same_funded_group pool ds group i d g r :
+  transfer pool ds group (Paid i d g r) <> Owed ->
+  pool = i /\ ds = d /\ group = g /\ r = true.
+Proof.
+  unfold transfer. destruct ((pool =? i) && (ds =? d) && (group =? g) && r) eqn:E.
+  - rewrite !andb_true_iff, !Nat.eqb_eq in E. intuition.
+  - intuition.
+Qed.
+
+Theorem only_covering_barrier pool ds group e :
+  transfer pool ds group e = Verified ->
+  exists g, e = Finished ds g /\ group <= g.
+Proof.
+  destruct e as [|i d g r|d g|d g]; simpl; try discriminate.
+  - destruct ((pool =? i) && (ds =? d) && (group =? g) && r); discriminate.
+  - destruct ((ds =? d) && (group =? g)); discriminate.
+  - destruct ((ds =? d) && (group <=? g)) eqn:E; try discriminate.
+    rewrite andb_true_iff, Nat.eqb_eq, Nat.leb_le in E.
+    destruct E as [-> H]. exists g. auto.
+Qed.
 
 (* The executor must possess the same dataset turn as the active drain. *)
 Definition allowed (active offered : option nat) :=

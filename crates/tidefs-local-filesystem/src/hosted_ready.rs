@@ -328,7 +328,7 @@ impl PoolDatasetOwner {
             self.abandon_hosted_checkpoint();
             return Err(FileSystemError::MutationRequiresReopen { operation: "restore forced close group" });
         }
-        self.issue_local_barrier(FilesystemCut::live(turn), Boundary::Forced)
+        self.issue_local_barrier(FilesystemCut::live(turn), Boundary::Forced, None)
     }
 
     fn post_prefix(&mut self, turn: &CheckpointTurn, prefix: Prefix, held: Option<InodeId>)
@@ -350,7 +350,7 @@ impl PoolDatasetOwner {
                 }
                 Prefix::Forced(_) => Boundary::Forced,
             };
-            self.issue_local_barrier(FilesystemCut::projected(turn), boundary)
+            self.issue_local_barrier(FilesystemCut::projected(turn), boundary, None)
         })();
         if let Some(prior) = parked {
             let posted = result.as_mut().ok().and_then(Option::as_deref_mut);

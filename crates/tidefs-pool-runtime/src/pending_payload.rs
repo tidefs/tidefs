@@ -656,6 +656,15 @@ impl FileDependencies {
     }
 }
 
+/// Where a spent placement went. Merely returning from an operation
+/// does not prove that anybody took over its publication obligation.
+#[cfg(target_os = "linux")]
+pub enum FileDrainHandoff<'a> {
+    Open { group: u64, checkpoint: &'a StagedFileCheckpoint },
+    Publishing(u64),
+    SyncedThrough(u64),
+}
+
 /// Non-cloneable custody. No removal or reuse of the slot is possible
 /// until handoff to the selector, cancellation or terminal failure.
 #[cfg(target_os = "linux")]
@@ -676,10 +685,25 @@ impl FileDrain {
             .then_some(self.ticket)
     }
 
-    /// Leave the spent group's obligation in its existing slot. No new
-    /// memory allocation or filesystem-owner lock is needed on cancellation.
-    pub fn retain_publication_on_drop(&mut self, group: u64) {
-        self.publish_on_drop = Some(group);
+    /// Only the live ticket can release this duty. It stays armed across
+    /// waits, errors and cancellation. An open group must still hold the
+    /// original import's root and preparation grant; a converted payload
+    /// claim cannot pay for it. No such transfer counts as a sync.
+    #[must_use]
+    pub fn handoff(&mut self, dataset: [u8; 16], to: FileDrainHandoff<'_>) -> bool {
+        if self.dataset != dataset { return false; }
+        let Some(owed) = self.publish_on_drop else { return true; };
+        let covered = match to {
+            FileDrainHandoff::Open { group, checkpoint } => {
+                group == owed && dataset == *super::ROOT_DATASET_ID.as_bytes()
+                    && Arc::ptr_eq(&self.cut.import, &checkpoint.0.owner)
+                    && checkpoint.funds_metadata_group()
+            }
+            FileDrainHandoff::Publishing(group) => owed == group,
+            FileDrainHandoff::SyncedThrough(through) => owed <= through,
+        };
+        if covered { self.publish_on_drop = None; }
+        covered
     }
 
     /// One member operation has actually posted or returned. This is
@@ -707,7 +731,8 @@ impl FileDrain {
 
     /// Only ordered collection can mark a row joined. A missing live
     /// claim on its own is not evidence that the file was materialized.
-    pub fn record_join(&mut self, start: usize, count: usize) {
+    pub fn record_join(&mut self, group: u64, start: usize, count: usize) {
+        assert_eq!(*self.publish_on_drop.get_or_insert(group), group);
         for row in &mut self.rows[start..start + count] { row.joined = true; }
     }
 
@@ -757,7 +782,11 @@ impl Drop for FileDrain {
     fn drop(&mut self) {
         let mut ledger = self.cut.import.lock();
         let slot = &mut ledger.drains[self.slot];
-        if let Some(group) = self.publish_on_drop {
+        // The entire import is already unusable after a fence. Never
+        // turn a lost provider or publisher into a retryable sync.
+        if let Some(group) = self.publish_on_drop.filter(|_| {
+            !self.cut.import.1.load(std::sync::atomic::Ordering::Acquire)
+        }) {
             let abandoned = slot.as_mut().expect("live drain slot");
             abandoned.abandoned_group = Some(group);
             abandoned.tail = None;
@@ -1127,7 +1156,9 @@ impl StagedFileCheckpoint {
     /// A converted body always relinquishes all fixed bytes. Only this
     /// second kind of debit can authorize an open namespace group.
     #[cfg(target_os = "linux")]
-    pub fn funds_metadata_group(&self) -> bool { self.0.fixed != 0 }
+    pub fn funds_metadata_group(&self) -> bool {
+        self.0.rooted && !self.0.volume && self.0.fixed != 0
+    }
 
     /// Replace the placeholder with the actual plan for one exclusive turn.
     /// Restore it on return, including on refusal or unwinding.
@@ -1169,13 +1200,18 @@ mod drain_custody_tests {
         import.lock().drains[0] = Some(Draining { dataset, ticket: 7, placement: None, tail: None, abandoned_group: None });
         let mut drain = FileDrain {
             cut: PayloadCut { import, through: 0 }, dataset, slot: 0, ticket: 7,
-            publish_on_drop: None, rows: Vec::new().into_boxed_slice(),
+            publish_on_drop: None, rows: Box::new([DrainRow {
+                file: FileVersion { inode: 9, birth: 1, version: 2, base: 1 }, revision: NonZeroU64::MIN, joined: false,
+            }]),
         };
         assert!(!deps.permits(dataset, None));
         assert!(!deps.permits(dataset, Some(6)));
         assert!(deps.permits(dataset, Some(7)));
         assert!(deps.permits([2; 16], None));
-        drain.retain_publication_on_drop(13);
+        drain.record_join(13, 0, 1);
+        assert!(!drain.handoff(dataset, FileDrainHandoff::Publishing(14)));
+        assert!(!drain.handoff([2; 16], FileDrainHandoff::SyncedThrough(13)));
+        assert!(!drain.handoff(dataset, FileDrainHandoff::SyncedThrough(12)));
         drop(drain);
         assert!(!deps.materializing(dataset));
         assert_eq!(deps.abandoned_drain(), Some((dataset, 13)));
