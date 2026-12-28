@@ -833,3 +833,24 @@ Proof. destruct d; simpl; intuition discriminate. Qed.
 Print Assumptions observe_only.
 Print Assumptions no_foreign_release.
 End ObservationDuty.
+
+(* Promotion consumes a guarded dispatch under uninterrupted exclusion.
+   No read of an advisory busy flag confers either capability. *)
+Module EditTurn.
+Inductive state := Idle | Guard (owner port : nat) | Publishing (owner port : nat).
+Definition promote s owner (live : bool) :=
+  match s with
+  | Guard stamp offer => if live && Nat.eqb stamp owner then Some (Publishing stamp offer) else None
+  | _ => None
+  end.
+Theorem exact_conversion s o h t : promote s o h = Some t ->
+  h = true /\ exists p, s = Guard o p /\ t = Publishing o p.
+Proof.
+  destruct s as [|i p|i p]; simpl; try discriminate.
+  destruct (h && (i =? o)) eqn:E; try discriminate.
+  apply andb_true_iff in E. destruct E as [-> E]. apply Nat.eqb_eq in E.
+  intros H. inversion H. subst. split; [reflexivity|]. exists p. auto.
+Qed.
+Theorem no_second_conversion s o h t o' h' : promote s o h = Some t -> promote t o' h' = None.
+Proof. intros H. destruct (exact_conversion s o h t H) as [_ [p [_ ->]]]. reflexivity. Qed.
+End EditTurn.

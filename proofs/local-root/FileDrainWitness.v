@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Arith Bool.
+From Stdlib Require Import Arith Bool List.
 
 Inductive row := Waiting (revision version : nat) | Joined (version : nat).
 Definition observed (r : row) (claim : option nat) (version : nat) :=
@@ -18,41 +18,33 @@ Proof. simpl. rewrite andb_true_iff, Nat.eqb_eq. intuition. Qed.
 
 (* Installing a row spends its placement. Only the drain still holding
    the duty at destruction must leave work for the management thread.
-   Returning work to a paid open group does not make it durable. *)
-Inductive duty := Unstarted | Owed | OpenGroup | Publisher | Verified.
-Inductive evidence := Interrupted | Paid (import dataset epoch : nat) (root : bool)
-  | Posted (dataset epoch : nat) | Finished (dataset through : nat).
-Definition transfer (pool ds group : nat) (e : evidence) :=
+   A private edit never issues a drain. Once a placement has been
+   spent, an open group's grant is no longer a handoff. *)
+Inductive duty := Owed | Publisher | Verified.
+Inductive evidence := Interrupted | Posted (dataset epoch : nat) | Finished (dataset through : nat).
+Definition transfer (ds group : nat) (e : evidence) :=
   match e with
   | Interrupted => Owed
-  | Paid i d g r => if (pool =? i) && (ds =? d) && (group =? g) && r
-                    then OpenGroup else Owed
   | Posted d g => if (ds =? d) && (group =? g) then Publisher else Owed
   | Finished d g => if (ds =? d) && (group <=? g) then Verified else Owed
   end.
 
-Theorem abandon_after_join pool ds group : transfer pool ds group Interrupted = Owed.
+Theorem abandon_after_join ds group : transfer ds group Interrupted = Owed.
 Proof. reflexivity. Qed.
 
-Theorem accepted_is_still_volatile pool ds group :
-  transfer pool ds group (Paid pool ds group true) = OpenGroup.
-Proof. unfold transfer. rewrite !Nat.eqb_refl. reflexivity. Qed.
-
-Theorem only_same_funded_group pool ds group i d g r :
-  transfer pool ds group (Paid i d g r) <> Owed ->
-  pool = i /\ ds = d /\ group = g /\ r = true.
+Theorem only_same_publisher ds group d g :
+  transfer ds group (Posted d g) <> Owed -> ds = d /\ group = g.
 Proof.
-  unfold transfer. destruct ((pool =? i) && (ds =? d) && (group =? g) && r) eqn:E.
-  - rewrite !andb_true_iff, !Nat.eqb_eq in E. intuition.
+  unfold transfer. destruct ((ds =? d) && (group =? g)) eqn:E.
+  - rewrite andb_true_iff, !Nat.eqb_eq in E. intuition.
   - intuition.
 Qed.
 
-Theorem only_covering_barrier pool ds group e :
-  transfer pool ds group e = Verified ->
+Theorem only_covering_barrier ds group e :
+  transfer ds group e = Verified ->
   exists g, e = Finished ds g /\ group <= g.
 Proof.
-  destruct e as [|i d g r|d g|d g]; simpl; try discriminate.
-  - destruct ((pool =? i) && (ds =? d) && (group =? g) && r); discriminate.
+  destruct e as [|d g|d g]; simpl; try discriminate.
   - destruct ((ds =? d) && (group =? g)); discriminate.
   - destruct ((ds =? d) && (group <=? g)) eqn:E; try discriminate.
     rewrite andb_true_iff, Nat.eqb_eq, Nat.leb_le in E.
@@ -79,3 +71,34 @@ Inductive settlement := Refused | Obsolete | Bound | Lost.
 Definition may_retry_old result := match result with Refused => true | _ => false end.
 Theorem failed_binding_is_not_refusal : may_retry_old Lost = false.
 Proof. reflexivity. Qed.
+
+(* Decide the reply requirement before touching open bodies. Birth means
+   absent in the common undo base, not simply a dirty or cached inode. *)
+Module OpenEdits.
+Record debt := Debt { birth : bool; debit : bool; version : nat }.
+Definition covered d := birth d && debit d.
+Inductive route := KeepOpen | NeedRoot.
+Definition decide (ordinary paid room : bool) (live : list debt) :=
+  if ordinary && paid && room && forallb covered live then KeepOpen else NeedRoot.
+Theorem private_requires_each o p r live : decide o p r live = KeepOpen ->
+  o = true /\ p = true /\ r = true /\
+  forall d, In d live -> birth d = true /\ debit d = true.
+Proof.
+  unfold decide. destruct (o && p && r && forallb covered live) eqn:E; try discriminate.
+  repeat rewrite andb_true_iff in E. destruct E as [[[A B] C] D].
+  intros _. split; [exact A|]. split; [exact B|]. split; [exact C|].
+  intros d H. apply andb_true_iff. exact (proj1 (forallb_forall covered live) D d H).
+Qed.
+Definition stage (path : route) (live : list debt) :=
+  match path with KeepOpen => (live, nil) | NeedRoot => (nil, live) end.
+Theorem private_keeps_close_debt o p r live : decide o p r live = KeepOpen ->
+  stage (decide o p r live) live = (live, nil).
+Proof. intros ->. reflexivity. Qed.
+Theorem cannot_skip_older o p r live d : In d live -> birth d = false ->
+  stage (decide o p r live) live = (nil, live).
+Proof.
+  intros H B. destruct (decide o p r live) eqn:E; [|reflexivity].
+  destruct (private_requires_each o p r live E) as [_ [_ [_ D]]].
+  destruct (D d H) as [A _]. congruence.
+Qed.
+End OpenEdits.

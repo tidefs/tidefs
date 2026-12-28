@@ -659,8 +659,7 @@ impl FileDependencies {
 /// Where a spent placement went. Merely returning from an operation
 /// does not prove that anybody took over its publication obligation.
 #[cfg(target_os = "linux")]
-pub enum FileDrainHandoff<'a> {
-    Open { group: u64, checkpoint: &'a StagedFileCheckpoint },
+pub enum FileDrainHandoff {
     Publishing(u64),
     SyncedThrough(u64),
 }
@@ -686,19 +685,13 @@ impl FileDrain {
     }
 
     /// Only the live ticket can release this duty. It stays armed across
-    /// waits, errors and cancellation. An open group must still hold the
-    /// original import's root and preparation grant; a converted payload
-    /// claim cannot pay for it. No such transfer counts as a sync.
+    /// waits, errors and cancellation. The admission decision to leave
+    /// dirty data in the open group must precede any placement.
     #[must_use]
-    pub fn handoff(&mut self, dataset: [u8; 16], to: FileDrainHandoff<'_>) -> bool {
+    pub fn handoff(&mut self, dataset: [u8; 16], to: FileDrainHandoff) -> bool {
         if self.dataset != dataset { return false; }
         let Some(owed) = self.publish_on_drop else { return true; };
         let covered = match to {
-            FileDrainHandoff::Open { group, checkpoint } => {
-                group == owed && dataset == *super::ROOT_DATASET_ID.as_bytes()
-                    && Arc::ptr_eq(&self.cut.import, &checkpoint.0.owner)
-                    && checkpoint.funds_metadata_group()
-            }
             FileDrainHandoff::Publishing(group) => owed == group,
             FileDrainHandoff::SyncedThrough(through) => owed <= through,
         };
@@ -1122,6 +1115,30 @@ impl Drop for PayloadClaim {
 pub struct StagedFileCheckpoint(PayloadClaim);
 
 impl StagedFileCheckpoint {
+    /// A namespace grant never pays for a buffered body. Inspect the
+    /// borrowed live rows under the same ledger cut, without detaching
+    /// any credit or allocating a drain. The dataset checks the births.
+    /// Iterate only resident claims; the iterator must not reenter the ledger.
+    #[cfg(target_os = "linux")]
+    pub fn covers_open_files<'a>(&self, runtime: &PoolRuntime, dataset: [u8; 16],
+        files: impl Iterator<Item = &'a PayloadClaim>) -> bool
+    {
+        if dataset != *super::ROOT_DATASET_ID.as_bytes() || !self.funds_metadata_group()
+            || !Arc::ptr_eq(&runtime.pending_payload, &self.0.owner) || !runtime.publisher.idle()
+        { return false; }
+        let ledger = self.0.owner.lock();
+        if ledger.staged == 0 || ledger.attached(self.0.seal)
+            || ledger.drains.iter().flatten().any(|drain| drain.dataset == dataset)
+        { return false; }
+        for claim in files {
+            if !claim.rooted || claim.volume || !Arc::ptr_eq(&claim.owner, &self.0.owner)
+                || ledger.attached(claim.seal)
+                || claim.revision.is_none_or(|revision| revision.get() > ledger.frontier)
+            { return false; }
+        }
+        true
+    }
+
     /// A clean root on a single-dataset import can pay for a run of
     /// ordinary creates. Unlike a staged body, preparation has not yet
     /// happened. Keep the entire debit, not just its root. Subsequent

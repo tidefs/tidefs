@@ -13570,7 +13570,7 @@ impl PoolDatasetOwner {
         self.ensure_mutation_allowed(operation)?;
         #[cfg(target_os = "linux")]
         if self.member_service.as_ref().is_some_and(|host| {
-            host.transactions().installing() || host.transactions().checkpoint_active() || host.transactions().commit_requested()
+            host.transactions().installing() || host.transactions().exclusive_active() || host.transactions().commit_requested()
         }) || self.filesystem.forced_group.is_some() {
             return Err(FileSystemError::DirtyAdmissionDeferred);
         }
@@ -20963,14 +20963,20 @@ impl PoolDatasetOwner {
     /// install turn while another file still owns one. Preserve this
     /// decision across that wait, not a second invocation of the edit.
     fn mutation_needs_publication(&mut self) -> bool {
+        self.charge_mutation();
+        let fs = &self.filesystem;
+        fs.auto_commit || fs.uncommitted_mutation_count >= fs.max_uncommitted_mutations
+            || (!fs.in_transaction && fs.commit_group.should_quiesce() && !self.installing_member_batch())
+    }
+
+    fn charge_mutation(&mut self) {
         if !self.filesystem.mutation_recorded_commit_group_write {
             let _accepted_by_commit_group = self.record_mutation_commit_group_write(0);
         }
-        if self.filesystem.auto_commit { return true; }
         let fs = &mut self.filesystem;
-        fs.uncommitted_mutation_count = fs.uncommitted_mutation_count.saturating_add(1);
-        fs.uncommitted_mutation_count >= fs.max_uncommitted_mutations
-            || (!fs.in_transaction && fs.commit_group.should_quiesce() && !self.installing_member_batch())
+        if !fs.auto_commit {
+            fs.uncommitted_mutation_count = fs.uncommitted_mutation_count.saturating_add(1);
+        }
     }
 
     fn commit_with_cleanup(&mut self) -> Result<()> {

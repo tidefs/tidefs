@@ -620,12 +620,28 @@ pub(crate) struct RawMutationGate(
 #[repr(u8)]
 enum PhysicalDuty { Selector = 0, Repack = 8, Repair = 16, Retain = 32, Observe = 64 }
 
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn a_read_only_observation_excludes_even_guarded_store_writes() {
+    let gate = RawMutationGate::new(true);
+    assert!(gate.begin_observation());
+    assert!(gate.parked() && gate.host_selecting());
+    assert!(!gate.changing_read_view());
+    assert!(!gate.acquire(PhysicalDuty::Selector));
+    gate.finish_observation();
+    assert!(!gate.parked() && gate.acquire(PhysicalDuty::Selector));
+    assert!(gate.changing_read_view() && !gate.parked());
+    gate.release(PhysicalDuty::Selector);
+}
+
 impl RawMutationGate {
     const RECEIPT_ALLOWED: u8 = 1;
     const TRANSITION_FENCED: u8 = 2;
     const HOST_SELECTING: u8 = 4;
-    const MAINTENANCE: u8 = 8 | 16 | 32;
-    const OCCUPIED: u8 = Self::HOST_SELECTING | Self::MAINTENANCE | 64;
+    // Only the selector itself can use the guarded write path. Both
+    // maintenance and verification exclude all other direct writes.
+    const PARKED: u8 = 8 | 16 | 32 | 64;
+    const OCCUPIED: u8 = Self::HOST_SELECTING | Self::PARKED;
 
     pub(crate) const fn new(allowed: bool) -> Self {
         Self(AtomicU8::new(if allowed { Self::RECEIPT_ALLOWED } else { 0 }),
@@ -754,7 +770,7 @@ impl RawMutationGate {
     pub(crate) fn finish_observation(&self) { self.release(PhysicalDuty::Observe); }
 
     fn parked(&self) -> bool {
-        self.0.load(Ordering::Acquire) & Self::MAINTENANCE != 0
+        self.0.load(Ordering::Acquire) & Self::PARKED != 0
     }
 
     #[cfg(target_os = "linux")]

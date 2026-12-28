@@ -39,11 +39,38 @@ impl<'a> Transactions<'a> {
 pub(crate) enum Placement { Independent, Follower }
 
 #[derive(Clone, Copy)]
-enum CutPurpose { Ordinary, PriorFile, Forced, Drain, Maintenance { refill: bool } }
+enum CutPurpose { Guarded, Ordinary, PriorFile, Forced, Drain, Maintenance { refill: bool } }
 
 impl CutPurpose {
     fn needs_barrier(self) -> bool {
-        matches!(self, Self::Ordinary | Self::PriorFile | Self::Forced)
+        matches!(self, Self::Guarded | Self::Ordinary | Self::PriorFile | Self::Forced)
+    }
+}
+
+/// A writable callback must exclude a conflicting start even before it
+/// has resolved the target. It can still enter the guarded writer, so
+/// reserve its provider capacity now. It cannot grant placement, issue
+/// a checkpoint or take a second reservation while deciding.
+#[must_use]
+pub struct EditTurn(CheckpointTurn);
+
+impl EditTurn {
+    pub fn current(&self, host: &HostIo) -> bool {
+        let turn = &self.0;
+        turn.0.same_import(host) && turn.prepost_stamp_current()
+    }
+
+    /// Promote without opening a gap for another physical start. Only
+    /// this exact registration, offer and generation can be converted.
+    pub fn into_checkpoint(self, host: &HostIo) -> Option<CheckpointTurn> {
+        if !self.current(host) { return None; }
+        let mut turn = self.0;
+        let stamp = (turn.1 & !EDIT_HELD) | CHECKPOINT_HELD;
+        let _open = host.hold_registration()?;
+        host.gate().publication.compare_exchange(turn.1, stamp, Ordering::AcqRel, Ordering::Acquire).ok()?;
+        turn.1 = stamp;
+        turn.2 = CutPurpose::Ordinary;
+        Some(turn)
     }
 }
 
@@ -149,9 +176,10 @@ const PRIOR_WRITE: u64 = 4 * FOLLOWER_UNIT;
 // Only the granted stamp excludes edits and a maintenance start. A
 // waiting closer holds no second counter and cannot starve the refill.
 const CARRIER_DRAIN: u64 = 2 * PRIOR_WRITE;
-const CHECKPOINT_INCREMENT: u64 = 2 * CARRIER_DRAIN;
+const EDIT_HELD: u64 = 2 * CARRIER_DRAIN;
+const CHECKPOINT_INCREMENT: u64 = 2 * EDIT_HELD;
 const ACTIVITY: u64 = INSTALL_MASK | FOLLOWER_MASK;
-const PUBLICATION_BUSY: u64 = CHECKPOINT_FLAGS | CHECKPOINT_SEALED | PRIOR_WRITE | CARRIER_DRAIN | ACTIVITY;
+const PUBLICATION_BUSY: u64 = EDIT_HELD | CHECKPOINT_FLAGS | CHECKPOINT_SEALED | PRIOR_WRITE | CARRIER_DRAIN | ACTIVITY;
 
 // A pressure notice reserves one opportunity for the existing management
 // loop. It is not a new job queue or permission to write a member. The
@@ -311,7 +339,7 @@ impl<'a> Transactions<'a> {
         admit: impl FnOnce(bool) -> Result<bool, E>, apply: impl FnOnce() -> T,
     ) -> Result<Option<T>, E> {
         if exclusive {
-            let Some(_turn) = self.try_checkpoint() else { return Ok(None); };
+            let Some(_turn) = self.try_guarded_edit() else { return Ok(None); };
             if !admit(false)? { return Ok(None); }
             return Ok(Some(apply()));
         }
@@ -327,7 +355,9 @@ impl<'a> Transactions<'a> {
     /// check growth. No new cut can start until all checks have returned.
     pub(crate) fn try_buffered_edit(&self) -> Option<BufferedEdit<'a>> {
         let guard = self.gate.admission.try_read().ok()?;
-        if self.host.lost() || self.draining() || self.maintenance_paused() { return None; }
+        if self.host.lost() || self.draining()
+            || self.gate.publication.load(Ordering::Acquire) & (CARRIER_DRAIN | EDIT_HELD) != 0
+        { return None; }
         Some(BufferedEdit { _guard: guard })
     }
 
@@ -341,7 +371,7 @@ impl<'a> Transactions<'a> {
         if self.draining() { return None; }
         self.gate.publication.fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
             let allowed = match placement {
-                Placement::Independent => state & CHECKPOINT_FLAGS == 0 && state & INSTALL_MASK < MAX_PORTS as u64,
+                Placement::Independent => state & (CHECKPOINT_FLAGS | EDIT_HELD) == 0 && state & INSTALL_MASK < MAX_PORTS as u64,
                 Placement::Follower => state & PUBLICATION_BUSY == CHECKPOINT_FLAGS,
             };
             allowed.then(|| state + 1)
@@ -360,6 +390,10 @@ impl<'a> Transactions<'a> {
 
     pub fn try_carrier_drain(&self) -> Option<CarrierDrain> {
         self.cut(CutPurpose::Drain).map(CarrierDrain)
+    }
+
+    pub fn try_guarded_edit(&self) -> Option<EditTurn> {
+        self.cut(CutPurpose::Guarded).map(EditTurn)
     }
 
     pub fn try_checkpoint(&self) -> Option<CheckpointTurn> { self.cut(CutPurpose::Ordinary) }
@@ -388,16 +422,17 @@ impl<'a> Transactions<'a> {
         };
         let prior_file = matches!(purpose, CutPurpose::PriorFile);
         let flag = match purpose {
-            CutPurpose::PriorFile => PRIOR_WRITE,
-            CutPurpose::Drain => CARRIER_DRAIN,
-            _ => 0,
+            CutPurpose::Guarded => EDIT_HELD,
+            CutPurpose::PriorFile => CHECKPOINT_HELD | PRIOR_WRITE,
+            CutPurpose::Drain => CHECKPOINT_HELD | CARRIER_DRAIN,
+            _ => CHECKPOINT_HELD,
         };
         let prior = self.gate.publication.fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
             if state & PUBLICATION_BUSY != u64::from(prior_file) { return None; }
             let next = state.checked_add(CHECKPOINT_INCREMENT)?;
-            (next < CHECKPOINT_SEALED).then_some(next | flag | CHECKPOINT_HELD)
+            (next < CHECKPOINT_SEALED).then_some(next | flag)
         }).ok()?;
-        let token = ((prior + CHECKPOINT_INCREMENT) & !ACTIVITY) | flag | CHECKPOINT_HELD;
+        let token = ((prior + CHECKPOINT_INCREMENT) & !ACTIVITY) | flag;
         let mut turn = CheckpointTurn(self.host.clone(), token, purpose, notice, Mutex::new(None));
         // The acquired stamp fences new starts. Never reserve a port
         // while holding registration, admission or priority locks: even
@@ -416,6 +451,12 @@ impl<'a> Transactions<'a> {
 
     pub(crate) fn holds_stamp(&self, stamp: u64) -> bool {
         !self.host.lost() && self.gate.publication.load(Ordering::Acquire) & !ACTIVITY == stamp
+    }
+
+    /// Only for checking exclusion. A preflight excludes other starts
+    /// without providing any placement or publication authority.
+    pub fn exclusive_active(&self) -> bool {
+        self.gate.publication.load(Ordering::Acquire) & (EDIT_HELD | CHECKPOINT_FLAGS) != 0
     }
 
     pub fn checkpoint_active(&self) -> bool {
@@ -450,7 +491,7 @@ impl Drop for CheckpointTurn {
         drop(self.4.get_mut().unwrap_or_else(|e| e.into_inner()).take());
         let _ = self.0.gate().publication.fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
             (state & !(CHECKPOINT_WORK | CHECKPOINT_SEALED | ACTIVITY) == self.1)
-                .then_some(state & !(CHECKPOINT_HELD | PRIOR_WRITE | CARRIER_DRAIN))
+                .then_some(state & !(EDIT_HELD | CHECKPOINT_HELD | PRIOR_WRITE | CARRIER_DRAIN))
         });
     }
 }

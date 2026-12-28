@@ -851,12 +851,42 @@ mod retire_tests {
     }
 
     #[test]
+    fn preflight_excludes_starts_without_opening_a_publisher() {
+        use crate::pool::transactions::Placement;
+        let (host, _peers) = endpoints();
+        let (other, _other_peers) = endpoints();
+        let tx = host.transactions();
+        let edit = tx.try_guarded_edit().unwrap();
+        assert!(edit.current(&host) && !edit.current(&other));
+        assert!(tx.exclusive_active() && !tx.checkpoint_active());
+        assert!(tx.try_checkpoint().is_none() && tx.try_buffered_edit().is_none());
+        assert!(tx.begin_install(Placement::Independent).is_none());
+        assert!(tx.begin_install(Placement::Follower).is_none());
+        assert!(tx.try_maintenance().is_none() && tx.try_carrier_drain().is_none());
+        assert!(host.reserve(Lane::Barrier).unwrap().is_none());
+        assert!(edit.into_checkpoint(&other).is_none());
+        assert!(!tx.quiescing());
+        let edit = tx.try_guarded_edit().unwrap();
+        let turn = edit.into_checkpoint(&host).unwrap();
+        assert!(tx.checkpoint_active() && turn.guarded_publication_current());
+        assert!(host.reserve(Lane::Barrier).unwrap().is_none());
+        assert!(tx.try_guarded_edit().is_none());
+        drop(turn);
+        assert!(!tx.exclusive_active());
+        let edit = tx.try_guarded_edit().unwrap();
+        host.disconnect();
+        assert!(edit.into_checkpoint(&host).is_none());
+        assert!(!tx.exclusive_active());
+    }
+
+    #[test]
     fn busy_barrier_cannot_admit_publication_and_does_not_hold_the_drain() {
         let (host, _peers) = endpoints();
         let tx = host.transactions();
         let held = host.reserve(Lane::Barrier).unwrap().unwrap();
         assert!(tx.try_checkpoint().is_none());
-        assert!(!tx.checkpoint_active());
+        assert!(tx.try_guarded_edit().is_none());
+        assert!(!tx.exclusive_active());
         assert!(!host.lost());
 
         let mut assembly = tx.reserve_file_assembly().unwrap();

@@ -3,7 +3,7 @@
 //! No second list, collection delay, or speculative close. The final
 //! prepare pass still validates the live closure and all intent obligations.
 use super::*;
-use tidefs_local_object_store::pool::{FileBodyWait, PendingHostBody, transactions::FileAssembly};
+use tidefs_local_object_store::pool::{FileBodyWait, PendingHostBody, transactions::{EditTurn, FileAssembly}};
 use tidefs_pool_runtime::{FileVersion, PayloadSeal};
 
 type Reply<T> = std::result::Result<T, Errno>;
@@ -32,16 +32,16 @@ impl Target {
         })
     }
 
-    /// Initial dispatch and resumed drains both hold the original admission
+    /// Both initial dispatch and resumed drains hold a live publication
     /// turn and the selected dataset. Do not release and reacquire the owner
     /// between checking the dependency set and applying the operation.
     fn select(&self, carrier: &SharedPoolDatasetOwner, mut owner: PoolOwnerTurn<'_>,
         turn: CheckpointTurn, mut drain: Option<&mut FileDrain>) -> Reply<HostedStep<Selection>>
     {
-        let host = carrier.host_io().filter(|host| turn.belongs_to(host)).ok_or(Errno::EIO)?;
+        carrier.host_io().filter(|host| turn.belongs_to(host)).ok_or(Errno::EIO)?;
         let step = match *self {
             Self::Rename(ref edit) => carrier.select_rename(&mut owner, edit, &turn, drain.as_deref_mut())?,
-            Self::Metadata(ref edit) => carrier.select_metadata(&mut owner, edit, host, &turn, drain.as_deref_mut())?,
+            Self::Metadata(ref edit) => carrier.select_metadata(&mut owner, edit, &turn, drain.as_deref_mut())?,
             Self::File(inode, datasync) => carrier.select_file_sync(owner, inode, datasync, &turn, drain.as_deref_mut())?,
             Self::Namespace(directory) => carrier.select_namespace_sync(&mut owner, directory, &turn, drain.as_deref_mut())?,
         };
@@ -159,8 +159,7 @@ impl Drain {
     fn validate(&self, owner: &PoolDatasetOwner) -> Reply<()> {
         let fs = &owner.filesystem;
         if !self.stamp.matches(owner, &self.files)
-            || !fs.write_buffers.keys().eq(fs.buffered_space.keys())
-            || !fs.write_buffers.keys().eq(fs.buffered_write_base_records.keys())
+            || !owner.buffered_keys_match()
             || !self.files.covers(&owner.store, self.stamp.dataset, fs.buffered_space.len(), |id| {
                 let inode = InodeId::new(id);
                 Some((owner.file_version(inode)?, fs.buffered_space.get(&inode).map(|row| &row.claim)))
@@ -246,7 +245,7 @@ impl FileRequirement {
         let prior = match state {
             FileBoundary::BeforeClose(held) => Some(held),
             FileBoundary::Materialized | FileBoundary::Guarded => {
-                if let Some(turn) = transactions.try_checkpoint() {
+                if let Some(turn) = transactions.try_guarded_edit() {
                     if !self.carrier_prepared {
                         match owner.try_borrow_checked() {
                             Ok(guard) => guard.owner.ensure_mounted_fence("prepare mounted file requirement")
@@ -342,26 +341,26 @@ impl SharedPoolDatasetOwner {
         })))
     }
 
-    pub fn post_rename(&self, edit: Arc<tidefs_vfs_engine::LocalRename>, turn: CheckpointTurn)
+    pub fn post_rename(&self, edit: Arc<tidefs_vfs_engine::LocalRename>, guard: EditTurn)
         -> Reply<HostedStep<HostedSync>>
     {
-        self.begin_sync(Target::Rename(edit), turn, false)
+        self.begin_sync(Target::Rename(edit), guard, false)
     }
 
-    pub fn post_metadata(&self, edit: Arc<HostedMetadata>, turn: CheckpointTurn)
+    pub fn post_metadata(&self, edit: Arc<HostedMetadata>, guard: EditTurn)
         -> Reply<HostedStep<HostedSync>>
     {
-        self.begin_sync(Target::Metadata(edit), turn, false)
+        self.begin_sync(Target::Metadata(edit), guard, false)
     }
 
-    pub fn post_namespace_sync(&self, directory: Option<InodeId>, turn: CheckpointTurn)
+    pub fn post_namespace_sync(&self, directory: Option<InodeId>, guard: EditTurn)
         -> Reply<HostedStep<HostedSync>>
     {
-        self.begin_sync(Target::Namespace(directory), turn, false)
+        self.begin_sync(Target::Namespace(directory), guard, false)
     }
 
-    fn begin_sync(&self, target: Target, turn: CheckpointTurn, projected: bool) -> Reply<HostedStep<HostedSync>> {
-        let host = self.host_io().filter(|host| turn.belongs_to(host)).ok_or(Errno::EIO)?;
+    fn begin_sync(&self, target: Target, guard: EditTurn, projected: bool) -> Reply<HostedStep<HostedSync>> {
+        let host = self.host_io().filter(|host| guard.current(host)).ok_or(Errno::EIO)?;
         let mut owner = match self.try_borrow_checked() {
             Ok(guard) => guard.owner,
             Err(Errno::EBUSY) => return Ok(HostedStep::Busy),
@@ -369,14 +368,25 @@ impl SharedPoolDatasetOwner {
         };
         if host.lost() || owner.mutation_requires_reopen() { return Err(Errno::EIO); }
         if self.dependencies.materializing(self.dataset) { return Ok(HostedStep::Busy); }
+        // Only a publication requirement creates a drain. In particular a
+        // new name does not first seal every open handle on the mount.
+        if let Target::Metadata(edit) = &target {
+            match self.admit_metadata(&mut owner, edit, host)? {
+                MetadataAdmission::Private => return Ok(HostedStep::Complete),
+                MetadataAdmission::Retry => return Ok(HostedStep::Busy),
+                MetadataAdmission::Publish => (),
+            }
+        }
         if !owner.filesystem.write_buffers.is_empty() && owner.store.pool().host_file_prefix_layout_supported()
             && owner.allows_detached_file_encoding()
             && target.needs_root(&owner).map_err(|error| map_errno(&error))?
         {
             // The close can have joined without its peer ever posting a
             // WRITE. Decide by versions, not by whether that peer is running.
+            let turn;
             if let (true, Target::File(inode, false)) = (projected, &target) {
                 if !owner.has_buffered_file_state(*inode) && owner.inode_has_pending_sync_work(*inode) {
+                    turn = guard.into_checkpoint(host).ok_or(Errno::EIO)?;
                     let held = owner.filesystem.write_buffers.keys().next().copied();
                     if let Some(flight) = self.try_ready_file(owner, &turn, *inode, held)? {
                         return Ok(self.posted_sync(flight, turn));
@@ -393,8 +403,7 @@ impl SharedPoolDatasetOwner {
                 }
             }
             let fs = &owner.filesystem;
-            if !fs.write_buffers.keys().eq(fs.buffered_space.keys())
-                || !fs.write_buffers.keys().eq(fs.buffered_write_base_records.keys()) { return Err(Errno::EIO); }
+            if !owner.buffered_keys_match() { return Err(Errno::EIO); }
             let stamp = DrainStamp::current(&owner);
             let waiters = fs.sync_gate.clone();
             // No namespace operation, sync hook or implicit close may
@@ -408,12 +417,12 @@ impl SharedPoolDatasetOwner {
                 fs.buffered_space.iter().map(|(id, row)| Some((owner.file_version(*id)?, &row.claim))))
                 .map_err(|error| map_errno(&error.into()))? else { return Ok(HostedStep::Busy); };
             drop(owner);
-            // An install cannot consume its own exclusive selector ticket.
-            // Reacquire one only when the closure is ready to publish.
-            drop(turn);
+            // Return drops the guard (or declined projection's turn).
+            // The drain never owns it across a physical installation.
             let drain = Drain { owner: self.clone(), target, files, stamp, waiters, next: 0, pending: None, awaiting_group_port: None };
             return Ok(HostedStep::Pending(HostedSync(Progress::Drain(Box::new(drain)))));
         }
+        let turn = guard.into_checkpoint(host).ok_or(Errno::EIO)?;
         Ok(match target.select(self, owner, turn, None)? {
             HostedStep::Pending(work) => HostedStep::Pending(HostedSync(Progress::Selecting(work))),
             HostedStep::Busy => HostedStep::Busy,
@@ -570,7 +579,7 @@ impl Drain {
         let inode = InodeId::new(batch[0]);
         let host = self.owner.host_io().ok_or(Errno::EIO)?;
         if host.lost() { return Err(Errno::EIO); }
-        if host.transactions().checkpoint_active() || host.transactions().installing() || host.transactions().refill_requested() { return Ok(HostedStep::Busy); }
+        if host.transactions().exclusive_active() || host.transactions().installing() || host.transactions().refill_requested() { return Ok(HostedStep::Busy); }
         if let Some((wait, _)) = &self.awaiting_group_port {
             if !wait.ready(host).map_err(|_| Errno::EIO)? { return Ok(HostedStep::Busy); }
         }

@@ -11801,7 +11801,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn installed_file_hands_back_a_live_root_not_a_sync_or_an_abandoned_drain() {
+    fn an_open_root_covers_live_claims_but_never_supersedes_a_drain() {
         let dir = tempfile::tempdir().unwrap();
         let mut pool = runtime(dir.path());
         pool.create_dataset_with_root(
@@ -11815,14 +11815,19 @@ mod tests {
         let mut file = pool.payload_claim();
         file.replace_filesystem(&pool, ROOT_DATASET_ID, 0, std::iter::empty(),
             pool.canonical_root_append_cost() + 4096, false).unwrap();
+        assert!(paid.covers_open_files(&pool, dataset, [&file].into_iter()));
+        assert!(!paid.covers_open_files(&pool, [9; 16], [&file].into_iter()));
+        let unpaid = pool.payload_claim();
+        assert!(!paid.covers_open_files(&pool, dataset, [&file, &unpaid].into_iter()));
         let rows = std::iter::once(Some((FileVersion { inode: 9, birth: 1, version: 2, base: 1 }, &file)));
         let mut drain = pool.begin_file_drain(dataset, None, rows).unwrap().unwrap();
+        assert!(!paid.covers_open_files(&pool, dataset, [&file].into_iter()));
         let body = file.into_staged_checkpoint();
         drain.record_join(13, 0, 1);
-        assert!(!drain.handoff(dataset, FileDrainHandoff::Open { group: 13, checkpoint: &body }));
+        assert!(!body.covers_open_files(&pool, dataset, std::iter::empty()));
         drop(body);
-        assert!(!drain.handoff(dataset, FileDrainHandoff::Open { group: 14, checkpoint: &paid }));
-        assert!(drain.handoff(dataset, FileDrainHandoff::Open { group: 13, checkpoint: &paid }));
+        assert!(!drain.handoff(dataset, FileDrainHandoff::Publishing(14)));
+        assert!(drain.handoff(dataset, FileDrainHandoff::Publishing(13)));
         drop(drain);
         assert_eq!(pool.file_dependencies().abandoned_drain(), None);
         assert!(pool.file_dependencies().permits(dataset, None));

@@ -223,7 +223,7 @@ impl SharedPoolDatasetOwner {
             return Ok(self.wait_for_group(group)?.map_or(Busy, Posted));
         }
         if host.transactions().refill_requested() || host.transactions().commit_requested() { return Ok(WaitForPublication); }
-        if host.transactions().checkpoint_active() {
+        if host.transactions().exclusive_active() {
             if !owner.may_place_successor(inode) { return Ok(WaitForPublication); }
             owner.ensure_seal_authority("prepare checkpoint successor").map_err(|e| map_errno(&e))?;
         } else {
@@ -355,7 +355,7 @@ impl SharedPoolDatasetOwner {
         };
         bind_drain_body(&mut owner, drain)?;
         if !owner.detached_file_image_is_current(inode, image) { return Ok(Retry); }
-        if host.transactions().checkpoint_active() {
+        if host.transactions().exclusive_active() {
             if !owner.may_place_successor(inode) { return Ok(Busy); }
             owner.ensure_seal_authority("post checkpoint successor").map_err(|e| map_errno(&e))?;
         } else {
@@ -368,7 +368,7 @@ impl SharedPoolDatasetOwner {
         // A missing cache entry cannot lead to a recursive member read
         // while a selector is in flight. Fill only from a complete, exact
         // hosted witness. Under cache pressure wait for guarded admission.
-        if host.transactions().checkpoint_active() {
+        if host.transactions().exclusive_active() {
             let base = &selected.filesystem.buffered_write_base_records[&inode];
             if selected.filesystem.authenticated_content_allocation_cache.live_entries(base).is_none() {
                 let rows = close.ready.as_mut().and_then(|ready| ready.retained_manifest.as_mut())
@@ -446,7 +446,7 @@ impl SharedPoolDatasetOwner {
                 close.phase = Phase::Installing(patch);
                 Ok(Pending)
             }
-            None if host.transactions().installing() || host.transactions().checkpoint_active() || host.transactions().refill_requested() || host.transactions().commit_requested() => Ok(Retry),
+            None if host.transactions().quiescing() => Ok(Retry),
             None => Ok(Unsupported),
         }
     }

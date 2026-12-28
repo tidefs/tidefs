@@ -82,6 +82,47 @@ the next flush, and recheck mounted file sync against OpenZFS. A smaller
 barrier count alone does not qualify either workload or change strict
 close or media failure semantics.
 
+### Decide whether the edit needs a checkpoint before draining data
+
+At `922547e4b4` a mounted create or explicit timestamp update acquired
+publication authority before VFS checked the target. `Target::needs_root`
+then demanded every open file body before `metadata_schedule` could decide
+that the operation belonged to the open group. A second create could seal
+the first file halfway through a write. The next write to the first file
+had to read or replace that intermediate version. Moving the same seal
+from the timestamp update to close would not fix this dependency.
+
+The protocol receiver needs a short guard for writable checks, including
+callbacks that can still take the synchronous compatibility route. Keep
+the provider reservation for that risk. A guard excludes a competing
+physical start but neither opens a publisher nor authorizes a successor.
+It cannot be used as a checkpoint ticket. If the operation requires a
+root, the Pool converts the same guard into a publication turn or the
+filesystem releases it to install the captured dependencies. Conversion
+never drops exclusion or acquires a second port. A busy port still defers
+guarded dispatch. A dead one must fence it, even on a clean layout decline.
+
+Under that guard the filesystem checks the target and chooses the reply
+contract once. A funded new name and an explicit timestamp on a file born
+in the same open group need no installed content. Keep the live inode,
+buffer and its own payload debit. Never pay for it out of the name's
+reservation. Limit this rule to a bounded set of new, funded files in the
+same undo base. A missing grant, an older dirty file, a synchronous edit
+or pressure still requires the ordinary cut. Price the next operation and
+sample the age limit at admission, before making the change. A timer
+crossing during a successful private edit cannot retroactively make that
+edit a sync. A later request rechecks pressure. No second dirty queue,
+replay rule or collection interval is needed.
+
+Hold two files open. Set their times, add more data to the first and read
+both before either closes. Reject a member transfer for an intermediate
+version or loss of either overlay. Strict close still waits for the final
+body, receipt, sync and readback. Test the earlier dirty-file and pressure
+cases as well as a cut before and after the selecting sync. Compare the
+whole extraction through sync and fresh verification with stock and
+OpenZFS. A serial producer closing one file before starting another still
+pays one member wait per dirty close. This change cannot remove that floor.
+
 ### Admission must survive the handoff
 
 The unit of admission is a proposed semantic edit, not a queued FUSE
@@ -466,15 +507,11 @@ never by scanning pending protocol replies. The numeric ID is local to the
 dataset. A drain on another dataset does not bar the same number here.
 
 Joining a body spends its placement. The Pool's drain ticket now owes a
-publication handoff, even if the request disappears. A covering completed
-barrier, an issued publisher for that group, or the same open group's
-live root and preparation grant can accept that duty. Only the first
-proves durability. For example, a newly created file can acquire explicit
-times after its bytes reach the member but before the name is selected.
-The name, data and times still belong to the same charged transaction.
-Dropping that successful request must not tell the manager to sync a
-supposedly abandoned drain. An interrupted handoff still leaves a duty
-in the original slot. An uncertain transfer fences the import.
+publication handoff, even if the request disappears. Only a covering
+completed barrier or an issued publisher for that group discharges it.
+An edit staying in a paid open group never drains in the first place.
+An interrupted handoff still leaves a duty in the original slot. An
+uncertain transfer fences the import.
 
 The publisher takes the candidate by value. A pre-transfer refusal returns
 that value. Once posted, only its completion owns the successor; neither
@@ -516,15 +553,15 @@ to publish. A disjoint file writer can spend only the residual balance.
 
 ### A caller describes its barrier, not the available worker slots
 
-A foreground publication ticket reserves a BARRIER port before a guarded
-edit or root candidate can start. The file and volume publishers transfer
-that offer to the posted job, which keeps the same port through the last
-required barrier. A busy port defers admission; a closed endpoint fences
+Guarded preflight and direct publication both reserve a BARRIER port
+before any effect. Promotion preserves the reservation. File and volume
+publishers transfer that offer to the posted job, which keeps the port
+through the last barrier. A busy port defers admission; a dead peer fences
 the import. Neither authorizes synchronous fallback. A clean layout decline
 can still use the guarded path under the original unspent ticket. A file
-drain returns its initial ticket before installing bodies and takes a fresh
-one when ready to select. Maintenance, carrier teardown and private edits
-do not reserve a publication port.
+drain returns its initial guard before installing bodies and takes a fresh
+publication ticket when ready to select. Maintenance, carrier teardown and
+private buffered writes do not reserve a publication port.
 
 A file sync describes a new request or a file whose close is already
 materialized. The adapter supplies the kernel cache boundary and says

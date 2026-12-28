@@ -459,12 +459,25 @@ impl<C: Clock> CommitGroupStateMachine<C> {
     /// Evaluate all auto-sync triggers. Returns the highest-priority trigger
     /// that fired, or None if no trigger conditions are met.
     pub fn evaluate_triggers(&self) -> Option<CommitGroupTrigger> {
+        self.triggers_at(self.dirty_ops)
+    }
+
+    /// Admission for one zero-byte metadata edit. Check the same operation,
+    /// byte and time limits as the post-write test, before taking its effect.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn accepts_open_metadata(&self, limit: u64) -> bool {
+        let next = self.dirty_ops.saturating_add(1);
+        self.phase == CommitGroupPhase::Open && !self.should_backpressure()
+            && next < limit && self.triggers_at(next).is_none()
+    }
+
+    fn triggers_at(&self, operations: u64) -> Option<CommitGroupTrigger> {
         let elapsed = self.clock.now().duration_since(self.commit_group_start);
 
         if self.dirty_bytes >= self.config.commit_group_dirty_max_bytes {
             return Some(CommitGroupTrigger::ByteMaximum);
         }
-        if self.dirty_ops >= self.config.commit_group_target_ops {
+        if operations >= self.config.commit_group_target_ops {
             return Some(CommitGroupTrigger::OpCount);
         }
         if self.dirty_bytes >= self.config.commit_group_target_bytes {
@@ -1155,6 +1168,22 @@ mod tests {
         assert!(sm.record_write(8192));
         assert_eq!(sm.dirty_bytes, 12288);
         assert_eq!(sm.dirty_ops, 2);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_private_metadata_reply_must_leave_the_group_open() {
+        let mut group = CommitGroupStateMachine::new(test_config());
+        group.config.commit_group_target_ops = 2;
+        assert!(group.accepts_open_metadata(64));
+        assert!(!group.accepts_open_metadata(1));
+        assert!(group.record_write(0));
+        assert!(group.evaluate_triggers().is_none());
+        assert!(!group.accepts_open_metadata(64));
+        assert_eq!(group.dirty_ops, 1);
+        group.config.commit_group_target_ops = 64;
+        group.config.commit_group_target_secs = 0.0;
+        assert!(!group.accepts_open_metadata(64));
     }
 
     #[test]

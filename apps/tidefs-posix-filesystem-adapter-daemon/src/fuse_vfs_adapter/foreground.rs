@@ -6,7 +6,7 @@ use tidefs_local_filesystem::file_order::{Dispatch, FileIntent, NamespaceIntent,
 use std::time::Instant;
 use std::os::fd::BorrowedFd;
 use tidefs_local_filesystem::{FileBoundary, FileRequirement, HostedClose, HostedClosePoll, HostedClosePost, HostedStep, HostedSync};
-use tidefs_local_object_store::pool::transactions::CheckpointTurn;
+use tidefs_local_object_store::pool::transactions::EditTurn;
 use tidefs_local_object_store::host_io::{Image, ParkedImage, MAX_IMAGE};
 use tidefs_vfs_engine::FlushEffect;
 use tidefs_local_filesystem::{HostedRead, HostedReadPoll, HostedReadPost, SharedPoolDatasetOwner};
@@ -485,7 +485,7 @@ impl Read {
                 self.guarded = true;
                 // A sampled idle bit cannot exclude a sibling's new cut.
                 // Compatibility reads keep the same turn through fallback.
-                let Some(_turn) = host.transactions().try_checkpoint() else {
+                let Some(_turn) = host.transactions().try_guarded_edit() else {
                     self.retry = Some(Instant::now() + RETRY);
                     return false;
                 };
@@ -1014,7 +1014,7 @@ impl Edit {
             }
             EditKind::TemporaryFlush { lock_owner, reply } => {
                 let result = if expired { Err(Errno::EIO) } else {
-                    let Some(_turn) = host.transactions().try_checkpoint() else {
+                    let Some(_turn) = host.transactions().try_guarded_edit() else {
                         self.retry = Some(Instant::now() + RETRY);
                         return false;
                     };
@@ -1037,7 +1037,7 @@ impl Edit {
                         Seal::Joined(effect) => Self::settle_close(adapter, b, &self.ctx, Ok(*effect)),
                         Seal::Guarded if adapter.read_only => adapter.dispatch_flush(&self.ctx, b.ino, b.fh, b.lock_owner),
                         Seal::Guarded => {
-                            let Some(_turn) = host.transactions().try_checkpoint() else {
+                            let Some(_turn) = host.transactions().try_guarded_edit() else {
                                 self.retry = Some(Instant::now() + RETRY);
                                 return false;
                             };
@@ -1091,7 +1091,7 @@ impl Edit {
                 } else if adapter.read_only {
                     ReleaseDuty::ReadOnly
                 } else {
-                    turn = host.transactions().try_checkpoint();
+                    turn = host.transactions().try_guarded_edit();
                     if turn.is_none() {
                         self.retry = Some(Instant::now() + RETRY);
                         return false;
@@ -1198,10 +1198,10 @@ struct CutProgress {
 
 impl CutProgress {
     fn advance(&mut self, boundary: &Boundary, owner: &SharedPoolDatasetOwner,
-        host: &HostIo, adapter: &mut FuseVfsAdapter, expired: bool, reserved: Option<CheckpointTurn>,
+        host: &HostIo, adapter: &mut FuseVfsAdapter, expired: bool, reserved: Option<EditTurn>,
     ) -> Result<HostedStep, Errno> {
         if let Boundary::ReleaseDirectory { fh } = boundary {
-            let _turn = if adapter.read_only { None } else { host.transactions().try_checkpoint() };
+            let _turn = if adapter.read_only { None } else { host.transactions().try_guarded_edit() };
             if !adapter.read_only && !expired && _turn.is_none() { return Ok(HostedStep::Busy); }
             return adapter.dispatch_releasedir(*fh).map(|()| HostedStep::Complete);
         }
@@ -1215,9 +1215,9 @@ impl CutProgress {
                 Boundary::ReleaseDirectory { .. } => unreachable!(),
             }.map(|()| HostedStep::Complete);
         }
-        // The first attempt inherits preflight custody. A drain or an
-        // owner-lock miss may yield it; later attempts must buy a new turn.
-        let Some(turn) = reserved.or_else(|| host.transactions().try_checkpoint()) else { return Ok(HostedStep::Busy); };
+        // The receiver owns preflight, not a publication decision. The
+        // dataset can keep the edit private, drain, or promote this guard.
+        let Some(turn) = reserved.or_else(|| host.transactions().try_guarded_edit()) else { return Ok(HostedStep::Busy); };
         if matches!(boundary, Boundary::Rename(_) | Boundary::Metadata(_)) {
             let post = match boundary {
                 Boundary::Rename(edit) => owner.post_rename(Arc::clone(edit), turn)?,
@@ -1280,7 +1280,7 @@ impl CutProgress {
 // resources are linear; neither belongs to a waiting raw request.
 enum Incoming {
     Write(ParkedImage),
-    Mutation(CheckpointTurn),
+    Mutation(EditTurn),
 }
 
 pub(super) struct Requests {
@@ -1315,7 +1315,7 @@ impl Requests {
         debug_assert!(self.incoming.is_none());
         self.incoming = match queue {
             NativeQueue::Write => self.host.park_image().map(Incoming::Write),
-            NativeQueue::Mutation if writable => self.host.transactions().try_checkpoint().map(Incoming::Mutation),
+            NativeQueue::Mutation if writable => self.host.transactions().try_guarded_edit().map(Incoming::Mutation),
             _ => return true,
         };
         // A fenced import must still deliver its error and permit teardown.

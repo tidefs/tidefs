@@ -219,7 +219,7 @@ impl PoolRuntime {
     }
 
     pub fn volume_publication_waiting(&self, host: &HostIo, standalone: bool) -> bool {
-        self.volume_turn_held() || host.transactions().checkpoint_active()
+        self.volume_turn_held() || host.transactions().exclusive_active()
             || (standalone && host.transactions().installing())
     }
 

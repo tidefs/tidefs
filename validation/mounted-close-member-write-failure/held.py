@@ -571,16 +571,14 @@ def batch_test():
             assert not arrived.exists() and choices(raw_fd) == before, call
             return result
 
-        # A single successful install followed immediately by fsync can
-        # hide a leaked drain: the explicit barrier pays the same debt.
-        # Require a second data-bearing edit in the same open group. Only
-        # its content carries the injector marker. No timing assumption.
+        # A second create and two explicit timestamps are not a request
+        # to install an intermediate body. Keep both descriptors open.
         repeat = stage == 'hold-batch-file'
         if repeat:
             first = unselected(create_one, 'first')
-            assert unselected(os.pwrite, first, updates['younger'], 0) == len(updates['younger'])
+            intermediate = data('never-seal')
+            assert unselected(os.pwrite, first, intermediate, 0) == len(intermediate)
             unselected(lambda: os.utime(first, ns=new_time))
-            unselected(os.close, first)
         handle = unselected(create_one, 'new')
         try:
             unselected(create_one, 'new')
@@ -592,6 +590,22 @@ def batch_test():
         assert os.pread(handle, 4096, 0) == updates['older']
         unselected(lambda: os.utime(handle, ns=new_time))
         assert os.fstat(handle).st_mtime_ns == new_time[1]
+        if repeat:
+            assert os.fstat(first).st_mtime_ns == new_time[1]
+            assert os.pread(first, len(intermediate), 0) == intermediate
+            live = status()
+            assert not live['selecting'] and not live['installing'], live
+            lanes = live['lanes']
+            assert lanes['write_input']['terminal'] == 2, live
+            assert lanes['barrier']['terminal'] == lanes['write']['install_terminal'] == 0, live
+            assert unselected(os.pwrite, first, updates['younger'], 0) == len(updates['younger'])
+            assert os.pread(first, 4096, 0) == updates['younger']
+            unselected(lambda: os.utime(first, ns=new_time))
+            unselected(os.close, first)
+            first_done = status()['lanes']
+            assert first_done['write_input']['terminal'] == 3, first_done
+            assert first_done['barrier']['terminal'] == 1, first_done
+            assert first_done['write']['install_terminal'] == 0, first_done
         unselected(os.close, handle)
         empty = unselected(create_one, 'empty')
         assert len(set(identities.values())) == len(identities)
@@ -599,13 +613,14 @@ def batch_test():
         # The fresh singleton body takes the combined prefix route,
         # not a disjoint Install followed by a separate barrier.
         bodies = 2 if repeat else 1
-        assert after['write_input']['terminal'] == bodies, after
+        assert after['write_input']['terminal'] == bodies + int(repeat), after
         assert after['barrier']['terminal'] == bodies and not after['barrier']['held'], after
         assert after['write']['install_terminal'] == 0, after
         with mmap.mmap(raw_fd, 0, access=mmap.ACCESS_READ) as media:
             assert media.find(updates['older']) >= 0, 'missing sealed body'
             if repeat:
                 assert media.find(updates['younger']) >= 0, 'missing first sealed body'
+                assert media.find(intermediate) < 0, 'sealed a superseded body'
         if stage != 'hold-batch-cut':
             if stage == 'hold-batch-sync':
                 future = clients.submit(create_one, 'sync', os.O_SYNC)

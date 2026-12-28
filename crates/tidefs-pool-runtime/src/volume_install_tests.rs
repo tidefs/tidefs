@@ -142,6 +142,11 @@ fn paid_volume_selects_over_sole_prior_file_without_reinstalling_the_volume_grap
     assert!(matches!(pending.phase, InstallPhase::Checking(_)));
     // The dependency loan excludes publication but does not close the
     // selected read view. It owes the very same primary and receipt.
+    let prior = runtime.pool.raw_member_next_records();
+    let refused = runtime.pool_mut().raw_primary_store_mut().put_named(b"unrelated", b"busy");
+    assert!(matches!(refused, Err(tidefs_local_object_store::StoreError::Io { source, .. })
+        if source.kind() == std::io::ErrorKind::WouldBlock));
+    assert_eq!(runtime.pool.raw_member_next_records(), prior);
     assert_eq!(runtime.pool.raw_receipt_identity(DeviceIoClass::Data, parent),
         runtime.pool.hosted_prior_receipt_identity(DeviceIoClass::Data, parent));
     while pending.checkpoint_readiness().is_none() {

@@ -418,17 +418,13 @@ impl SharedPoolDatasetOwner {
         Ok(flight.map_or(HostedStep::Complete, HostedStep::Pending))
     }
 
-    /// The drain may have changed capacity, but must not change the inode
-    /// or the permissions that authorized this request. A pressure offer
-    /// can yield only before the mutation.
-    fn select_metadata(&self, owner: &mut PoolDatasetOwner, edit: &HostedMetadata,
-        host: &tidefs_local_object_store::host_io::HostIo, turn: &CheckpointTurn,
-        drain: Option<&mut FileDrain>) -> std::result::Result<HostedStep<Box<Flight>>, Errno>
+    /// Validate the proposal under the active owner. A resumed drain must
+    /// recheck the exact target and remaining space, not choose a different
+    /// reply contract after having already spent a placement.
+    fn metadata_target(&self, owner: &PoolDatasetOwner, edit: &HostedMetadata)
+        -> std::result::Result<InodeAttr, Errno>
     {
-        use crate::vfs_engine_impl::VfsLocalFileSystem as Vfs;
         owner.ensure_mutation_allowed("select mounted metadata").map_err(|error| map_errno(&error))?;
-        if !turn.permits_follower() { return Err(Errno::EIO); }
-        if owner.installing_member_batch() { return Ok(HostedStep::Busy); }
         // The drain can consume free space. Recheck the live mutation
         // watermark and target under the same guard that applies the edit.
         owner.check_write_admission(0).map_err(|e| map_errno(&FileSystemError::from(e)))?;
@@ -439,27 +435,55 @@ impl SharedPoolDatasetOwner {
         let current = owner.filesystem.state.inodes.get(&stamp.inode).ok_or(Errno::ESTALE)?;
         let current = owner.inode_attr(current);
         if stamp != tidefs_vfs_engine::RenameParent::from(&current) { return Err(Errno::ESTALE); }
+        if let HostedMetadata::Attributes(_, update, ..) = edit {
+            if !crate::vfs_engine_impl::VfsLocalFileSystem::explicit_time_edit(&current, update) {
+                return Err(Errno::ESTALE);
+            }
+        }
+        // The manager must not compete with our retained read pins if
+        // a low-space create subsequently yields to reclamation.
         self.open_file_reads.lock().unwrap().fill(None);
+        Ok(current)
+    }
+
+    /// A private edit is checked, priced and applied in one owner turn.
+    /// Publish and Retry have not altered the proposal or the dirty rows.
+    fn admit_metadata(&self, owner: &mut PoolDatasetOwner, edit: &HostedMetadata,
+        host: &tidefs_local_object_store::host_io::HostIo)
+        -> std::result::Result<MetadataAdmission, Errno>
+    {
+        if owner.installing_member_batch() { return Ok(MetadataAdmission::Retry); }
+        let current = self.metadata_target(owner, edit)?;
         // Yield before even a provisional root purchase. The manager
         // needs a clean cut, and a funded empty name can still strand
         // its first write. Retry checks the original parent and price.
         if matches!(edit, HostedMetadata::Create(_, _, true))
             && owner.filesystem.staged_checkpoint.is_none() && owner.offer_create_pressure(host)
         {
-            return Ok(HostedStep::Busy);
+            return Ok(MetadataAdmission::Retry);
         }
-        // A provisional first purchase stays local until a successful
-        // mutation. Failure drops it without touching an earlier epoch.
-        let funding = owner.metadata_schedule(edit, &current).map_err(|error| map_errno(&error))?;
+        let MetadataSchedule::Group(first) = owner.metadata_schedule(edit, &current)
+            .map_err(|error| map_errno(&error))? else { return Ok(MetadataAdmission::Publish); };
+        // No root or body has been posted. Time was sampled at admission;
+        // never turn a timer tick into inline writeback after the effect.
+        let ancestors = self.stage_metadata(owner, edit)?;
+        owner.charge_mutation();
+        if let Some(first) = first { owner.filesystem.staged_checkpoint = Some(first); }
+        if let Some(ancestors) = ancestors {
+            crate::vfs_engine_impl::VfsLocalFileSystem::charge_empty_regular_file(owner, &ancestors);
+        }
+        Ok(MetadataAdmission::Private)
+    }
+
+    /// The same edit implementation supplies both forms of reply. Only
+    /// create has quota ancestors. Both arms require a changing operation.
+    fn stage_metadata(&self, owner: &mut PoolDatasetOwner, edit: &HostedMetadata)
+        -> std::result::Result<Option<Vec<InodeId>>, Errno>
+    {
+        use crate::vfs_engine_impl::VfsLocalFileSystem as Vfs;
         let (intent, ancestors) = match edit {
-            HostedMetadata::Attributes(_, update, ..) => {
-                if !Vfs::explicit_time_edit(&current, update) { return Err(Errno::ESTALE); }
-                let Some(intent) = Vfs::stage_metadata_setattr(owner, stamp.inode, update)? else {
-                    if matches!(funding, MetadataSchedule::Group(None)) {
-                        owner.rejoin_funded_group(drain)?;
-                    }
-                    return Ok(HostedStep::Complete);
-                };
+            HostedMetadata::Attributes(stamp, update, ..) => {
+                let intent = Vfs::stage_metadata_setattr(owner, stamp.inode, update)?.ok_or(Errno::ESTALE)?;
                 (intent, None)
             }
             HostedMetadata::Create(plan, created, _) => {
@@ -479,21 +503,18 @@ impl SharedPoolDatasetOwner {
             owner.abandon_hosted_checkpoint();
             return Err(Errno::EIO);
         }
-        if let MetadataSchedule::Group(first) = funding {
-            if !owner.mutation_needs_publication() {
-                if let Some(first) = first {
-                    owner.filesystem.staged_checkpoint = Some(first);
-                }
-                if let Some(ancestors) = ancestors {
-                    Vfs::charge_empty_regular_file(owner, &ancestors);
-                }
-                owner.rejoin_funded_group(drain)?;
-                return Ok(HostedStep::Complete);
-            }
-            // A timer crossed during mutation. The first grant is still
-            // private and must not compete with this very publication.
-            drop(first);
-        }
+        Ok(ancestors)
+    }
+
+    fn select_metadata(&self, owner: &mut PoolDatasetOwner, edit: &HostedMetadata,
+        turn: &CheckpointTurn, drain: Option<&mut FileDrain>)
+        -> std::result::Result<HostedStep<Box<Flight>>, Errno>
+    {
+        if !turn.permits_follower() { return Err(Errno::EIO); }
+        if owner.installing_member_batch() { return Ok(HostedStep::Busy); }
+        // Without a drain, admission still holds this same owner guard.
+        if drain.is_some() { self.metadata_target(owner, edit)?; }
+        let ancestors = self.stage_metadata(owner, edit)?;
         let flight = owner.issue_local_barrier(FilesystemCut::live(turn), Boundary::Metadata(ancestors), drain).map_err(|error| {
             // The edit is already applied. Losing exclusive custody now
             // cannot be treated as a pre-effect admission refusal.
@@ -651,6 +672,8 @@ impl SharedPoolOwnerGuard<'_> {
     }
 }
 
+enum MetadataAdmission { Private, Publish, Retry }
+
 enum MetadataSchedule {
     Select,
     Group(Option<tidefs_pool_runtime::StagedFileCheckpoint>),
@@ -667,34 +690,35 @@ impl PoolDatasetOwner {
         const OPS: u64 = 64;
         if !matches!(edit, HostedMetadata::Create(_, _, true) | HostedMetadata::Attributes(_, _, _, true))
             || current.flags.to_raw_flags() != 0
-            || group.phase != CommitGroupPhase::Open || group.should_backpressure()
-            || group.dirty_ops.saturating_add(1) >= OPS || group.should_quiesce()
+            || !group.accepts_open_metadata(OPS)
             || fs.uncommitted_mutation_count.saturating_add(1) >= fs.max_uncommitted_mutations
             || !self.parked_filesystems.is_empty() || self.store.dataset_catalog().len() != 1
-            || !self.isolated_file_checkpoint() || fs.forced_group.is_some()
+            || !self.isolatable_file_group() || fs.forced_group.is_some()
         {
             return Ok(Select);
         }
         if let Some(row) = &fs.staged_checkpoint {
-            if !row.funds_metadata_group() || fs.mutation_delta.is_none()
-                || group.commit_group_elapsed() >= std::time::Duration::from_secs(2)
+            let Some(delta) = &fs.mutation_delta else { return Ok(Select); };
+            // Never scan the whole dirty set. Only a bounded roster born in
+            // this undo base may remain open across a metadata reply. Live
+            // content, base and grant must still name exactly those files.
+            let born = |id: &InodeId| delta.old_inodes.get(id)
+                .is_some_and(|before| before.nlink == 0 && before.metadata_version == 0);
+            if group.commit_group_elapsed() >= std::time::Duration::from_secs(2)
+                || fs.write_buffers.len() >= OPS as usize || !self.buffered_keys_match()
+                || !fs.write_buffers.keys().all(born)
+                || !row.covers_open_files(&self.store, fs.mounted_dataset_id,
+                    fs.buffered_space.values().map(|file| &file.claim))
             {
                 return Ok(Select);
             }
-            // A timestamp on a previously selected file still requires
-            // its old checkpoint. Only a birth in this same undo base
-            // can be covered by the new name's grant.
             if let HostedMetadata::Attributes(stamp, ..) = edit {
-                if current.kind != NodeKind::File
-                    || !fs.mutation_delta.as_ref().and_then(|d| d.old_inodes.get(&stamp.inode))
-                        .is_some_and(|before| before.nlink == 0 && before.metadata_version == 0)
-                {
-                    return Ok(Select);
-                }
+                if current.kind != NodeKind::File || !born(&stamp.inode) { return Ok(Select); }
             }
             return Ok(Group(None));
         }
         if !matches!(edit, HostedMetadata::Create(..)) || self.is_state_dirty()
+            || !fs.write_buffers.is_empty() || !fs.buffered_space.is_empty() || !fs.buffered_write_base_records.is_empty()
             || fs.mutation_delta.is_some() || !fs.pending_permits.is_empty()
             || fs.uncommitted_mutation_count != 0 || !fs.state.dirty_extent_maps.is_empty()
             || fs.state.space_accounting.projected_counters_after_pending().reserved_bytes != 0
@@ -723,18 +747,10 @@ impl PoolDatasetOwner {
             && self.isolatable_file_group()
     }
 
-    /// The same open group is taking the dirty rows back, not acknowledging
-    /// durability. The root debit must survive the handoff. A failed transfer
-    /// after applying the edit cannot be replayed as a pre-edit refusal.
-    fn rejoin_funded_group(&mut self, drain: Option<&mut FileDrain>) -> std::result::Result<(), Errno> {
-        let Some(drain) = drain else { return Ok(()); };
+    fn buffered_keys_match(&self) -> bool {
         let fs = &self.filesystem;
-        let group = fs.commit_group.current_commit_group().0;
-        if fs.staged_checkpoint.as_ref().is_some_and(|checkpoint| {
-            drain.handoff(fs.mounted_dataset_id, FileDrainHandoff::Open { group, checkpoint })
-        }) { return Ok(()); }
-        self.abandon_hosted_checkpoint();
-        Err(Errno::EIO)
+        fs.write_buffers.keys().eq(fs.buffered_space.keys())
+            && fs.write_buffers.keys().eq(fs.buffered_write_base_records.keys())
     }
 
     fn issue_local_barrier(&mut self, turn: FilesystemCut<'_>,
