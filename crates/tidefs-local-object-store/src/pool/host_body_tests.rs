@@ -1194,6 +1194,53 @@ fn strict_prefix_declines_duplicate_names_without_staging_on_either_side_of_inli
 
 #[test]
 #[ignore = "requires isolated Linux root and a running production tidefs-io provider"]
+fn disjoint_install_closes_admission_not_a_bound_read() {
+    use crate::store::{HostedPair, HostedWitness};
+    let (fixture, mut pool) = Fixture::new();
+    let host = fixture.host(&pool);
+    let name = key(b"first immutable body");
+    let sibling = key(b"sibling independent install");
+    let bytes = b"selected before sibling";
+    let mut first = pool.post_host_body(&host, IoClass::Data, name, bytes).unwrap().unwrap();
+    finish(&mut pool, &mut first);
+    drop(first);
+    let source = Arc::new(pool.hosted_member_source().unwrap().unwrap());
+    let raw = &source.raw;
+    let pair = raw.receipt_pair(name, placement_receipt_object_key(name)).unwrap();
+    let mut read = source.pin_hosted().unwrap();
+    assert!(matches!(read.post(&host, name, None).unwrap(), HostedMemberPost::Posted));
+    await_completion(read.readiness().unwrap());
+    // Leave the provider result uncollected until the second selector
+    // is durable. Waiting on another READ here would deadlock at width one.
+    let mut next = pool.post_host_body(&host, IoClass::Data, sibling, b"other").unwrap().unwrap();
+    finish(&mut pool, &mut next);
+    drop(next);
+    assert!(!source.hosted_generation_current());
+    assert!(source.pin_hosted().is_none());
+    assert!(matches!(raw.hosted_pair(sibling, placement_receipt_object_key(sibling)).unwrap(), HostedPair::Pending));
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let result = loop {
+        assert!(std::time::Instant::now() < deadline);
+        if let Some(record) = read.collect().unwrap() { break record; }
+        if let Some(fd) = read.readiness() { await_completion(fd); }
+    };
+    assert_eq!(result.bytes(), bytes);
+    assert!(matches!(read.post(&host, sibling, None).unwrap(), HostedMemberPost::Busy));
+    drop(read);
+    assert!(source.hosted_matches(result.stamp()).unwrap());
+    assert_eq!(host.read_terminals(), (1, 0));
+    let mut changed = pair;
+    changed.1.sequence += 1;
+    assert!(matches!(raw.confirm_hosted(changed, None).unwrap(), HostedWitness::Changed));
+    let now = pool.hosted_member_source().unwrap().unwrap();
+    assert!(!now.hosted_matches(result.stamp()).unwrap());
+    assert!(now.raw.pin_shared().is_some());
+    drop(result);
+    host.retire().unwrap();
+}
+
+#[test]
+#[ignore = "requires isolated Linux root and a running production tidefs-io provider"]
 fn volume_retains_the_exact_member_response_until_consumption() {
     use std::time::Instant;
     for copies in [1, 2] {

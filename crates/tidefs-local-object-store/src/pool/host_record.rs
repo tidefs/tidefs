@@ -5,7 +5,7 @@ use super::*;
 use crate::host_io::{Completion, HostIo, Image, Lane, Pending, ReadResultSpace, ReturnedRead,
     WideReadSpace, MAX_IMAGE, MAX_WIDE_READ_IMAGE};
 use crate::device::SingleReadAccounting;
-use crate::store::{FrameBounds, HostedPair, LeasedRawRecord, RawReadLease, RawReadSource, io_error};
+use crate::store::{FrameBounds, LeasedRawRecord, RawReadLease, RawReadSource, io_error};
 use crate::worker_budget::{ComputeOutcome, Computation};
 use std::borrow::BorrowMut;
 use std::io;
@@ -183,41 +183,19 @@ impl Verification {
     }
 }
 
-/// A temporarily unavailable index is not evidence that the underlying
-/// pair changed. Check *both* locations against the same source, and an
-/// optional second dependency even when the first is contended.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Observation { Current, Pending, Changed, Excluded }
+pub(super) use crate::store::HostedWitness as Observation;
 
+/// Check a packed child under the primary's observation. A mirror owns
+/// independent indexes: contention at one must not hide a changed mate.
 pub(super) fn observe(first: (&RawReadSource, Pair), other: Option<(&RawReadSource, Pair)>) -> Result<Observation> {
     use Observation::*;
-    fn compare(observed: HostedPair, expected: Pair) -> Observation {
-        match observed {
-            HostedPair::Current(pair) if pair == expected => Current,
-            HostedPair::Pending => Pending,
-            HostedPair::Excluded => Excluded,
-            HostedPair::Absent | HostedPair::Current(_) => Changed,
-        }
-    }
-    if !first.0.generation_current() || other.is_some_and(|(raw, _)| !raw.generation_current()) {
-        return Ok(Changed);
-    }
-    let keys = |pair: Pair| (pair.0.key, placement_receipt_object_key(pair.0.key));
-    let together = other.filter(|(raw, _)| std::ptr::eq(first.0, *raw));
-    let (observed, next) = first.0.hosted_pairs(keys(first.1), together.map(|(_, pair)| keys(pair)))?;
-    let a = compare(observed, first.1);
-    if matches!(a, Changed | Excluded) { return Ok(a); }
-    let Some((raw, pair)) = other else { return Ok(a); };
-    let b = if together.is_some() {
-        if a == Pending { return Ok(Pending); }
-        compare(next.ok_or_else(invalid)?, pair)
-    } else {
-        let (key, receipt) = keys(pair);
-        let b = compare(raw.hosted_pair(key, receipt)?, pair);
-        if !first.0.generation_current() { return Ok(Changed); }
-        b
-    };
-    Ok(if b == Current { a } else { b })
+    let (raw, pair) = first;
+    let Some((peer, next)) = other else { return raw.confirm_hosted(pair, None); };
+    if std::ptr::eq(raw, peer) { return raw.confirm_hosted(pair, Some(next)); }
+    let primary = raw.confirm_hosted(pair, None)?;
+    if matches!(primary, Changed | Excluded) { return Ok(primary); }
+    let mate = peer.confirm_hosted(next, None)?;
+    Ok(if mate == Current { primary } else { mate })
 }
 
 /// The carrier supplies semantic evidence, not a second media driver. A
@@ -267,7 +245,7 @@ impl Record<'_> {
         let observed = observe((self.first.raw, self.first.pair), other)?;
         match self.view {
             View::File(source) => {
-                if source.hosted_generation_current() {
+                if source.hosted_fence_live() {
                     match observed {
                         Observation::Current => return Ok(true),
                         Observation::Pending => return Ok(false),
@@ -379,6 +357,7 @@ impl<P: BorrowMut<RawReadLease>> RecordRead<P> {
             || record.mate.is_some() != record.placement.mirror.is_some() { return Err(invalid()); }
         record.unexpired()?;
         let limit = if space.is_some() { MAX_WIDE_READ_IMAGE } else { MAX_IMAGE };
+        if !record.first.raw.holds(self.lease()) { return Err(invalid()); }
         let pair = record.first.pair;
         let Some(primary) = ranges(self.lease(), pair, limit)? else { return Ok(Unsupported); };
         let mate = if let Some(mate) = &record.mate {
@@ -386,6 +365,7 @@ impl<P: BorrowMut<RawReadLease>> RecordRead<P> {
                 || pair.0.payload_len != mate.pair.0.payload_len { return Err(invalid()); }
             mate.loan(host)?;
             let lease = self.other.as_ref().ok_or_else(invalid)?.borrow();
+            if !mate.raw.holds(lease) { return Err(invalid()); }
             let Some(frames) = ranges(lease, mate.pair, limit)? else { return Ok(Unsupported); };
             Some(frames)
         } else { None };

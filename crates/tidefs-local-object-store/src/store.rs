@@ -490,7 +490,7 @@ mod raw_framing_window;
 #[cfg(target_os = "linux")]
 mod hosted_read;
 #[cfg(target_os = "linux")]
-pub(crate) use hosted_read::{FrameBounds, HostedPair, HostedReader};
+pub(crate) use hosted_read::{FrameBounds, HostedPair, HostedReader, HostedWitness};
 #[cfg(target_os = "linux")]
 mod host_checkpoint;
 #[cfg(target_os = "linux")]

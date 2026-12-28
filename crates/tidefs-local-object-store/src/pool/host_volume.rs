@@ -83,14 +83,15 @@ fn walk_volume_nodes<N>(level: u8, root: MapReference, bounds: HostedVolumeNodeB
     })
 }
 
-fn wait_volume_witness<T>(deadline: Instant, mut sample: impl FnMut() -> Result<Option<T>>) -> Result<T> {
+fn wait_volume_witness<T>(host: &HostIo, deadline: Instant, mut sample: impl FnMut() -> Result<Option<T>>) -> Result<T> {
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             return Err(io_error("recheck host volume read", Path::new("host volume READ lane"), io::ErrorKind::TimedOut.into()));
         }
         if let Some(result) = sample()? { return Ok(result); }
-        std::thread::sleep(left.min(Duration::from_millis(1)));
+        host.wait_event(None, deadline)
+            .map_err(|error| io_error("wait for volume witness", Path::new("host volume READ lane"), error))?;
     }
 }
 
@@ -153,8 +154,8 @@ impl PinnedMemberNodeReader {
     fn sample_hosted_edge(&self, root: RawReceiptIdentity, key: ObjectKey) -> Result<Option<RawReceiptIdentity>> {
         if key == Pool::canonical_root_key() || crate::is_pool_placement_scan_internal_key(key)
             || crate::store::is_strict_pool_authority_key(key) || key == root.payload.key
-            || !self.raw.generation_current() { return Err(invalid()); }
-        match self.raw.hosted_pair(key, placement_receipt_object_key(key))? {
+        { return Err(invalid()); }
+        match self.raw.hosted_descendant(&self.lease, (root.payload, root.receipt), key)? {
             HostedPair::Current((payload, receipt)) => Ok(Some(RawReceiptIdentity { payload, receipt, ..root })),
             HostedPair::Pending => Ok(None),
             HostedPair::Excluded => Err(excluded_edge()),
@@ -166,7 +167,7 @@ impl PinnedMemberNodeReader {
         limit: u64, deadline: Instant, failure: &mut Option<StoreError>,
     ) -> Option<(ObservedMemberNode, Vec<u8>)> {
         let birth = if key == root.payload.key { root } else {
-            match wait_volume_witness(deadline, || self.sample_hosted_edge(root, key)) {
+            match wait_volume_witness(host, deadline, || self.sample_hosted_edge(root, key)) {
                 Ok(birth) => birth,
                 Err(error) => { *failure = Some(error); return None; }
             }
@@ -227,7 +228,7 @@ impl PreparedMirrorMapPair {
     ) -> Option<(ObservedMirrorMapNode, Vec<u8>)> {
         if Instant::now() >= deadline { *failure = Some(volume_map_timeout()); return None; }
         let births = if key == root.copies[0].payload.key { root.copies } else {
-            match wait_volume_witness(deadline, || {
+            match wait_volume_witness(host, deadline, || {
                 let a = self.readers[0].sample_hosted_edge(root.copies[0], key)?;
                 let b = self.readers[1].sample_hosted_edge(root.copies[1], key)?;
                 Ok(a.zip(b).map(|(a, b)| [a, b]))

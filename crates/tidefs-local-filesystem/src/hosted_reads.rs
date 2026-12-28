@@ -368,10 +368,17 @@ struct ViewBinding {
 }
 
 impl ViewBinding {
+    // Admission and cache publication require a fresh source. Completing
+    // a verified record needs the same file incarnation and exact birth
+    // checks, not permission to start another lookup on its old source.
     fn current(&self) -> Result<bool, Errno> {
-        let Some(slot) = self.slot else { return Ok(self.view.source.hosted_generation_current()); };
+        Ok(self.view.source.hosted_generation_current() && self.selected()?)
+    }
+
+    fn selected(&self) -> Result<bool, Errno> {
+        let Some(slot) = self.slot else { return Ok(true); };
         let registry = self.registry.try_lock().map_err(lock_errno)?;
-        Ok(self.view.source.hosted_generation_current() && registry[slot].as_ref()
+        Ok(registry[slot].as_ref()
             .is_some_and(|entry| entry.dataset == self.dataset && Arc::ptr_eq(&entry.read, &self.view)))
     }
 
@@ -1207,7 +1214,7 @@ impl HostedRead {
             driver.flight.finish(Err(Errno::EAGAIN));
             return Ok(HostedReadPoll::Cancelled);
         }
-        let current = self.view.current().and_then(|current| {
+        let current = self.view.selected().and_then(|current| {
             if current { self.view.matches(record.stamp()) } else { Ok(false) }
         });
         match current {
@@ -1236,7 +1243,7 @@ impl HostedRead {
     }
 
     fn remember_record(&self, record: &Arc<VerifiedRecord>) {
-        if matches!(&record._charge, RecordSpace::Resident { .. }) {
+        if matches!(&record._charge, RecordSpace::Resident { .. }) && self.view.view.source.hosted_generation_current() {
             if let Ok(mut cache) = self.view.view.hosted_cache.try_lock() {
                 cache.frames.swap(0, 1);
                 cache.frames[0] = Some(Arc::clone(record));
@@ -1292,7 +1299,7 @@ impl HostedRead {
 
     fn accept(&mut self, record: Arc<VerifiedRecord>) -> Result<Progress, Errno> {
         if self.host.lost() { return Err(Errno::EIO); }
-        match self.view.current() {
+        match self.view.selected() {
             Ok(true) => (),
             Ok(false) => return Err(Errno::ESTALE),
             Err(Errno::EAGAIN) => {
@@ -1354,7 +1361,9 @@ impl HostedRead {
             ContentLayout::Inline(_) => unreachable!("checked hosted manifest tag"),
             ContentLayout::Chunked(manifest) => {
                 let chunks = self.plan_chunks(&manifest)?;
-                if self.view.slot.is_some() { self.retain(manifest, stamp); }
+                if self.view.slot.is_some() && self.view.view.source.hosted_generation_current() {
+                    self.retain(manifest, stamp);
+                }
                 self.start_chunks(chunks)
             }
         }
@@ -1396,7 +1405,12 @@ impl HostedRead {
             let stamp = row.stamp.as_ref().ok_or(Errno::EIO)?;
             if !self.view.matches(stamp)? { return Err(Errno::ESTALE); }
         }
-        if !self.view.current()? { return Err(Errno::ESTALE); }
+        // Direct projections without a manifest or leaf stamp cannot
+        // borrow the exception for a checked, still-selected record.
+        let selected = if self.manifest_stamp.is_some() || self.rows.iter().next().is_some() {
+            self.view.selected()?
+        } else { self.view.current()? };
+        if !selected { return Err(Errno::ESTALE); }
         if self.host.lost() { return Err(Errno::EIO); }
         Ok(())
     }

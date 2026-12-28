@@ -263,6 +263,23 @@ then recheck the selected identities before the next send or delivery.
 A busy index parks the checked image. It cannot issue another READ.
 Only an unresolved member loan can leave its physical pin behind.
 
+The raw generation closes admission. It does not revoke a loan. Selecting
+an independent installation, or folding an inventory without moving live
+records, can advance this generation with active readers. A saved source
+cannot acquire another pin or nominate a fresh name. The old transfer can
+finish only on its own uninterrupted loan. Recheck the exact two locations
+and their sequences, retirement and exclusion against one stable current
+cut. A busy cut parks the result. A different receipt, even for identical
+bytes, fails the check. A pinned map walk crossing this boundary must
+requalify its root with the next authenticated edge. This grants no general
+lookup against the new index. The owner still checks every map and payload
+birth, the volume reference and the export before delivery.
+
+A sealed file result no longer needs a member loan. Its file binding and
+full set of stamps must still match. New file lookups, retaining a page in
+the kernel cache, and resuming a parked pin still require fresh admission.
+Relocation and omission still require quiescence.
+
 A file request yields the next descriptor to its dispatcher. A detached
 volume request waits for the same event with its original deadline and
 registration. Neither owns a separate verifier or a second mirror turn.

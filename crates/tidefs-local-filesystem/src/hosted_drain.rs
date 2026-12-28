@@ -434,13 +434,13 @@ impl HostedSync {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, not(feature = "data-policy"), not(feature = "policy-observation")))]
     pub(crate) fn pending_body_is_grouped(&self) -> Option<bool> {
         let Progress::Drain(drain) = &self.0 else { return None; };
         Some(matches!(drain.pending.as_ref()?, Body::Group(_)))
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, not(feature = "data-policy"), not(feature = "policy-observation")))]
     pub(crate) fn group_awaits_execution_port(&self) -> bool {
         matches!(&self.0, Progress::Drain(drain) if drain.awaiting_group_port.is_some())
     }

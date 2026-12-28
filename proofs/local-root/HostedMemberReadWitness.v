@@ -50,3 +50,51 @@ Print Assumptions no_gap.
 Print Assumptions no_overlap.
 Print Assumptions not_a_hint.
 End TwoRanges.
+
+(* Acquisition is against the captured generation. A selector may add
+   disjoint records while a non-moving pin is held. Completion must then
+   prove the SAME pair under a fresh stable cut, not acquire a new pin. *)
+Module ReadContinuation.
+Record pair := Pair { body : nat; receipt : nat }.
+Definition admits (capture now : nat) := capture =? now.
+Definition exact (bound actual : pair) :=
+  (body bound =? body actual) && (receipt bound =? receipt actual).
+Inductive purpose := Start | Continue | Sealed.
+Definition access p capture before after held selected bound actual :=
+  match p with
+  | Start => admits capture before && held
+  | Continue => held
+  | Sealed => true
+  end && (before =? after) && selected && exact bound actual.
+
+Theorem add_disjoint capture now k : capture <> now ->
+  access Start capture now now true true k k = false /\
+  access Continue capture now now true true k k = true.
+Proof.
+  intros E. apply Nat.eqb_neq in E. unfold access, admits, exact.
+  rewrite E, !Nat.eqb_refl. auto.
+Qed.
+Theorem no_new_authority p a b c h ok x y :
+  access p a b c h ok x y = true ->
+  b = c /\ ok = true /\ x = y /\ (p = Sealed \/ h = true).
+Proof.
+  unfold access, exact. rewrite !andb_true_iff, !Nat.eqb_eq.
+  destruct x, y. simpl. intros [[[H E] S] [B R]]. subst.
+  destruct p; simpl in H; auto. apply andb_true_iff in H. tauto.
+Qed.
+
+(* Only an authenticated edge of a freshly requalified root may
+   supply a new child in a continuing pinned map walk. *)
+Definition descend a b c held live anchor root named :=
+  access Continue a b c held live anchor root && named.
+Theorem edge_requires_anchor a b c h s x y n :
+  descend a b c h s x y n = true ->
+  x = y /\ b = c /\ h = true /\ s = true /\ n = true.
+Proof.
+  unfold descend. rewrite andb_true_iff. intros [H N].
+  apply no_new_authority in H. destruct H as [? [? [? [H | H]]]]; [discriminate | auto].
+Qed.
+Print Assumptions add_disjoint.
+Print Assumptions no_new_authority.
+Print Assumptions edge_requires_anchor.
+End ReadContinuation.

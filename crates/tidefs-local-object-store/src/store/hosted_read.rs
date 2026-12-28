@@ -20,6 +20,14 @@ enum MemberCut {
     Append(std::sync::Weak<AppendExclusion>),
 }
 
+type Pair = (ObjectLocation, ObjectLocation);
+
+/// Lookup can nominate a pair only from the captured generation. A
+/// recheck is evidence about previously bound locations, never a new
+/// nomination. In particular it cannot return replacement locations.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HostedWitness { Current, Pending, Changed, Excluded }
+
 pub(crate) enum HostedPair {
     Current((ObjectLocation, ObjectLocation)),
     Absent,
@@ -197,8 +205,52 @@ impl LocalObjectStore {
 }
 
 impl RawReadSource {
-    pub(crate) fn generation_current(&self) -> bool {
-        self.generation.load(Ordering::Acquire) & !RawReadLease::PIN_MASK == self.expected
+    fn read_epoch(&self) -> u64 {
+        self.generation.load(Ordering::Acquire) & !RawReadLease::PIN_MASK
+    }
+
+    pub(crate) fn generation_current(&self) -> bool { self.read_epoch() == self.expected }
+
+    /// Check the exact file and pin used at admission, not just another
+    /// lease with the same numeric generation. A parked pin proves nothing.
+    pub(crate) fn holds(&self, lease: &RawReadLease) -> bool {
+        lease.held && lease.expected == self.expected && Arc::ptr_eq(&lease.generation, &self.generation)
+            && Arc::ptr_eq(&lease.current_file, &self.file)
+    }
+
+    /// Rejoin only known births. The caller either still holds the exact
+    /// loan or already has sealed bytes and will not issue any physical I/O.
+    pub(crate) fn confirm_hosted(&self, primary: Pair, other: Option<Pair>) -> Result<HostedWitness> {
+        use HostedWitness::*;
+        let keys = |pair: Pair| (pair.0.key, crate::pool::placement_receipt_object_key(pair.0.key));
+        let (first, next) = self.sample(self.read_epoch(), keys(primary), other.map(keys))?;
+        let compare = |observed, expected| match observed {
+            HostedPair::Current(pair) if pair == expected => Current,
+            HostedPair::Pending => Pending,
+            HostedPair::Excluded => Excluded,
+            HostedPair::Absent | HostedPair::Current(_) => Changed,
+        };
+        Ok(match (compare(first, primary), other, next) {
+            (Current, Some(expected), Some(pair)) => compare(pair, expected),
+            (Current, Some(_), None) => Changed,
+            (status, _, _) => status,
+        })
+    }
+
+    /// A walk may cross an install between verifying a node and following
+    /// its authenticated edge. Requalify the root on the new cut *with*
+    /// the child. No fresh unanchored lookup through the old capture.
+    pub(crate) fn hosted_descendant(&self, lease: &RawReadLease, root: Pair, key: ObjectKey) -> Result<HostedPair> {
+        if !self.holds(lease) { return Err(StoreError::InvalidOptions { reason: "unheld hosted map reader" }); }
+        let keys = |key| (key, crate::pool::placement_receipt_object_key(key));
+        let epoch = self.read_epoch();
+        if epoch == self.expected { return Ok(self.sample(epoch, keys(key), None)?.0); }
+        let (parent, child) = self.sample(epoch, keys(root.0.key), Some(keys(key)))?;
+        Ok(match parent {
+            HostedPair::Current(pair) if pair == root => child.unwrap_or(HostedPair::Absent),
+            HostedPair::Current(_) => HostedPair::Absent,
+            status => status,
+        })
     }
 
     pub(crate) fn hosted_pair(&self, key: ObjectKey, receipt: ObjectKey) -> Result<HostedPair> {
@@ -209,6 +261,12 @@ impl RawReadSource {
     /// index. Never probe a missing parent's child, and never let a
     /// contended observation stand in for an absent object.
     pub(crate) fn hosted_pairs(&self, primary: (ObjectKey, ObjectKey), other: Option<(ObjectKey, ObjectKey)>)
+        -> Result<(HostedPair, Option<HostedPair>)>
+    {
+        self.sample(self.expected, primary, other)
+    }
+
+    fn sample(&self, epoch: u64, primary: (ObjectKey, ObjectKey), other: Option<(ObjectKey, ObjectKey)>)
         -> Result<(HostedPair, Option<HostedPair>)>
     {
         use std::sync::TryLockError;
@@ -228,7 +286,7 @@ impl RawReadSource {
         let hold = match (&*cut, parked) {
             (MemberCut::Draft, _) | (MemberCut::Settled, true) => return Ok((HostedPair::Pending, None)),
             (MemberCut::Append(hold), true) => {
-                let Some(hold) = hold.upgrade().filter(|hold| hold.readable_at(self.expected)) else {
+                let Some(hold) = hold.upgrade().filter(|hold| hold.readable_at(epoch)) else {
                     return Ok((HostedPair::Pending, None));
                 };
                 Some(hold)
@@ -267,8 +325,8 @@ impl RawReadSource {
         let first = lookup(primary);
         let second = if matches!(first, HostedPair::Current(_)) { other.map(lookup) } else { None };
         if view.owner.transition_requires_reopen() { return Err(invalid()); }
-        if hold.is_some_and(|hold| !hold.readable_at(self.expected) || !view.owner.allows_mutation())
-            || view.owner.host_selecting() != parked || !self.generation_current()
+        if hold.is_some_and(|hold| !hold.readable_at(epoch) || !view.owner.allows_mutation())
+            || view.owner.host_selecting() != parked || self.read_epoch() != epoch
         { return Ok((HostedPair::Pending, None)); }
         Ok((first, second))
     }

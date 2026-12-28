@@ -14,7 +14,7 @@ mod drain;
 #[path = "hosted_ready.rs"]
 mod ready;
 pub(super) use drain::{Drain, DrainStamp, ready_for_join};
-#[cfg(test)]
+#[cfg(all(test, not(feature = "data-policy")))]
 pub(crate) use drain::ProjectionRetry;
 pub use drain::{FileBoundary, FileRequirement, HostedSync};
 

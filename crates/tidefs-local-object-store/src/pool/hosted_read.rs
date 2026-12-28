@@ -174,20 +174,22 @@ impl DetachedMemberSource {
             && self.mirror.as_ref().is_none_or(|mate| mate.raw.hosted_file.is_some())
     }
 
-    pub fn hosted_generation_current(&self) -> bool {
-        self.raw.generation_current() && self.mirror.as_ref().is_none_or(|mate| {
-            !mate.fence.transition_requires_reopen()
-                && (!mate.writable || mate.fence.allows_mutation())
-                && mate.raw.generation_current()
-        })
+    pub(super) fn hosted_fence_live(&self) -> bool {
+        self.mirror.as_ref().is_none_or(|mate| !mate.fence.transition_requires_reopen()
+            && (!mate.writable || mate.fence.allows_mutation()))
     }
 
-    /// Validate both indexed copies for a cached sealed image. Such an image
-    /// cannot touch member storage and does not have to retain a physical pin.
+    /// Admission only. An install can close this generation to new pins
+    /// without moving either record in an outstanding transfer.
+    pub fn hosted_generation_current(&self) -> bool {
+        self.hosted_fence_live() && self.raw.generation_current()
+            && self.mirror.as_ref().is_none_or(|mate| mate.raw.generation_current())
+    }
+
+    /// No new loan is obtained here. Validate the full birth evidence of
+    /// the sealed result under the current member cut, not the admission cut.
     pub fn hosted_matches(&self, stamp: &HostedReadStamp) -> Result<bool> {
-        if !std::ptr::eq(stamp.source.as_ptr(), self) || !self.hosted_generation_current() {
-            return Ok(false);
-        }
+        if !std::ptr::eq(stamp.source.as_ptr(), self) { return Ok(false); }
         let other = match (&self.mirror, stamp.companion) {
             (None, Companion::None) => None,
             (None, Companion::Leaf(pair)) => Some((&self.raw, pair)),
@@ -195,7 +197,7 @@ impl DetachedMemberSource {
             _ => return Ok(false),
         };
         let observed = super::host_record::observe((&self.raw, stamp.primary), other)?;
-        if !self.hosted_generation_current() { return Ok(false); }
+        if !self.hosted_fence_live() { return Ok(false); }
         match observed {
             Observation::Current => Ok(true),
             Observation::Changed | Observation::Excluded => Ok(false),
