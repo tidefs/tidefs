@@ -127,3 +127,52 @@ Print Assumptions no_new_leg.
 Print Assumptions independent_joiner.
 Print Assumptions no_repeat.
 End SharedDriver.
+
+(* File replies poll, block requests wait. Both must drive the same
+   transfer. A contended index is not another physical read. Only an
+   unresolved loan can keep its own member pinned after cancellation. *)
+Module PhysicalRead.
+Inductive side := First | Second.
+Inductive stage := Lent (leg : side) | Verify (leg : side) | Checked (leg : side)
+                 | Finished | Failed.
+Definition cancel s := match s with Lent leg => Some leg | _ => None end.
+Definition adopt s mirror (valid live : bool) (current : option bool) :=
+  match s with
+  | Checked leg =>
+      if valid && live then
+        match current with
+        | None => s
+        | Some false => Failed
+        | Some true => match leg, mirror with
+                       | First, true => Lent Second
+                       | First, false | Second, true => Finished
+                       | Second, false => Failed
+                       end
+        end
+      else Failed
+  | _ => Failed
+  end.
+Theorem mate_only_after_checked_primary s m v l w :
+  adopt s m v l w = Lent Second ->
+  s = Checked First /\ m = true /\ v = true /\ l = true /\ w = Some true.
+Proof.
+  destruct s as [| |leg| |]; try discriminate.
+  destruct leg, m, v, l; destruct w as [[]|]; simpl; intuition discriminate.
+Qed.
+Theorem mirror_needs_checked_mate s v l w :
+  adopt s true v l w = Finished ->
+  s = Checked Second /\ v = true /\ l = true /\ w = Some true.
+Proof.
+  destruct s as [| |leg| |]; try discriminate.
+  destruct leg, v, l; destruct w as [[]|]; simpl; intuition discriminate.
+Qed.
+Theorem contended_is_not_reissue leg m :
+  adopt (Checked leg) m true true None = Checked leg.
+Proof. reflexivity. Qed.
+Theorem abandon_exact_loan s leg : cancel s = Some leg <-> s = Lent leg.
+Proof. destruct s; simpl; split; congruence. Qed.
+Print Assumptions mate_only_after_checked_primary.
+Print Assumptions mirror_needs_checked_mate.
+Print Assumptions contended_is_not_reissue.
+Print Assumptions abandon_exact_loan.
+End PhysicalRead.

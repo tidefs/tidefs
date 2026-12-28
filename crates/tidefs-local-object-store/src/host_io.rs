@@ -6,6 +6,7 @@ use crate::worker_budget::{WorkerBudget, WorkerPermit};
 use std::fs::File;
 use std::io::{self, IoSlice, IoSliceMut};
 use std::mem::MaybeUninit;
+use std::time::{Duration, Instant};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
@@ -217,6 +218,33 @@ pub struct HostIo(Arc<Import>);
 /// the registration or retaining the import fence after export.
 #[derive(Debug)]
 pub(crate) struct ImportKey(std::sync::Weak<Import>);
+
+impl HostIo {
+    /// A readiness hint never consumes the terminal reply. Also observe
+    /// registration HUP without reading the protected liveness socket.
+    pub fn wait_event(&self, ready: Option<BorrowedFd<'_>>, deadline: Instant) -> io::Result<()> {
+        let closed = || io::Error::from(io::ErrorKind::NotConnected);
+        loop {
+            let live = self.liveness().ok_or_else(closed)?;
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() { return Err(io::ErrorKind::TimedOut.into()); }
+            let bound = if ready.is_none() { left.min(Duration::from_millis(1)) } else { left };
+            let timeout = Timespec { tv_sec: bound.as_secs() as _, tv_nsec: bound.subsec_nanos() as _ };
+            let mut fds = [PollFd::new(&live, PollFlags::empty()), PollFd::new(&live, PollFlags::empty())];
+            if let Some(ref fd) = ready { fds[1] = PollFd::new(fd, PollFlags::IN); }
+            match poll(&mut fds, Some(&timeout)) {
+                Err(rustix::io::Errno::INTR) => continue,
+                Err(error) => return Err(error.into()),
+                Ok(_) if self.lost() || !fds[0].revents().is_empty() => {
+                    self.disconnect();
+                    return Err(closed());
+                }
+                Ok(0) if ready.is_some() => continue,
+                Ok(_) => return Ok(()),
+            }
+        }
+    }
+}
 
 impl HostIo {
     /// A returned frame must not activate a private executor or new budget.
@@ -1135,10 +1163,6 @@ impl Pending {
 
     /// Return the next sequence on this very same debit for the mirror
     /// mate. Do not lose an already verified primary in a width-one race.
-    pub(crate) fn read_mate(self, member: &File, ranges: [(u64, usize); 2]) -> io::Result<Pending> {
-        self.read_framed_mate(member, ranges, None)
-    }
-
     pub(crate) fn read_framed_mate(mut self, member: &File, ranges: [(u64, usize); 2], wide: Option<&WideReadSpace>) -> io::Result<Pending> {
         if !self.terminal || !matches!(self.op, Op::Read | Op::WideRead) || !matches!(self.offer.lane, Lane::Read | Lane::Write)
             || self.output.is_some() || self.offer.posted
@@ -1182,15 +1206,7 @@ impl Pending {
     pub(crate) fn wait_until(&mut self, deadline: std::time::Instant) -> io::Result<Completion> {
         loop {
             if let Some(result) = self.poll()? { return Ok(result); }
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
-            if left.is_zero() { return Err(io::ErrorKind::TimedOut.into()); }
-            let timeout = Timespec { tv_sec: left.as_secs() as _, tv_nsec: left.subsec_nanos() as _ };
-            let socket = self.readiness();
-            let mut fds = [PollFd::new(&socket, PollFlags::IN)];
-            match poll(&mut fds, Some(&timeout)) {
-                Err(rustix::io::Errno::INTR) | Ok(_) => continue,
-                Err(error) => return Err(error.into()),
-            }
+            self.issuing_host().wait_event(Some(self.readiness()), deadline)?;
         }
     }
 

@@ -446,7 +446,7 @@ impl PendingVolumeInstall<'_> {
             InstallPhase::Selecting(checkpoint) => Some(checkpoint.flight.pending.readiness()),
             InstallPhase::Finished => return Err(stale()),
         };
-        self.host.wait_volume_event(ready, deadline).map_err(|source| {
+        self.host.wait_event(ready, deadline).map_err(|source| {
             if self.host.lost() { PoolRuntimeError::PublicationRequiresReopen }
             else { PoolRuntimeError::Io { operation: "wait for hosted volume progress", path: PathBuf::from("Pool volume"), source } }
         })
@@ -455,7 +455,7 @@ impl PendingVolumeInstall<'_> {
     /// Wait after failing to borrow the Pool even if the operation's
     /// terminal fd is already readable. Never consume a reply here.
     pub fn wait_for_owner(&self, deadline: Instant) -> Result<()> {
-        self.host.wait_volume_event(None, deadline).map_err(|source| {
+        self.host.wait_event(None, deadline).map_err(|source| {
             if self.host.lost() { PoolRuntimeError::PublicationRequiresReopen }
             else { PoolRuntimeError::Io { operation: "wait for volume owner", path: PathBuf::from("Pool volume"), source } }
         })

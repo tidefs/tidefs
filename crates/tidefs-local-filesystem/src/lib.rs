@@ -5181,7 +5181,7 @@ impl SharedPoolDatasetOwner {
         use tidefs_pool_runtime::PoolRuntimeError;
         if !wait || Instant::now() >= until { return Err(PoolRuntimeError::volume_selector_busy().into()); }
         if let Some(host) = self.host_io() {
-            if host.wait_volume_event(None, until).is_err() {
+            if host.wait_event(None, until).is_err() {
                 return Err(if host.lost() { PoolRuntimeError::PublicationRequiresReopen }
                     else { PoolRuntimeError::volume_selector_busy() }.into());
             }

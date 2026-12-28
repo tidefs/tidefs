@@ -2,66 +2,19 @@
 //! Hosted volume work. The owner selects the roster and grants the
 //! lease; only an exact terminal reply releases a submitted physical pin.
 use super::*;
-use super::host_record::{CheckedImage, Expectation, Placement, Reference, Verification, terminal_read_error};
-use crate::host_io::{Completion, HostIo, Image, Lane, Pending, ReturnedRead, MAX_IMAGE};
-use crate::store::{io_error, HostedPair, LeasedRawRecord, RawReadLease, RawReadSource};
-use rustix::event::{poll, PollFd, PollFlags, Timespec};
-use std::fs::File;
+use super::host_record::{Member, Placement, Record, RecordRead, Reference, ReturnedRecord, Selected, View, excluded_edge};
+use crate::host_io::{Completion, HostIo, Image, Lane, Pending, MAX_IMAGE};
+use crate::store::{io_error, HostedPair, RawReadLease, RawReadSource};
 use std::io;
-use std::os::fd::BorrowedFd;
 use std::time::Instant;
 
 fn invalid() -> StoreError {
     StoreError::InvalidOptions { reason: "hosted volume observation does not match the selected record" }
 }
 
-impl HostIo {
-    /// A readiness hint never consumes the terminal reply. Also observe
-    /// registration HUP without reading the protected liveness socket.
-    pub fn wait_volume_event(&self, ready: Option<BorrowedFd<'_>>, deadline: Instant) -> io::Result<()> {
-        let closed = || io::Error::from(io::ErrorKind::NotConnected);
-        loop {
-            let live = self.liveness().ok_or_else(closed)?;
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() { return Err(io::ErrorKind::TimedOut.into()); }
-            let bound = if ready.is_none() { left.min(Duration::from_millis(1)) } else { left };
-            let timeout = Timespec { tv_sec: bound.as_secs() as _, tv_nsec: bound.subsec_nanos() as _ };
-            let mut fds = [PollFd::new(&live, PollFlags::empty()), PollFd::new(&live, PollFlags::empty())];
-            if let Some(ref fd) = ready { fds[1] = PollFd::new(fd, PollFlags::IN); }
-            match poll(&mut fds, Some(&timeout)) {
-                Err(rustix::io::Errno::INTR) => continue,
-                Err(error) => return Err(error.into()),
-                Ok(_) if self.lost() || !fds[0].revents().is_empty() => {
-                    self.disconnect();
-                    return Err(closed());
-                }
-                Ok(0) if ready.is_some() => continue,
-                Ok(_) => return Ok(()),
-            }
-        }
-    }
-}
-
 impl PendingHostBody {
     pub fn wait_volume_ready(&self, deadline: Instant) -> io::Result<()> {
-        self.volume_host().wait_volume_event(self.completion_readiness(), deadline)
-    }
-}
-
-fn wait_until(pending: &mut Pending, deadline: Instant) -> io::Result<Completion> {
-    loop {
-        if let Some(result) = pending.poll()? {
-            return Ok(result);
-        }
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() { return Err(io::ErrorKind::TimedOut.into()); }
-        let timeout = Timespec { tv_sec: left.as_secs() as _, tv_nsec: left.subsec_nanos() as _ };
-        let socket = pending.readiness();
-        let mut fds = [PollFd::new(&socket, PollFlags::IN)];
-        match poll(&mut fds, Some(&timeout)) {
-            Err(rustix::io::Errno::INTR) | Ok(_) => continue,
-            Err(error) => return Err(error.into()),
-        }
+        self.volume_host().wait_event(self.completion_readiness(), deadline)
     }
 }
 
@@ -87,7 +40,7 @@ pub fn prepare_hosted_volume_write(host: &HostIo, bytes: &[u8], deadline: Instan
     let input = Image::copy_from(bytes)?;
     if Instant::now() >= deadline { return Err(io::ErrorKind::TimedOut.into()); }
     let mut pending = offer.prepare_image(input)?;
-    let Completion::Prepared(prepared) = wait_until(&mut pending, deadline)? else {
+    let Completion::Prepared(prepared) = pending.wait_until(deadline)? else {
         return Err(io::ErrorKind::InvalidData.into());
     };
     let digest = prepared.digest();
@@ -97,33 +50,6 @@ pub fn prepare_hosted_volume_write(host: &HostIo, bytes: &[u8], deadline: Instan
     }
     if Instant::now() >= deadline { return Err(io::ErrorKind::TimedOut.into()); }
     Ok(HostedVolumeWrite { image, _charge: pending })
-}
-
-// Even unwinding between transfer and collection cannot release the raw
-// generation before the provider has relinquished its read authority.
-struct PostedRead<'a> {
-    pending: Option<Pending>,
-    lease: &'a mut RawReadLease,
-}
-
-impl Drop for PostedRead<'_> {
-    fn drop(&mut self) {
-        if self.pending.as_ref().is_some_and(|pending| !pending.terminal()) {
-            self.lease.abandon_hosted_pin();
-        }
-    }
-}
-
-// A refused reservation is known not to have posted anything. Wait only
-// for that case; an offer/post/terminal error is never a retry token.
-fn reserve_volume_read(host: &HostIo, deadline: Instant) -> io::Result<crate::host_io::Offer> {
-    loop {
-        if host.lost() { return Err(io::ErrorKind::BrokenPipe.into()); }
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() { return Err(io::ErrorKind::TimedOut.into()); }
-        if let Some(offer) = host.reserve(Lane::Read)? { return Ok(offer); }
-        std::thread::sleep(left.min(Duration::from_millis(1)));
-    }
 }
 
 /// The volume wire owner supplies the encoded maxima for its two node roles.
@@ -157,21 +83,6 @@ fn walk_volume_nodes<N>(level: u8, root: MapReference, bounds: HostedVolumeNodeB
     })
 }
 
-fn excluded_edge() -> StoreError {
-    StoreError::InvalidOptions { reason: "selected volume edge is excluded by the current append" }
-}
-
-fn sample_volume_pair(source: &RawReadSource, birth: RawReceiptIdentity) -> Result<bool> {
-    let key = birth.payload.key;
-    if !source.generation_current() { return Err(invalid()); }
-    match source.hosted_pair(key, placement_receipt_object_key(key))? {
-        HostedPair::Current(pair) if pair == (birth.payload, birth.receipt) && source.generation_current() => Ok(true),
-        HostedPair::Pending => Ok(false),
-        HostedPair::Excluded => Err(excluded_edge()),
-        HostedPair::Absent | HostedPair::Current(_) => Err(invalid()),
-    }
-}
-
 fn wait_volume_witness<T>(deadline: Instant, mut sample: impl FnMut() -> Result<Option<T>>) -> Result<T> {
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -183,87 +94,18 @@ fn wait_volume_witness<T>(deadline: Instant, mut sample: impl FnMut() -> Result<
     }
 }
 
-// Only a pending local witness waits. A changed/excluded pair is not a
-// transport failure, and never authorizes repeating a sent transfer.
-fn recheck_volume_pair(source: &RawReadSource, birth: RawReceiptIdentity, deadline: Instant) -> Result<()> {
-    wait_volume_witness(deadline, || Ok(sample_volume_pair(source, birth)?.then_some(())))
-}
-
-enum ReadTurn {
-    Singleton,
-    First(crate::host_io::Offer, [(u64, usize); 2]),
-    Mate(ReturnedRead),
-}
-
-type VolumeRanges = [(u64, usize); 2];
-
-fn qualify_volume_read<'a>(host: &HostIo, source: &'a RawReadSource, lease: &RawReadLease,
-    birth: RawReceiptIdentity) -> Result<(&'a File, VolumeRanges)>
-{
-    let file = source.hosted_file.as_ref().ok_or_else(invalid)?.loan(host)?;
-    let body = lease.hosted_range(birth.payload).ok_or_else(invalid)?;
-    let receipt = lease.hosted_range(birth.receipt).ok_or_else(invalid)?;
-    if birth.receipt.payload_len > 4096 || body.1.saturating_add(receipt.1) > MAX_IMAGE { return Err(invalid()); }
-    Ok((file, [body, receipt]))
-}
-
-fn read_pair_image(
-    host: &HostIo, source: &RawReadSource, lease: &mut RawReadLease,
-    birth: RawReceiptIdentity, target: (&File, VolumeRanges), deadline: Instant, turn: ReadTurn,
-) -> Result<(Image, usize, ReturnedRead)> {
-    let check = || recheck_volume_pair(source, birth, deadline);
-    if host.lost() { return Err(invalid()); }
-    if Instant::now() >= deadline {
-        return Err(io_error("host volume read deadline", Path::new("host volume READ lane"), io::ErrorKind::TimedOut.into()));
-    }
-    // The mirror's first offer is minted only after both member samples.
-    // Do not park that empty READ port on a second local wait.
-    if !matches!(&turn, ReadTurn::First(..)) { check()?; }
-    let (file, [body, copy]) = target;
-    if Instant::now() >= deadline { return Err(volume_map_timeout()); }
-    let lane = Path::new("host volume READ lane");
-    let needs_mate = matches!(&turn, ReadTurn::First(..));
-    let pending = match turn {
-        ReadTurn::Mate(primary) => {
-            if !primary.issuing_host().same_import(host) { return Err(invalid()); }
-            primary.into_mate().ok_or_else(invalid)?.read_mate(file, [body, copy])
-        }
-        ReadTurn::First(offer, mate) => offer.read_framed(file, [body, copy], None, Some(mate)),
-        ReadTurn::Singleton => {
-            let offer = reserve_volume_read(host, deadline).map_err(|error| io_error("reserve volume read", lane, error))?;
-            check()?;
-            if Instant::now() >= deadline { return Err(volume_map_timeout()); }
-            offer.read(file, [body, copy])
-        }
-    }.map_err(|error| io_error("post volume read", lane, error))?;
-    let mut posted = PostedRead { pending: Some(pending), lease };
-    let result = wait_until(posted.pending.as_mut().expect("posted volume read"), deadline);
-    let Completion::Read(image) = result.map_err(|error| io_error("collect volume read", lane, terminal_read_error(error)))? else {
-        return Err(invalid());
-    };
-    check()?;
-    if host.lost() || image.len() != body.1 + copy.1 { return Err(invalid()); }
-    let charge = posted.pending.take().expect("terminal volume read").returned(needs_mate, &mut None)
-        .map_err(|error| io_error("fund terminal volume read", lane, error))?;
-    Ok((image, body.1, charge))
-}
-
 fn read_pair(
     host: &HostIo, source: &RawReadSource, lease: &mut RawReadLease,
     accounting: &crate::device::SingleReadAccounting, birth: RawReceiptIdentity, digest: [u8; 32],
-    selected: Option<(&LeasedRawRecord, &LeasedRawRecord)>, deadline: Instant,
-) -> Result<CheckedImage> {
-    let target = qualify_volume_read(host, source, lease, birth)?;
-    let input = read_pair_image(host, source, lease, birth, target, deadline, ReadTurn::Singleton)?;
+    selected: Option<Selected<'_>>, deadline: Instant,
+) -> Result<ReturnedRecord> {
+    let first = Member { raw: source, accounting, pair: (birth.payload, birth.receipt), selected };
     let placement = Placement {
         epoch: birth.topology, member: birth.member, mirror: None, reference: Reference::Volume(digest),
     };
-    let (image, _charge) = accounting.observe(Verification::start(lease, (birth.payload, birth.receipt), input,
-        selected, Expectation::Parent { placement, with_leaf: false })
-        .and_then(|job| job.until(host, deadline)))?;
-    if host.lost() { return Err(invalid()); }
-    recheck_volume_pair(source, birth, deadline)?;
-    Ok(image)
+    RecordRead::new(lease, None).read(host, Record {
+        view: View::Volume(deadline), first, mate: None, placement, leaf: None,
+    })
 }
 
 impl PreparedMemberNodeWalk {
@@ -331,7 +173,7 @@ impl PinnedMemberNodeReader {
         };
         if !(1..=limit).contains(&birth.payload.payload_len) { return None; }
         let bytes = match read_pair(host, &self.raw, &mut self.lease, &self.accounting, birth, digest, None, deadline) {
-            Ok(image) => image.bytes().to_vec(),
+            Ok(image) => image.checked.bytes().to_vec(),
             Err(error) => { *failure = Some(error); return None; }
         };
         let checksum = self.read_checksum.then(|| tidefs_checksum_tree::ObjectDigest::compute(
@@ -398,7 +240,7 @@ impl PreparedMirrorMapPair {
         let checksum = self.readers.iter().any(|reader| reader.read_checksum);
         match read_mirror_pair(host, &mut self.readers, births, digest, self.reserved_generation, None, deadline) {
             Ok(image) => {
-                let bytes = image.bytes().to_vec();
+                let bytes = image.checked.bytes().to_vec();
                 let checksum = checksum.then(|| tidefs_checksum_tree::ObjectDigest::compute(
                     &bytes, &tidefs_checksum_tree::DomainTag::ReadVerify.derive_key(),
                 ));
@@ -416,51 +258,29 @@ fn volume_map_timeout() -> StoreError {
 fn read_mirror_pair(
     host: &HostIo, readers: &mut [PinnedMemberNodeReader; 2], births: [RawReceiptIdentity; 2],
     digest: [u8; 32], ceiling: u64, slots: Option<&[MirrorAllocationSlots; 2]>, deadline: Instant,
-) -> Result<CheckedImage> {
+) -> Result<ReturnedRecord> {
     let [first, second] = births;
-    if first.topology != second.topology || first.payload.key != second.payload.key
-        || first.payload.payload_len != second.payload.payload_len { return Err(invalid()); }
+    if first.topology != second.topology { return Err(invalid()); }
     let [left, right] = readers;
-    let left_target = qualify_volume_read(host, &left.raw, &left.lease, first)?;
-    let right_target = qualify_volume_read(host, &right.raw, &right.lease, second)?;
-    let mate = right_target.1;
     if let Some(slots) = slots {
         if slots.iter().zip(births).any(|(slot, birth)| !slot.payload.is_at(birth.payload) || !slot.receipt.is_at(birth.receipt)) {
             return Err(invalid());
         }
     }
-    let offer = wait_volume_witness(deadline, || {
-        if host.lost() { return Err(invalid()); }
-        let both = || {
-            let a = sample_volume_pair(&left.raw, first)?;
-            let b = sample_volume_pair(&right.raw, second)?;
-            Ok::<_, StoreError>(a && b)
-        };
-        if !both()? { return Ok(None); }
-        let offer = host.reserve(Lane::Read).map_err(|error| io_error("reserve mirror volume read", Path::new("host volume READ lane"), error))?;
-        if offer.is_some() && both()? { Ok(offer) } else { Ok(None) }
-    })?;
-    let read = |raw: &RawReadSource, lease: &mut RawReadLease, accounting: &crate::device::SingleReadAccounting,
-        target: (&File, VolumeRanges), side: usize, turn, expectation| {
-        let birth = births[side];
-        let input = read_pair_image(host, raw, lease, birth, target, deadline, turn)?;
-        let selected = slots.map(|slots| (&slots[side].payload, &slots[side].receipt));
-        let result = accounting.observe(Verification::start(lease, (birth.payload, birth.receipt), input, selected, expectation)
-            .and_then(|job| job.until(host, deadline)))?;
-        recheck_volume_pair(raw, birth, deadline)?;
-        Ok::<_, StoreError>(result)
-    };
+    let selected = |i: usize| slots.map(|rows| (&rows[i].payload, &rows[i].receipt));
     let placement = Placement {
         epoch: first.topology, member: first.member, mirror: Some((second.member, ceiling)),
         reference: Reference::Volume(digest),
     };
-    let (image, primary) = read(&left.raw, &mut left.lease, &left.accounting, left_target,
-        0, ReadTurn::First(offer, mate), Expectation::Parent { placement, with_leaf: false })?;
-    let (body, _mate) = read(&right.raw, &mut right.lease, &right.accounting, right_target,
-        1, ReadTurn::Mate(primary), Expectation::Replica(image))?;
-    if host.lost() { return Err(invalid()); }
-    recheck_volume_pair(&left.raw, first, deadline)?;
-    Ok(body)
+    let record = Record {
+        view: View::Volume(deadline),
+        first: Member { raw: &left.raw, accounting: &left.accounting,
+            pair: (first.payload, first.receipt), selected: selected(0) },
+        mate: Some(Member { raw: &right.raw, accounting: &right.accounting,
+            pair: (second.payload, second.receipt), selected: selected(1) }),
+        placement, leaf: None,
+    };
+    RecordRead::new(&mut left.lease, Some(&mut right.lease)).read(host, record)
 }
 
 /// Only published, digest-bound rows use this route. A read pin spans
@@ -661,7 +481,7 @@ impl HostedVolumeReads {
                 for (i, row) in rows.into_iter().enumerate() {
                     let image = read_pair(host, &reader.raw, &mut reader.lease, &reader.accounting,
                         row.birth, row.digest, Some((&row.slots.payload, &row.slots.receipt)), deadline)?;
-                    accept(i, image.bytes())?;
+                    accept(i, image.checked.bytes())?;
                     births.push((RawProtectionIdentity::Singleton(row.birth), [row.checksum, None]));
                 }
                 Ok(births)
@@ -670,7 +490,7 @@ impl HostedVolumeReads {
                 let mut births = Vec::with_capacity(rows.len());
                 for (i, row) in rows.into_iter().enumerate() {
                     let image = read_mirror_pair(host, &mut readers, row.births, row.digest, ceiling, Some(&row.slots), deadline)?;
-                    accept(i, image.bytes())?;
+                    accept(i, image.checked.bytes())?;
                     births.push((RawProtectionIdentity::Mirror(Box::new(row.births)), row.checksums));
                 }
                 Ok(births)

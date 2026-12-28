@@ -31,7 +31,9 @@ mod host_record;
 #[cfg(target_os = "linux")]
 mod hosted_read;
 #[cfg(target_os = "linux")]
-pub use hosted_read::{HostedMemberRead, HostedMemberRecord, HostedMemberPost, HostedReadStamp};
+pub use hosted_read::{HostedMemberRead, HostedMemberRecord, HostedReadStamp};
+#[cfg(target_os = "linux")]
+pub use host_record::HostedMemberPost;
 #[cfg(target_os = "linux")]
 mod host_volume;
 #[cfg(target_os = "linux")]

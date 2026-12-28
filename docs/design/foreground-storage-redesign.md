@@ -244,6 +244,35 @@ first result remains private until its matching mate has passed both
 frame checks and agrees byte for byte. Never treat a packed adjacent
 child as corroboration of its parent.
 
+For a parent and its one named child the Store samples both pairs under
+one index and publication cut. A short READ can carry the two disjoint
+ranges in either order, even after independent physical placement.
+Each range covers just one packed body and receipt. No intervening
+record is read. An absent hint is not an error: consult the checked
+parent first and bind a child only by its actual key, generation, length
+and digest. Keep the two pairs in one witness through delivery.
+
+Drive that record in the Pool. The file carrier used to poll an issued
+record while the block carrier issued each copy separately and waited
+inside its own read loop. Sharing only the checksum routine left both
+responsible for deciding which member was on loan, when its mate could
+start and whether a late result could be reused. Instead bind the pair,
+its member loans and the reference selected by the caller. Reserve
+both legs before the first send. Issue one leg, check the exact return,
+then recheck the selected identities before the next send or delivery.
+A busy index parks the checked image. It cannot issue another READ.
+Only an unresolved member loan can leave its physical pin behind.
+
+A file request yields the next descriptor to its dispatcher. A detached
+volume request waits for the same event with its original deadline and
+registration. Neither owns a separate verifier or a second mirror turn.
+Keep volume records charged until the caller consumes their bytes, even
+on a width-one host. There is no new queue or per-record allocation.
+A slow replica still limits one request. A stalled observation must not
+exclude independent readers on other ports. Reject the design on stale
+or corrupt delivery, a lost return debit, a repeat issue under pressure,
+or a regression in the matched cold read after extraction and recovery.
+
 The block carrier scatters directly from each such checked image into
 one bounded request result, then drops it. Delta masks can name multiple
 pieces of one allocation. No payload-sized temporary per piece, mirror

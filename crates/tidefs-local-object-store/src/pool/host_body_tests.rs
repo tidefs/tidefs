@@ -1194,19 +1194,74 @@ fn strict_prefix_declines_duplicate_names_without_staging_on_either_side_of_inli
 
 #[test]
 #[ignore = "requires isolated Linux root and a running production tidefs-io provider"]
+fn volume_retains_the_exact_member_response_until_consumption() {
+    use std::time::Instant;
+    for copies in [1, 2] {
+        let (fixture, mut pool) = Fixture::with_members(copies);
+        let key = key(b"volume read custody");
+        let bytes = [0x73; 4096];
+        let (_, receipt) = pool.put_with_receipt(IoClass::Data, key, &bytes).unwrap();
+        pool.sync_all().unwrap();
+        let host = fixture.host(&pool);
+        for valid in [true, false, true] {
+            let mut digest = receipt.payload_digest;
+            if !valid { digest[0] ^= 1; }
+            let input = pool.bind_hosted_volume_payloads(copies == 2,
+                &[(key, digest, bytes.len() as u64)]).unwrap().unwrap();
+            // Leave no image slot: the last port now owns the frame
+            // throughout scatter, even on a single-worker mirror.
+            let mut held = Vec::new();
+            while let Some(grant) = host.reserve_read_result() { held.push(grant); }
+            let before = host.read_terminals().0;
+            let mut delivered = false;
+            let result = input.read(&host, Instant::now() + Duration::from_secs(10), |index, payload| {
+                assert!(valid && !delivered);
+                assert_eq!(index, 0);
+                assert_eq!(payload, bytes);
+                assert!(host.reserve(Lane::Read).unwrap().is_none());
+                delivered = true;
+                Ok::<_, StoreError>(())
+            });
+            assert_eq!(result.is_ok(), valid);
+            assert_eq!(delivered, valid);
+            assert_eq!(host.read_terminals().0 - before, if valid { u64::from(copies) } else { 1 });
+            assert!(host.reserve(Lane::Read).unwrap().is_some());
+            assert!(!host.lost());
+        }
+        host.retire().unwrap();
+    }
+}
+
+#[test]
+#[ignore = "requires isolated Linux root and a running production tidefs-io provider"]
 fn adjacent_read_checks_every_frame_and_the_manifest_generation() {
+    for separate in [false, true] { check_joined_read(separate); }
+}
+
+fn check_joined_read(separate: bool) {
     let (fixture, mut pool) = Fixture::new();
     let host = fixture.host(&pool);
     let leaf = key(b"one leaf");
     let parent = key(b"one manifest");
     let payload = b"verified one-leaf bytes";
-    let mut body = pool.post_host_file_batch(&host, &[(leaf, payload.as_slice())], parent, 1 << 20,
-        |rows| rows[0].generation.to_le_bytes().to_vec()).unwrap().unwrap();
-    await_worker(&body);
-    let receipts = pool.collect_host_graph(&mut body).unwrap().unwrap();
-    assert_eq!(receipts.len(), 2);
-    drop(body);
-    let generation = receipts[0].generation;
+    let generation = if separate {
+        let (_, receipt) = pool.put_with_receipt(IoClass::Data, leaf, payload).unwrap();
+        // Larger than a short image. No transfer can span this gap.
+        let gap = vec![0x42; crate::host_io::MAX_IMAGE];
+        pool.put_with_receipt(IoClass::Data, key(b"other file"), &gap).unwrap();
+        pool.put_with_receipt(IoClass::Data, parent, &receipt.generation.to_le_bytes()).unwrap();
+        let first = pool.raw_primary_store().location_of(leaf).unwrap();
+        let last = pool.raw_primary_store().location_of(parent).unwrap();
+        assert!(last.payload_offset.abs_diff(first.payload_offset) > gap.len() as u64);
+        receipt.generation
+    } else {
+        let mut body = pool.post_host_file_batch(&host, &[(leaf, payload.as_slice())], parent, 1 << 20,
+            |rows| rows[0].generation.to_le_bytes().to_vec()).unwrap().unwrap();
+        await_worker(&body);
+        let receipts = pool.collect_host_graph(&mut body).unwrap().unwrap();
+        assert_eq!(receipts.len(), 2);
+        receipts[0].generation
+    };
     let size = payload.len() as u64;
     let keys = [leaf, placement_receipt_object_key(leaf), parent, placement_receipt_object_key(parent)];
     let offsets = keys.map(|key| pool.raw_primary_store().location_of(key).unwrap().payload_offset);

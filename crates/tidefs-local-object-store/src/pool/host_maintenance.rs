@@ -11,24 +11,6 @@ use std::time::{Duration, Instant};
 
 const OBSERVATION_TIME: Duration = Duration::from_secs(30);
 
-// Keep the readiness wait local to the detached caller. No host poll is
-// performed by an owner turn, and retries share the same absolute deadline.
-fn await_observation(pending: &mut Pending, deadline: Instant) -> io::Result<Completion> {
-    use rustix::event::{poll, PollFd, PollFlags, Timespec};
-    loop {
-        if let Some(result) = pending.poll()? { return Ok(result); }
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() { return Err(io::ErrorKind::TimedOut.into()); }
-        let timeout = Timespec { tv_sec: left.as_secs() as _, tv_nsec: left.subsec_nanos() as _ };
-        let socket = pending.readiness();
-        let mut fds = [PollFd::new(&socket, PollFlags::IN)];
-        match poll(&mut fds, Some(&timeout)) {
-            Err(rustix::io::Errno::INTR) | Ok(_) => continue,
-            Err(error) => return Err(error.into()),
-        }
-    }
-}
-
 struct InFlight<'a> {
     pending: Pending,
     lease: &'a mut RawReadLease,
@@ -65,7 +47,7 @@ impl<const N: usize> PreparedMemberMetadata<N> {
         let pending = offer.read(file, ranges)
             .map_err(|e| io_error("post maintenance read", path, e))?;
         let mut active = InFlight { pending, lease: &mut self.lease };
-        let Completion::Read(image) = await_observation(&mut active.pending, deadline)
+        let Completion::Read(image) = active.pending.wait_until(deadline)
             .map_err(|e| io_error("collect maintenance read", path, e))? else { return Err(refusal()); };
         if host.lost() { return Err(refusal()); }
         Ok(Some(image))
@@ -277,7 +259,7 @@ impl PreparedIdleRepack {
             let pending = offer.read(file, [(offset, len), (0, 0)])
                 .map_err(|error| io_error("post repack source", path, error))?;
             let mut active = InFlight { pending, lease };
-            let result = await_observation(&mut active.pending, deadline);
+            let result = active.pending.wait_until(deadline);
             if host.lost() { return Err(refusal()); }
             match result {
                 Ok(Completion::Read(image)) => Ok(Ok(image)),
@@ -376,7 +358,7 @@ impl PinnedRepairTarget {
             .map_err(|error| io_error("post repair target", path, error))?;
         let outcome = {
             let mut active = InFlight { pending, lease: &mut self.lease };
-            let Completion::Read(image) = await_observation(&mut active.pending, deadline)
+            let Completion::Read(image) = active.pending.wait_until(deadline)
                 .map_err(|error| io_error("collect repair target", path, error))?
                 else { return Err(refusal()); };
             if host.lost() { return Err(refusal()); }

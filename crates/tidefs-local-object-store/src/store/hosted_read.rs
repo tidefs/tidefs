@@ -201,19 +201,16 @@ impl RawReadSource {
         self.generation.load(Ordering::Acquire) & !RawReadLease::PIN_MASK == self.expected
     }
 
-    pub(crate) fn try_hosted_pair(
-        &self, key: ObjectKey, receipt: ObjectKey,
-    ) -> Result<Option<(ObjectLocation, ObjectLocation)>> {
-        match self.hosted_pair(key, receipt)? {
-            HostedPair::Current(pair) => Ok(Some(pair)),
-            HostedPair::Absent => Ok(None),
-            HostedPair::Pending | HostedPair::Excluded => Err(io_error(
-                "qualify hosted read predecessor", self.path.as_path(), io::ErrorKind::WouldBlock.into(),
-            )),
-        }
+    pub(crate) fn hosted_pair(&self, key: ObjectKey, receipt: ObjectKey) -> Result<HostedPair> {
+        Ok(self.hosted_pairs((key, receipt), None)?.0)
     }
 
-    pub(crate) fn hosted_pair(&self, key: ObjectKey, receipt: ObjectKey) -> Result<HostedPair> {
+    /// An optional dependency shares the primary's cut, generation and
+    /// index. Never probe a missing parent's child, and never let a
+    /// contended observation stand in for an absent object.
+    pub(crate) fn hosted_pairs(&self, primary: (ObjectKey, ObjectKey), other: Option<(ObjectKey, ObjectKey)>)
+        -> Result<(HostedPair, Option<HostedPair>)>
+    {
         use std::sync::TryLockError;
         let invalid = || StoreError::InvalidOptions { reason: "hosted member view requires reopen" };
         let Some(view) = self.hosted_file.as_ref().and_then(|reader| reader.guard.get()) else {
@@ -223,49 +220,57 @@ impl RawReadSource {
         // never hold either index/history guard while changing this cut.
         let cut = match view.cut.try_read() {
             Ok(cut) => cut,
-            Err(TryLockError::WouldBlock) => return Ok(HostedPair::Pending),
+            Err(TryLockError::WouldBlock) => return Ok((HostedPair::Pending, None)),
             Err(TryLockError::Poisoned(_)) => return Err(invalid()),
         };
         if view.owner.transition_requires_reopen() { return Err(invalid()); }
         let parked = view.owner.host_selecting();
         let hold = match (&*cut, parked) {
-            (MemberCut::Draft, _) | (MemberCut::Settled, true) => return Ok(HostedPair::Pending),
+            (MemberCut::Draft, _) | (MemberCut::Settled, true) => return Ok((HostedPair::Pending, None)),
             (MemberCut::Append(hold), true) => {
                 let Some(hold) = hold.upgrade().filter(|hold| hold.readable_at(self.expected)) else {
-                    return Ok(HostedPair::Pending);
+                    return Ok((HostedPair::Pending, None));
                 };
                 Some(hold)
             }
-            (MemberCut::Append(_), false) => return Ok(HostedPair::Pending),
+            (MemberCut::Append(_), false) => return Ok((HostedPair::Pending, None)),
             (MemberCut::Settled, false) => None,
         };
         let index = match self.index.try_read() {
             Ok(index) => index,
-            Err(TryLockError::WouldBlock) => return Ok(HostedPair::Pending),
+            Err(TryLockError::WouldBlock) => return Ok((HostedPair::Pending, None)),
             Err(TryLockError::Poisoned(_)) => return Err(invalid()),
         };
-        let pair = index.get(&key).zip(index.get(&receipt))
-            .filter(|(payload, copy)| payload.sequence < copy.sequence)
-            .map(|(&payload, &copy)| (payload, copy));
-        let Some(pair) = pair else { return Ok(if parked { HostedPair::Excluded } else { HostedPair::Absent }); };
-        if let Some(hold) = hold {
-            match predecessor_pair(&hold, key, receipt, pair, self.data_end, &view.history, &view.retired) {
-                PredecessorPair::Excluded => return Ok(HostedPair::Excluded),
-                PredecessorPair::Pending => return Ok(HostedPair::Pending),
-                PredecessorPair::Current => (),
-            }
-            if !hold.readable_at(self.expected) || !view.owner.allows_mutation() { return Ok(HostedPair::Pending); }
-        } else {
-            let retired = match view.retired.try_read() {
-                Ok(retired) => retired,
-                Err(TryLockError::WouldBlock) => return Ok(HostedPair::Pending),
+        let retired = if hold.is_none() {
+            match view.retired.try_read() {
+                Ok(retired) => Some(retired),
+                Err(TryLockError::WouldBlock) => return Ok((HostedPair::Pending, None)),
                 Err(TryLockError::Poisoned(_)) => return Err(invalid()),
-            };
-            if retired.contains(&pair.0.sequence) || retired.contains(&pair.1.sequence) { return Ok(HostedPair::Absent); }
-        }
+            }
+        } else { None };
+        let lookup = |(key, receipt)| {
+            let pair = index.get(&key).zip(index.get(&receipt))
+                .filter(|(payload, copy)| payload.sequence < copy.sequence)
+                .map(|(&payload, &copy)| (payload, copy));
+            let Some(pair) = pair else { return if parked { HostedPair::Excluded } else { HostedPair::Absent }; };
+            if let Some(hold) = &hold {
+                match predecessor_pair(hold, key, receipt, pair, self.data_end, &view.history, &view.retired) {
+                    PredecessorPair::Excluded => return HostedPair::Excluded,
+                    PredecessorPair::Pending => return HostedPair::Pending,
+                    PredecessorPair::Current => (),
+                }
+            } else if let Some(retired) = &retired {
+                if retired.contains(&pair.0.sequence) || retired.contains(&pair.1.sequence) { return HostedPair::Absent; }
+            }
+            HostedPair::Current(pair)
+        };
+        let first = lookup(primary);
+        let second = if matches!(first, HostedPair::Current(_)) { other.map(lookup) } else { None };
         if view.owner.transition_requires_reopen() { return Err(invalid()); }
-        if view.owner.host_selecting() != parked || !self.generation_current() { return Ok(HostedPair::Pending); }
-        Ok(HostedPair::Current(pair))
+        if hold.is_some_and(|hold| !hold.readable_at(self.expected) || !view.owner.allows_mutation())
+            || view.owner.host_selecting() != parked || !self.generation_current()
+        { return Ok((HostedPair::Pending, None)); }
+        Ok((first, second))
     }
 }
 

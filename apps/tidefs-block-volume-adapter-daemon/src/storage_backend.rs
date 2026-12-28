@@ -1819,7 +1819,7 @@ fn wait_volume_flush_gate(runtime: &SharedPoolRuntime, until: Instant) -> Result
     if Instant::now() >= until { return Err(volume_flush_refused()); }
     #[cfg(target_os = "linux")]
     if let Some(host) = runtime.host.get() {
-        return host.wait_volume_event(None, until).map_err(|error| {
+        return host.wait_event(None, until).map_err(|error| {
             if host.lost() { map_pool_runtime_error(tidefs_pool_runtime::PoolRuntimeError::PublicationRequiresReopen) }
             else if error.kind() == std::io::ErrorKind::TimedOut { volume_flush_refused() }
             else { BackendError::Io(error) }
