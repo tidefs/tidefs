@@ -1,9 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Detached prepare and selection for a funded ordinary raw checkpoint.
 use super::*;
-use crate::host_io::{CheckpointCustody, Completion, HostIo, Lane, Pending};
+use super::transactions::{CheckpointCustody, CheckpointTurn};
+use crate::host_io::{Completion, HostIo, Offer, Pending};
 use crate::store::{io_error, RawHostCheckpoint, RawHostPrefix};
 use std::os::fd::BorrowedFd;
+
+/// The semantic owner specifies what must survive the cut. Only the
+/// physical publisher may resolve that into member order and barriers.
+pub enum CheckpointProtection {
+    Selected,
+    WithDerivative { key: ObjectKey, bytes: u64 },
+    MirrorInventory { predecessor: [u8; 32] },
+    MirrorHandoff { predecessor: [u8; 32] },
+}
 
 struct ReusedDependency {
     bytes: Vec<u8>,
@@ -30,6 +40,10 @@ enum Phase {
     Prepare(usize),
     Select(usize),
     Handoff(usize),
+    AwaitingDerivative,
+    Derivative,
+    Finished,
+    Aborted,
 }
 
 /// The Pool is not lent to the provider. This ticket owns only the exact
@@ -52,35 +66,55 @@ pub struct PendingHostCheckpoint {
     full: Option<(u64, [u64; 2])>,
     derivative: Option<DerivativePromise>,
     derivative_post: Option<PostedDerivative>,
-    armed: bool,
 }
 
 impl PendingHostCheckpoint {
-    pub fn readiness(&self) -> BorrowedFd<'_> {
-        self.pending.as_ref().expect("hosted checkpoint is terminal").readiness()
+    pub fn protected_tail(&self) -> u64 {
+        self.derivative.as_ref().map_or(0, |row| row.price)
     }
 
-    fn fence(&self) {
+    pub fn readiness(&self) -> BorrowedFd<'_> {
+        self.pending.as_ref().filter(|pending| !pending.terminal())
+            .expect("hosted checkpoint has no in-flight barrier").readiness()
+    }
+
+    /// Abandon an issued publication, including a selected root with an
+    /// unpaid derivative. Fence before returning WORK, the port or any
+    /// member hold. A completed flight only loses its reusable sync evidence.
+    pub fn abort(&mut self) {
+        self.full = None;
+        if self.custody.is_none() { return; }
         self.owner.fence_transition();
-        if let Some(custody) = &self.custody { custody.fence(); } else { self.host.disconnect(); }
+        self.host.disconnect();
+        self.pending.take();
+        self.derivative_post.take();
+        self.raw.clear();
+        self.derivative.take();
+        self.custody.take();
+        self.phase = Phase::Aborted;
     }
 
     fn current_turn(&self) -> bool {
         self.custody.as_ref().is_some_and(CheckpointCustody::current)
     }
 
-    fn terminate(&mut self) {
+    fn next_barrier(&mut self) -> Result<Offer> {
+        if !self.current_turn() { return Err(invalid("hosted checkpoint lost its checkpoint turn")); }
+        self.pending.take().ok_or_else(|| invalid("missing hosted barrier lease"))?
+            .continue_barrier().map_err(|error| io_error("advance hosted barrier lease", path(), error))
+    }
+
+    fn finish(&mut self) {
         self.pending.take();
-        self.derivative_post.take();
         self.raw.clear();
-        self.custody.take();
-        self.armed = false;
+        self.custody.take().expect("terminal checkpoint custody").complete();
+        self.phase = Phase::Finished;
     }
 }
 
 impl Drop for PendingHostCheckpoint {
     fn drop(&mut self) {
-        if self.armed { self.fence(); }
+        self.abort();
     }
 }
 
@@ -110,76 +144,43 @@ impl Pool {
             })
     }
 
-    /// The caller has priced a *volume* root. It cannot consume a pending
-    /// file transfer as one of its dependencies. Reserve an ordinary turn
-    /// first; otherwise certify the sole pre-selector file under this Pool.
-    /// A cut over a file is not authority for any synchronous fallback.
-    pub fn try_host_volume_checkpoint(&self, host: &HostIo) -> Option<crate::host_io::CheckpointTurn> {
-        if !host.installing() { return host.try_checkpoint(); }
-        if !self.has_host_checkpoint_layout(&[0]) || self.host_selector_busy() { return None; }
-        let (import, _) = self.prior_file.as_ref()?;
-        if !host.matches_import(import) { return None; }
-        host.cut_over_file()
-    }
-
-    /// Requires the original `HostIo::try_checkpoint()` turn. `None` is
-    /// strictly before effect; after staging begins every failure fences.
-    pub fn post_host_checkpoint(
-        &mut self, host: &HostIo, entries: &[(ObjectKey, &[u8])], len: usize, protected_data: u64,
-        encode: impl FnMut(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
-    ) -> Result<Option<PendingHostCheckpoint>> {
-        self.post_host_checkpoint_on(host, entries, len, protected_data, &[0], None, false, None, encode)
-    }
-
-    /// Bind one funded, fresh singleton suffix to this exact selection.
-    /// `protected_data` includes the price returned by the pair quote.
-    pub fn post_host_checkpoint_with_derivative(
-        &mut self, host: &HostIo, entries: &[(ObjectKey, &[u8])], len: usize, protected_data: u64,
-        derivative: (ObjectKey, u64), encode: impl FnMut(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
-    ) -> Result<Option<PendingHostCheckpoint>> {
-        let (key, bytes) = derivative;
-        if len > 64 * 1024 || crate::is_pool_placement_scan_internal_key(key) || crate::store::is_pool_pending_deletion_key(key)
-            || entries.iter().any(|(dependency, _)| *dependency == key
-                || placement_receipt_object_key(*dependency) == key
-                || *dependency == placement_receipt_object_key(key))
-        { return Ok(None); }
-        let Some(price) = self.quote_hosted_post_selection_pair(key, bytes, entries.len())? else { return Ok(None); };
-        if price > protected_data || !self.devices[0].store().full_sync_only_barriers_raw_member() {
-            return Ok(None);
+    /// One admission decision for a fully funded root. A file proposal
+    /// can require a particular predecessor: if that hold has gone away,
+    /// the request cannot be upgraded to an ordinary guarded writer here.
+    /// The Store independently certifies the exact live grant on transfer.
+    pub fn try_host_checkpoint(&self, host: &HostIo, required: Option<&super::PreparingFile>)
+        -> Option<crate::pool::transactions::CheckpointTurn>
+    {
+        self.require_host(host).ok()?;
+        let transactions = host.transactions();
+        if required.is_none() {
+            if let Some(turn) = transactions.try_checkpoint() { return Some(turn); }
         }
-        self.post_host_checkpoint_on(host, entries, len, protected_data, &[0], None, false,
-            Some(DerivativePromise { key, len: bytes, price, origin: None }), encode)
+        let prior = self.prior_file.as_ref()?;
+        if required.is_some_and(|file| !prior.same(&file.0))
+            || self.host_selector_busy() || !self.has_host_checkpoint_layout(&[0]) { return None; }
+        transactions.cut_over_file()
     }
 
-    /// Host the existing inventory-owned mirror checkpoint. As with the
-    /// synchronous shared publisher's `inventory_owns_mirror_predecessor`
-    /// contract, the caller must already own the named mirror retention
-    /// route. Bind that grant to the digest of the caller's selected
-    /// canonical bytes, not just its filesystem generation or a roster hint.
-    pub fn post_host_checkpoint_with_mirror_inventory(
-        &mut self, host: &HostIo, entries: &[(ObjectKey, &[u8])], len: usize, protected_data: u64,
-        inventory_owns_mirror_predecessor: bool, expected_predecessor_digest: [u8; 32],
-        encode: impl FnMut(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
+    /// One closure and exactly one live Pool ticket. The caller supplies
+    /// the pre-existing floor excluding this operation's own derivative;
+    /// its price is computed here once, before any custody transfer.
+    pub fn post_host_checkpoint<Image: Into<CanonicalImage>>(
+        &mut self, turn: &CheckpointTurn, protection: CheckpointProtection,
+        entries: &[(ObjectKey, &[u8])], len: usize, protected_data: u64,
+        encode: impl FnOnce(BTreeMap<[u8; 16], u64>) -> Image,
     ) -> Result<Option<PendingHostCheckpoint>> {
-        if !inventory_owns_mirror_predecessor { return Ok(None); }
-        self.post_host_checkpoint_on(host, entries, len, protected_data, &[0, 1], Some(expected_predecessor_digest), false, None, encode)
-    }
-
-    /// Strict mounted mirror FSYNC. The ordinary pending and attached reclaim
-    /// rows remain mandatory. Both exact final full member syncs follow
-    /// the two hosted prepares and selectors under the original ticket.
-    pub fn post_host_checkpoint_with_mirror_handoff(
-        &mut self, host: &HostIo, entries: &[(ObjectKey, &[u8])], len: usize, protected_data: u64,
-        expected_predecessor_digest: [u8; 32], encode: impl FnMut(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
-    ) -> Result<Option<PendingHostCheckpoint>> {
-        self.post_host_checkpoint_on(host, entries, len, protected_data, &[0, 1], Some(expected_predecessor_digest), true, None, encode)
-    }
-
-    fn post_host_checkpoint_on(
-        &mut self, host: &HostIo, entries: &[(ObjectKey, &[u8])], len: usize, protected_data: u64,
-        roster: &'static [usize], expected_predecessor_digest: Option<[u8; 32]>, handoff: bool,
-        derivative: Option<DerivativePromise>, mut encode: impl FnMut(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
-    ) -> Result<Option<PendingHostCheckpoint>> {
+        let Some(host) = turn.publication_host() else {
+            self.raw_store_mutation_allowed.fence_transition();
+            return Err(invalid("hosted canonical checkpoint lost its turn"));
+        };
+        self.require_host(host)?;
+        use CheckpointProtection::*;
+        let (roster, expected_predecessor_digest, handoff): (&'static [usize], _, _) = match protection {
+            Selected | WithDerivative { .. } => (&[0], None, false),
+            MirrorInventory { predecessor } => (&[0, 1], Some(predecessor), false),
+            MirrorHandoff { predecessor } => (&[0, 1], Some(predecessor), true),
+        };
         self.ensure_writable_owner("post hosted canonical checkpoint")?;
         if self.raw_store_mutation_allowed.host_selecting() {
             return Err(io_error("wait for hosted canonical selector", path(), std::io::ErrorKind::WouldBlock.into()));
@@ -191,15 +192,30 @@ impl Pool {
             self.raw_store_mutation_allowed.fence_transition();
             return Err(invalid("hosted canonical checkpoint lost its import"));
         }
-        let custody = host.claim_checkpoint().ok_or_else(|| invalid("hosted canonical checkpoint has no live checkpoint turn"))?;
-        if derivative.is_some() && custody.prior_file() { return Ok(None); }
+        let derivative = if let WithDerivative { key, bytes } = protection {
+            if !turn.permits_follower() || len > 64 * 1024
+                || crate::is_pool_placement_scan_internal_key(key)
+                || crate::store::is_pool_pending_deletion_key(key)
+                || !self.devices[0].store().full_sync_only_barriers_raw_member()
+                || entries.iter().any(|(dependency, _)| *dependency == key
+                    || placement_receipt_object_key(*dependency) == key
+                    || *dependency == placement_receipt_object_key(key))
+            { return Ok(None); }
+            let Some(price) = self.quote_hosted_post_selection_pair(key, bytes, entries.len())?
+                else { return Ok(None); };
+            Some(DerivativePromise { key, len: bytes, price, origin: None })
+        } else { None };
+        let Some(protected_data) = protected_data.checked_add(derivative.map_or(0, |d| d.price))
+            else { return Ok(None); };
+        let mut custody = turn.claim_checkpoint()
+            .ok_or_else(|| invalid("hosted canonical checkpoint has no live checkpoint turn"))?;
         let key = Self::canonical_root_key();
         let receipt_cost = self.placement_receipt_record_bytes()?;
         let mirror = roster == [0, 1];
         let pending_bytes = if handoff { LocalObjectStore::root_handoff_append_cost() / 2 } else { 0 };
         let mut prior = if custody.prior_file() {
-            let Some((import, key)) = self.prior_file.as_ref() else { return Ok(None); };
-            if mirror || !host.matches_import(import) { return Ok(None); }
+            let Some(key) = self.prior_file.as_ref() else { return Ok(None); };
+            if mirror { return Ok(None); }
             let Some(certificate) = self.devices[0].store().certify_prior_body(key) else { return Ok(None); };
             Some(certificate)
         } else { None };
@@ -323,15 +339,9 @@ impl Pool {
             frontiers.insert(self.device_guids[idx], frontier);
         }
         receipt.generation = initial_generation + absent.len() as u64;
-        // Reserve the protected port before invoking the caller's encoder or
-        // touching any live frontier. No fallback is allowed after staging.
-        let Some(offer) = host.reserve(Lane::Barrier).map_err(|error| {
-            self.raw_store_mutation_allowed.fence_transition();
-            io_error("reserve hosted canonical barrier", path(), error)
-        })? else { return Ok(None); };
-        let bytes = encode(frontiers);
+        let bytes: CanonicalImage = encode(frontiers).into();
         if bytes.len() != len { return Err(invalid("encoded canonical root size differs from its append plan")); }
-        receipt.payload_digest = digest32(&bytes);
+        receipt.payload_digest = bytes.digest();
         let encoded = if mirror { self.prepare_mirror_checkpoint_receipt(&mut receipt)? }
             else { self.prepare_single_raw_checkpoint(&mut receipt, Some(predecessor))? };
         let rows = absent.iter().zip(&wires).map(|(&(key, bytes), wire)| (key, bytes, wire.as_slice())).collect::<Vec<_>>();
@@ -348,12 +358,19 @@ impl Pool {
             places.push((idx, start, prefix, first));
         }
         if !custody.current() { return Err(invalid("hosted canonical checkpoint lost its turn before staging")); }
+        // All clean shape refusals leave the offer with the admission
+        // turn. After transfer, only this job can finish its barriers.
+        let Some(offer) = turn.take_barrier() else {
+            self.raw_store_mutation_allowed.fence_transition();
+            return Err(invalid("checkpoint lost its reserved barrier port"));
+        };
+        custody.begin_effects();
         let mut job = PendingHostCheckpoint {
             owner: Arc::clone(&self.raw_store_mutation_allowed), host: host.clone(), custody: Some(custody),
             pending: None, raw: Vec::with_capacity(roster.len()), roster,
             ceiling: self.reserved_placement_receipt_generation_through, receipt, reused, obsolete,
             fresh: rows.iter().map(|(_, bytes, _)| bytes.len()).collect(),
-            phase: Phase::Prepare(0), full: None, derivative, derivative_post: None, armed: true,
+            phase: Phase::Prepare(0), full: None, derivative, derivative_post: None,
         };
         let posted = (|| {
             // High water and every target have been validated; no refill or
@@ -395,9 +412,8 @@ impl Pool {
             Ok(())
         })();
         if let Err(error) = posted {
-            job.fence();
+            job.abort();
             self.finish_host_checkpoint_attempt(&job, false);
-            job.terminate();
             return Err(error);
         }
         Ok(Some(job))
@@ -405,15 +421,16 @@ impl Pool {
 
     pub fn collect_host_checkpoint(&mut self, job: &mut PendingHostCheckpoint) -> Result<bool> {
         if !Arc::ptr_eq(&job.owner, &self.raw_store_mutation_allowed) {
-            if job.armed { job.fence(); job.terminate(); }
+            job.abort();
             return Err(invalid("hosted canonical checkpoint belongs to a different Pool"));
         }
-        if !job.armed || job.custody.is_none() { return Err(invalid("hosted canonical checkpoint is already terminal")); }
+        if !matches!(job.phase, Phase::Prepare(_) | Phase::Select(_) | Phase::Handoff(_)) {
+            return Err(invalid("hosted canonical checkpoint is already terminal"));
+        }
         let result = self.advance_host_checkpoint(job);
         if result.is_err() {
-            job.fence();
+            job.abort();
             self.finish_host_checkpoint_attempt(job, false);
-            job.terminate();
         }
         result
     }
@@ -433,7 +450,6 @@ impl Pool {
             Ok(Some(_)) => return Err(invalid("unexpected hosted canonical completion")),
             Err(error) => return Err(io_error("collect hosted canonical barrier", path(), error)),
         }
-        job.pending.take();
         if let Phase::Handoff(idx) = job.phase {
             self.validate_receipt_generation_high_water()?;
             for (i, (&member, raw)) in job.roster.iter().zip(&job.raw).enumerate() {
@@ -473,18 +489,16 @@ impl Pool {
             }
             Phase::Select(idx) if idx + 1 < job.raw.len() => Some(Phase::Select(idx + 1)),
             Phase::Select(_) => None,
-            Phase::Handoff(_) => return Err(invalid("unexpected handoff phase")),
+            _ => return Err(invalid("unexpected canonical barrier phase")),
         };
         if let Some(phase) = next {
             let (idx, prepare) = match phase {
                 Phase::Prepare(idx) => (idx, true),
                 Phase::Select(idx) => (idx, false),
-                Phase::Handoff(_) => return Err(invalid("unexpected handoff successor")),
+                _ => return Err(invalid("unexpected canonical barrier successor")),
             };
             let barrier = job.raw[idx].barrier(prepare, !prepare && job.roster == [0], path())?;
-            let offer = job.host.reserve(Lane::Barrier).map_err(|error| io_error("reserve next hosted canonical barrier", path(), error))?
-                .ok_or_else(|| invalid("hosted canonical checkpoint lost its protected barrier port"))?;
-            if job.host.lost() || !job.current_turn() { return Err(invalid("hosted canonical checkpoint lost its checkpoint turn")); }
+            let offer = job.next_barrier()?;
             job.pending = Some(job.raw[idx].post(barrier, offer, path())?);
             job.phase = phase;
             return Ok(false);
@@ -526,8 +540,7 @@ impl Pool {
         if job.host.lost() || !job.current_turn() || !job.owner.host_selecting() {
             return Err(invalid("hosted mirror handoff lost its original custody"));
         }
-        let offer = job.host.reserve(Lane::Barrier).map_err(|error| io_error("reserve hosted mirror full handoff", path(), error))?
-            .ok_or_else(|| invalid("hosted mirror handoff lost its protected barrier port"))?;
+        let offer = job.next_barrier()?;
         job.pending = Some(job.raw[idx].post_handoff(offer, path())?);
         job.phase = Phase::Handoff(idx);
         Ok(false)
@@ -549,32 +562,39 @@ impl Pool {
         }
         if let Some(derivative) = &mut job.derivative {
             let selection = self.raw_canonical_selection().ok_or_else(|| invalid("derivative lost its canonical predecessor"))?;
+            if !job.custody.as_ref().is_some_and(CheckpointCustody::seal_followers) {
+                return Err(invalid("derivative lost its checkpoint custody"));
+            }
             derivative.origin = Some((selection, self.next_placement_receipt_generation));
+            job.raw.clear();
+            // Canonical adoption is not the terminal of the paid tail. The
+            // settled Barrier sequence and WORK both stay with this flight.
+            job.phase = Phase::AwaitingDerivative;
+        } else {
+            job.finish();
         }
-        job.terminate();
-        // A selected, promised tail is still an unacknowledged operation.
-        job.armed = job.derivative.is_some();
         Ok(true)
     }
 
     /// Only after the canonical and typed roots have joined under the
-    /// original owner. HELD excludes new writers without re-opening WORK.
+    /// original owner. The original WORK and port continue through both halves.
     pub fn post_hosted_derivative(&mut self, job: &mut PendingHostCheckpoint, key: ObjectKey, bytes: &[u8]) -> Result<()> {
-        if !Arc::ptr_eq(&job.owner, &self.raw_store_mutation_allowed) || job.custody.is_some() {
+        if !Arc::ptr_eq(&job.owner, &self.raw_store_mutation_allowed) || !matches!(job.phase, Phase::AwaitingDerivative) {
+            job.abort();
             return Err(invalid("derivative has no selected canonical owner"));
         }
         let result = self.start_hosted_derivative(job, key, bytes);
-        if result.is_err() { job.fence(); job.full = None; job.terminate(); }
+        if result.is_err() { job.abort(); }
         result
     }
 
     fn start_hosted_derivative(&mut self, job: &mut PendingHostCheckpoint, key: ObjectKey, bytes: &[u8]) -> Result<()> {
         let promise = job.derivative.ok_or_else(|| invalid("checkpoint has no derivative promise"))?;
         let (selection, generation) = promise.origin.ok_or_else(|| invalid("derivative was not selected"))?;
-        let (stamp, end) = job.full.ok_or_else(|| invalid("missing derivative checkpoint turn"))?;
+        let (_, end) = job.full.ok_or_else(|| invalid("missing derivative checkpoint turn"))?;
         let store = self.devices[0].store();
-        if !job.armed || job.pending.is_some() || job.derivative_post.is_some()
-            || key != promise.key || bytes.len() as u64 != promise.len || !job.host.holds_stamp(stamp)
+        if job.derivative_post.is_some()
+            || key != promise.key || bytes.len() as u64 != promise.len || !job.current_turn()
             || job.roster != [0] || !self.has_host_checkpoint_layout(&[0]) || self.host_selector_busy()
             || self.placement_epoch != job.receipt.epoch || self.raw_canonical_selection() != Some(selection)
             || self.next_placement_receipt_generation != generation
@@ -592,30 +612,27 @@ impl Pool {
         if LocalObjectStore::checked_record_total_len_u64(wire.len() as u64) != credit[&0] {
             return Err(invalid("hosted derivative receipt price changed"));
         }
-        let offer = self.next_derivative_barrier(job)?;
+        let offer = job.next_barrier()?;
         let frame = self.devices[0].store_mut().stage_host_derivative_frame(key, bytes)?;
-        if !job.host.holds_stamp(stamp) || !job.owner.begin_host_selection() {
+        if !job.current_turn() || !job.owner.begin_host_selection() {
             return Err(invalid("lost protected derivative marker turn"));
         }
         self.next_placement_receipt_generation = generation.checked_add(1).ok_or(StoreError::NoSpace)?;
         job.pending = Some(frame.post_derivative(offer, path(), false)?);
         job.derivative_post = Some(PostedDerivative { frame, receipt, wire: Some(wire) });
+        job.phase = Phase::Derivative;
         Ok(())
-    }
-
-    fn next_derivative_barrier(&self, job: &PendingHostCheckpoint) -> Result<crate::host_io::Offer> {
-        job.host.reserve(Lane::Barrier).map_err(|error| io_error("reserve derivative barrier", path(), error))?
-            .ok_or_else(|| invalid("hosted derivative lost its protected barrier port"))
     }
 
     /// False posts (or still waits on) the next half. Even a provider
     /// refusal after canonical selection cannot use a guarded fallback.
     pub fn collect_hosted_derivative(&mut self, job: &mut PendingHostCheckpoint) -> Result<bool> {
-        if !Arc::ptr_eq(&job.owner, &self.raw_store_mutation_allowed) || job.custody.is_some() {
+        if !Arc::ptr_eq(&job.owner, &self.raw_store_mutation_allowed) || !matches!(job.phase, Phase::Derivative) {
+            job.abort();
             return Err(invalid("derivative belongs to another selection"));
         }
         let result = self.advance_hosted_derivative(job);
-        if result.is_err() { job.fence(); job.full = None; job.terminate(); }
+        if result.is_err() { job.abort(); }
         result
     }
 
@@ -624,7 +641,7 @@ impl Pool {
         let promise = job.derivative.ok_or_else(|| invalid("missing hosted derivative promise"))?;
         let (selection, generation) = promise.origin.ok_or_else(|| invalid("derivative was not selected"))?;
         self.ensure_writable_owner("collect hosted derivative")?;
-        if !job.armed || !job.host.holds_stamp(stamp) || !job.owner.host_selecting()
+        if !job.current_turn() || !job.owner.host_selecting()
             || self.placement_epoch != job.receipt.epoch || !self.has_host_checkpoint_layout(&[0])
             || self.reserved_placement_receipt_generation_through != job.ceiling
             || generation.checked_add(1) != Some(self.next_placement_receipt_generation)
@@ -635,21 +652,20 @@ impl Pool {
             Ok(Some(_)) => return Err(invalid("unexpected hosted derivative completion")),
             Err(error) => return Err(io_error("collect hosted derivative barrier", path(), error)),
         }
-        job.pending.take();
         let PostedDerivative { frame, receipt, wire } = job.derivative_post.take()
             .ok_or_else(|| invalid("missing hosted derivative frame"))?;
         self.devices[0].store_mut().finish_host_prefix(frame)?;
         // Only this mutable owner can cross the gap, and the original
         // HELD still excludes installs, followers and any other cut.
         job.owner.finish_host_selection();
-        if !job.host.holds_stamp(stamp) || self.raw_canonical_selection() != Some(selection) {
+        if !job.current_turn() || self.raw_canonical_selection() != Some(selection) {
             return Err(invalid("hosted derivative lost its selected predecessor"));
         }
         if let Some(wire) = wire {
-            let offer = self.next_derivative_barrier(job)?;
+            let offer = job.next_barrier()?;
             let key = placement_receipt_object_key(receipt.object_key);
             let frame = self.devices[0].store_mut().stage_host_derivative_frame(key, &wire)?;
-            if !job.host.holds_stamp(stamp) || !job.owner.begin_host_selection() {
+            if !job.current_turn() || !job.owner.begin_host_selection() {
                 return Err(invalid("lost protected derivative receipt turn"));
             }
             job.pending = Some(frame.post_derivative(offer, path(), true)?);
@@ -665,7 +681,7 @@ impl Pool {
         self.record_device_write_result(0, promise.len as usize, true);
         job.full = Some((stamp, [next, 0]));
         job.derivative = None;
-        job.terminate();
+        job.finish();
         Ok(true)
     }
 
@@ -675,13 +691,16 @@ impl Pool {
     /// the ordinary final barrier. This never repairs a selector or retries
     /// a failed barrier. The original completion is single-use.
     pub fn try_reuse_hosted_full_sync(&mut self, job: &mut PendingHostCheckpoint) -> Result<bool> {
+        if matches!(job.phase, Phase::Aborted) {
+            return Err(invalid("hosted checkpoint was abandoned"));
+        }
         if job.derivative.is_some() {
-            if Arc::ptr_eq(&job.owner, &self.raw_store_mutation_allowed) { job.fence(); }
+            if Arc::ptr_eq(&job.owner, &self.raw_store_mutation_allowed) { job.abort(); }
             return Err(invalid("hosted derivative is not terminal"));
         }
         let Some((stamp, end)) = job.full.take() else { return Ok(false); };
-        if job.armed || !Arc::ptr_eq(&job.owner, &self.raw_store_mutation_allowed)
-            || !job.host.holds_stamp(stamp) || self.placement_epoch != job.receipt.epoch
+        if !matches!(job.phase, Phase::Finished) || !Arc::ptr_eq(&job.owner, &self.raw_store_mutation_allowed)
+            || !job.host.transactions().holds_stamp(stamp) || self.placement_epoch != job.receipt.epoch
         { return Err(invalid("lost hosted full sync authority")); }
         if !self.has_host_checkpoint_layout(job.roster) || !self.host_checkpoint_targets(&job.receipt, job.roster)
             || job.roster.iter().any(|&idx| {

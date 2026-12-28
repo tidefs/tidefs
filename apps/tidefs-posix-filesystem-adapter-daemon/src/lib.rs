@@ -1715,11 +1715,24 @@ struct PreparedMount {
 
 fn prepare_mount(
     config: &MountConfig,
+    import_owner: Option<&mut tidefs_pool_import::PoolImportOwner>,
+    snapshot_pool: Option<tidefs_local_object_store::pool::Pool>,
+    mount: bool,
+    managed_root: bool,
+    writable_block_sibling: bool,
+) -> Result<PreparedMount, String> {
+    prepare_mount_recording(config, import_owner, snapshot_pool, mount, managed_root,
+        writable_block_sibling, &mut None)
+}
+
+fn prepare_mount_recording(
+    config: &MountConfig,
     mut import_owner: Option<&mut tidefs_pool_import::PoolImportOwner>,
     snapshot_pool: Option<tidefs_local_object_store::pool::Pool>,
     mount: bool,
     managed_root: bool,
     writable_block_sibling: bool,
+    opened: &mut Option<tidefs_local_filesystem::SharedPoolDatasetOwner>,
 ) -> Result<PreparedMount, String> {
     use std::fs;
 
@@ -1799,6 +1812,8 @@ fn prepare_mount(
     {
         allocator_policy = tidefs_local_filesystem::LocalStorageAllocatorPolicy::pool_backed();
     }
+    #[cfg(target_os = "linux")]
+    let mut register_host = false;
     let (base_engine, writeback_tracker, dataset_id) = if let Some(ref snapshot_name) =
         config.snapshot_name
     {
@@ -1893,11 +1908,17 @@ fn prepare_mount(
             ..StoreOptions::default()
         };
         use tidefs_local_object_store::pool::AdmittedPoolOpen;
-        // Only ordinary local imports have this claim. Development images,
-        // rebuilds, cluster mounts and transform refusals keep their own opens.
-        let admitted = import_owner.is_some() && config.block_devices.is_some()
-            && !config.rebuild_only && !config.mount_authority.is_cluster_authorized()
-            && config.encryption.is_none() && config.runtime.compression.is_none();
+        // A managed import must not activate and then discover that it
+        // took a path-open route without the service claim. Explicit
+        // uncompressed is the ordinary raw layout, not a transform.
+        let raw_options = config.encryption.is_none() && config.runtime.compression.as_ref().is_none_or(|codec| {
+            matches!(codec.algorithm, tidefs_local_object_store::CompressionAlgorithm::Uncompressed)
+        });
+        let admitted = import_owner.is_some() && config.block_devices.as_ref().is_some_and(|members| !members.is_empty())
+            && !config.rebuild_only && !config.mount_authority.is_cluster_authorized() && raw_options;
+        if managed_root && !admitted {
+            return Err("managed Pool startup requires an admitted local member roster without runtime transforms".into());
+        }
         let open_owner = |mode: EffectiveMountMode, recovery_policy: RecoveryPolicy| {
             PoolDatasetOwner::open_named_pool_filesystem_dataset_with_allocator_policy_and_root_authentication_key(
                 &config.backing_dir,
@@ -1990,8 +2011,26 @@ fn prepare_mount(
             } else {
                 AdmittedPoolOpen::Writable
             };
-            let pool = owner.open_mounted_pool(&config.backing_dir, &options, view)
-                .map_err(|e| format!("open store: {e}"))?;
+            #[cfg(target_os = "linux")]
+            let view = if managed_root {
+                use tidefs_pool_import::{HostedAccess, ServingView};
+                register_host = true;
+                ServingView::Hosted(match view {
+                    AdmittedPoolOpen::Writable => HostedAccess::Writable,
+                    AdmittedPoolOpen::ReadOnly => HostedAccess::ReadOnly,
+                    AdmittedPoolOpen::MountedReadOnly => HostedAccess::MountedReadOnly,
+                    _ => unreachable!("mounted serving access"),
+                })
+            } else { view.into() };
+            #[cfg(target_os = "linux")]
+            let pool = if mount || managed_root {
+                owner.open_mounted_pool_for_export(&config.backing_dir, &options, view)
+            } else {
+                owner.open_mounted_pool(&config.backing_dir, &options, view)
+            };
+            #[cfg(not(target_os = "linux"))]
+            let pool = owner.open_mounted_pool(&config.backing_dir, &options, view);
+            let pool = pool.map_err(|e| format!("open store: {e}"))?;
             if writable_block_sibling {
                 PoolDatasetOwner::open_read_only_filesystem_on_writable_pool(
                     pool, selected_dataset_path, options, allocator_policy, root_auth_key,
@@ -2010,6 +2049,7 @@ fn prepare_mount(
             }
             open_owner(effective_mode, open_recovery_policy)?
         };
+        let configured = (|| -> Result<_, String> {
         if mount && effective_mode.read_only && !config.mount_authority.is_cluster_authorized() {
             lfs.observe_read_only_mounted_intents().map_err(|error| error.to_string())?;
         }
@@ -2112,6 +2152,19 @@ fn prepare_mount(
             config.runtime.sync_guarantee
         };
 
+            Ok((tracker, dataset_id, sync_guarantee))
+        })();
+        let (tracker, dataset_id, sync_guarantee) = match configured {
+            Ok(configured) => configured,
+            Err(error) => {
+                // The engine has not yet been authorized for service. In
+                // particular an access/lifecycle mismatch is no basis for
+                // a final write from Drop against this admitted roster.
+                if managed_root { lfs.fence_external_mutation_authority(); }
+                return Err(error);
+            }
+        };
+
         // The PoolDatasetOwner already owns the exact typed dataset root.
         #[cfg(target_os = "linux")]
         let engine = if config.mount_authority.is_cluster_authorized() {
@@ -2123,6 +2176,7 @@ fn prepare_mount(
         };
         #[cfg(not(target_os = "linux"))]
         let engine = VfsLocalFileSystem::new(lfs);
+        if managed_root { *opened = Some(engine.shared_pool_owner()); }
         let mut engine = engine.with_sync_guarantee(sync_guarantee);
         if mount && !managed_root {
             engine = engine.with_live_mountpoint(config.mountpoint.display().to_string());
@@ -2154,10 +2208,8 @@ fn prepare_mount(
     };
     let shared_pool_owner = base_engine.shared_pool_owner();
     #[cfg(target_os = "linux")]
-    if managed_root {
-        let owner = import_owner.as_deref().ok_or("host I/O requires an imported Pool")?;
-        let fence = owner.retain_member_io().map_err(|error| format!("retain member claim: {error}"))?;
-        shared_pool_owner.join_host_io(fence, config.runtime.active_worker_limit, !effective_mode.read_only)
+    if register_host {
+        shared_pool_owner.join_host_io(config.runtime.active_worker_limit, !effective_mode.read_only)
             .map_err(|error| format!("register host I/O: {error}"))?;
     }
     #[cfg(feature = "cluster")]
@@ -2248,6 +2300,8 @@ fn prepare_mount(
 struct MountStartupError {
     reason: String,
     close_error: Option<String>,
+    #[cfg(target_os = "linux")]
+    drained_owner: Option<tidefs_local_filesystem::SharedPoolDatasetOwner>,
 }
 
 impl From<String> for MountStartupError {
@@ -2255,6 +2309,8 @@ impl From<String> for MountStartupError {
         Self {
             reason,
             close_error: None,
+            #[cfg(target_os = "linux")]
+            drained_owner: None,
         }
     }
 }
@@ -2265,9 +2321,28 @@ impl MountStartupError {
         drain: Result<(), String>,
         owner: &tidefs_local_filesystem::SharedPoolDatasetOwner,
     ) -> Self {
-        let close_error = drain.and_then(|()| close_mounted_filesystem(owner)).err();
+        let close_error = match drain {
+            Ok(()) => {
+                #[cfg(target_os = "linux")]
+                let export = owner.borrow().pool_runtime().pool().has_mounted_export_custody();
+                #[cfg(target_os = "linux")]
+                let close = if export {
+                    owner.close_joined_pool(std::time::Duration::from_secs(1), true)
+                        .map_err(|error| format!("close startup Pool for export: {error}"))
+                } else { close_mounted_filesystem(owner) };
+                #[cfg(not(target_os = "linux"))]
+                let close = close_mounted_filesystem(owner);
+                close.and_then(|()| retire_mount_host(owner)).err()
+            }
+            Err(error) => {
+                owner.borrow_mut().fence_external_mutation_authority();
+                Some(error)
+            }
+        };
         Self {
             reason,
+            #[cfg(target_os = "linux")]
+            drained_owner: close_error.is_none().then(|| owner.clone()),
             close_error,
         }
     }
@@ -2276,9 +2351,19 @@ impl MountStartupError {
 fn close_mounted_filesystem(
     owner: &tidefs_local_filesystem::SharedPoolDatasetOwner,
 ) -> Result<(), String> {
-    owner.borrow_mut().close_mounted().map_err(|error| {
-        format!("close mounted Pool/filesystem owner before label export: {error}")
-    })
+    #[cfg(target_os = "linux")]
+    let close = owner.close_joined_pool(std::time::Duration::from_secs(1), false);
+    #[cfg(not(target_os = "linux"))]
+    let close = owner.borrow_mut().close_mounted();
+    close.map_err(|error| format!("close mounted Pool/filesystem owner before label export: {error}"))
+}
+
+fn retire_mount_host(owner: &tidefs_local_filesystem::SharedPoolDatasetOwner) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    owner.retire_host_io().map_err(|error| format!("retire host I/O: {error}"))?;
+    #[cfg(not(target_os = "linux"))]
+    let _ = owner;
+    Ok(())
 }
 
 fn start_mount(
@@ -2290,15 +2375,26 @@ fn start_mount(
     exit_on_unmount: bool,
 ) -> Result<StartedMount, MountStartupError> {
     let snapshot_export = config.snapshot_name.is_some();
+    let mut opened = None;
     let PreparedMount {
         adapter,
         effective_mode,
         #[cfg(feature = "cluster")]
         dataset_id,
         shared_pool_owner,
-    } = prepare_mount(config, import_owner, snapshot_pool, mount, managed_root, false)?;
+    } = match prepare_mount_recording(config, import_owner, snapshot_pool, mount, managed_root, false, &mut opened) {
+        Ok(prepared) => prepared,
+        Err(reason) => return Err(match opened {
+            Some(owner) => MountStartupError::after_managed_mount(reason, Ok(()), &owner),
+            None => reason.into(),
+        }),
+    };
+    drop(opened);
+    let before_session = |reason| if managed_root {
+        MountStartupError::after_managed_mount(reason, Ok(()), &shared_pool_owner)
+    } else { MountStartupError::from(reason) };
     let shutdown = Arc::new(AtomicBool::new(false));
-    install_signal_handlers(Arc::clone(&shutdown)).map_err(|e| format!("signal handler: {e}"))?;
+    install_signal_handlers(Arc::clone(&shutdown)).map_err(|e| before_session(format!("signal handler: {e}")))?;
     let fixed_read_cache = adapter.has_fixed_read_cache_policy();
     let live_owner_engine = adapter.engine_handle();
     let dataset_replacement = adapter.dataset_replacement_handle();
@@ -2369,7 +2465,7 @@ fn start_mount(
             mountpoint
         };
         let session = fuser::spawn_mount2(adapter, mountpoint, &options)
-            .map_err(|e| format!("FUSE mount: {e}"))?;
+            .map_err(|e| before_session(format!("FUSE mount: {e}")))?;
 
         if let Err(error) = wait_for_mount_init(&session) {
             if managed_root {
@@ -2491,7 +2587,12 @@ fn start_mount(
                             return Err(MountStartupError {
                                 reason: format!("{}; additionally failed to stop cluster VFS_RPC owner: {stop_error}", error.reason),
                                 close_error: error.close_error,
+                                #[cfg(target_os = "linux")]
+                                drained_owner: None,
                             });
+                        }
+                        if managed_root && !mount && error.close_error.is_none() {
+                            return Err(MountStartupError::after_managed_mount(error.reason, Ok(()), &shared_pool_owner));
                         }
                         return Err(error);
                     }
@@ -2777,7 +2878,9 @@ fn run_existing_mount(
         mut cluster_vfs_rpc_owner,
     } = match start_mount(&config, import_owner.as_mut(), snapshot_pool, mount, managed_root, exit_on_unmount) {
         Ok(started) => started,
-        Err(MountStartupError { reason, close_error }) => {
+        Err(MountStartupError { reason, close_error,
+            #[cfg(target_os = "linux")] drained_owner,
+        }) => {
             let mut errors = vec![reason];
             if let Some(owner) = import_owner {
                 if let Some(error) = close_error {
@@ -2785,13 +2888,22 @@ fn run_existing_mount(
                         "Pool label export withheld after failed mount startup: {error}"
                     ));
                 } else {
-                    match owner.export() {
-                        Ok(()) => {
-                            eprintln!("tidefsctl: pool import unwound after mount startup failure")
+                    #[cfg(target_os = "linux")]
+                    let result = if owner.uses_drained_mount_export() {
+                        if let Some(drained) = drained_owner {
+                            owner.export_drained_mount(drained.borrow().pool_runtime().pool())
+                                .map_err(|error| error.to_string())
+                        } else {
+                            Err("mounted Pool did not return drained custody; recovery required".into())
                         }
-                        Err(error) => errors.push(format!(
-                            "failed to unwind imported pool after mount startup failure: {error}"
-                        )),
+                    } else if managed_root && owner.startup_needs_mounted_recovery() {
+                        Err("mounted activation did not return exact custody; recovery required".into())
+                    } else { owner.export().map_err(|error| error.to_string()) };
+                    #[cfg(not(target_os = "linux"))]
+                    let result = owner.export().map_err(|error| error.to_string());
+                    match result {
+                        Ok(()) => eprintln!("tidefsctl: pool import unwound after mount startup failure"),
+                        Err(error) => errors.push(format!("failed to unwind imported pool after mount startup failure: {error}")),
                     }
                 }
             }
@@ -2829,7 +2941,7 @@ fn run_existing_mount(
     #[cfg(not(target_os = "linux"))]
     let disconnected = || false;
     #[cfg(target_os = "linux")]
-    let pressure = || shared_pool_owner.host_io().is_some_and(|host| !host.lost() && host.refill_notified());
+    let pressure = || shared_pool_owner.host_io().is_some_and(|host| !host.lost() && host.transactions().refill_notified());
     #[cfg(not(target_os = "linux"))]
     let pressure = || false;
     let wait_for_tick = |millis, limit: std::time::Duration| {
@@ -2865,8 +2977,8 @@ fn run_existing_mount(
                     Ok(true) => 500,
                     Ok(false) => {
                         let host = shared_pool_owner.host_io().expect("registered refill watch");
-                        if host.refill_requested() { 1 } else {
-                            host.defer_refill();
+                        if host.transactions().refill_requested() { 1 } else {
+                            host.transactions().defer_refill();
                             25
                         }
                     }
@@ -2981,22 +3093,22 @@ fn run_existing_mount(
     let session_result = session.map_or(Ok(()), |session| {
         session.join().map_err(|error| format!("FUSE carrier: {error}"))
     });
-    let mounted_close_result = if import_owner.is_some() && !snapshot_export && !config.rebuild_only
+    let mounted_close_result = if carrier_drain_result.is_err() || session_result.is_err() || cluster_vfs_rpc_owner_result.is_err() {
+        shared_pool_owner.borrow_mut().fence_external_mutation_authority();
+        Err("mounted carrier did not return custody; filesystem close withheld".into())
+    } else if import_owner.is_some() && !snapshot_export && !config.rebuild_only
         && !config.mount_authority.is_cluster_authorized()
         && carrier_drain_result.is_ok() && session_result.is_ok() && cluster_vfs_rpc_owner_result.is_ok()
     {
-        shared_pool_owner.borrow_mut().close_mounted_for_export()
-            .map_err(|error| format!("close mounted Pool/filesystem owner before label export: {error}"))
+        #[cfg(target_os = "linux")]
+        let close = shared_pool_owner.close_joined_pool(std::time::Duration::from_secs(1), true);
+        #[cfg(not(target_os = "linux"))]
+        let close = shared_pool_owner.borrow_mut().close_mounted_for_export();
+        close.map_err(|error| format!("close mounted Pool/filesystem owner before label export: {error}"))
     } else {
         close_mounted_filesystem(&shared_pool_owner)
     };
-    #[cfg(target_os = "linux")]
-    let mounted_close_result = mounted_close_result.and_then(|()| {
-        if let Some(host) = shared_pool_owner.host_io() {
-            host.retire().map_err(|error| format!("retire host I/O: {error}"))?;
-        }
-        Ok(())
-    });
+    let mounted_close_result = mounted_close_result.and_then(|()| retire_mount_host(&shared_pool_owner));
     let artifact_result = match config.runtime.queue_depth_artifact.as_deref() {
         Some(path) => write_queue_depth_runtime_artifact(&queue_depth_engine, path),
         None => Ok(()),
@@ -3005,11 +3117,19 @@ fn run_existing_mount(
         .as_mut()
         .map_or(Ok(()), live_owner::LiveOwnerHandle::retire_endpoint);
     let export_result = match (import_owner, &carrier_drain_result, &session_result, &mounted_close_result) {
+        (Some(_), Ok(()), Ok(()), Ok(())) if managed_root && endpoint_result.is_err() =>
+            Err("Pool label export withheld because the managed endpoint did not retire".into()),
         (Some(owner), Ok(()), Ok(()), Ok(())) => {
-            let current_device_paths = shared_pool_owner.borrow().current_pool_device_paths();
-            owner
-                .export_with_current_device_paths(&current_device_paths)
-                .map_err(|err| format!("clean pool export failed during unmount: {err}"))
+            let selected = shared_pool_owner.borrow();
+            #[cfg(target_os = "linux")]
+            let result = if owner.uses_drained_mount_export() {
+                owner.export_drained_mount(selected.pool_runtime().pool())
+            } else {
+                owner.export_nonadmitted_mount(&selected.current_pool_device_paths())
+            };
+            #[cfg(not(target_os = "linux"))]
+            let result = owner.export_nonadmitted_mount(&selected.current_pool_device_paths());
+            result.map_err(|err| format!("clean pool export failed during unmount: {err}"))
         }
         (Some(_), Err(_), _, _) | (Some(_), _, Err(_), _) => Err(
             "Pool label export withheld because the mounted carriers did not drain cleanly"

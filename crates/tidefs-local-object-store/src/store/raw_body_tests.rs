@@ -110,8 +110,6 @@ fn root_orphan_abort_requires_exact_unpublished_suffix() {
 
 #[test]
 fn preferred_retirement_suffix_never_uses_an_unproven_window_or_append_floor() {
-    let (_dir, _, _, _, pool) = hosted_store_fixture();
-    let store = pool.raw_primary_store();
     let page = raw_span::ALIGN;
     let base = 8 << 20;
     let end = base + 1024 * page;
@@ -119,11 +117,11 @@ fn preferred_retirement_suffix_never_uses_an_unproven_window_or_append_floor() {
     let exact = end - 4 * page..end;
     for rejected in [end - 5 * page..end - page, end - 3 * page..end + page] {
         let mut window = base..end;
-        assert!(store.carve_hosted_checkpoint_runway(&mut window, floor, 2, &[rejected]).is_none());
+        assert!(LocalObjectStore::choose_hosted_runway(&mut window, floor, &[rejected], |_| Some(0..0)).is_none());
         assert_eq!(window, base..end);
     }
     let mut window = base..end;
-    assert_eq!(store.carve_hosted_checkpoint_runway(&mut window, floor, 2, &[exact.clone()]), Some(exact.clone()));
+    assert_eq!(LocalObjectStore::choose_hosted_runway(&mut window, floor, &[exact.clone()], |_| panic!("retirement has priority")), Some(exact.clone()));
     assert_eq!(window, base..exact.start);
 }
 
@@ -182,6 +180,35 @@ fn tight_runway_preserves_the_ordinary_floor_without_repeating_the_fold() {
 }
 
 #[test]
+fn serial_deferred_append_debits_physical_space_only_on_write() {
+    let (_dir, _, _, _, mut pool) = hosted_store_fixture();
+    let store = pool.raw_primary_store_mut();
+    let key = ObjectKey::from_name(b"serial deferred physical stage");
+    let payload = b"deferred frame";
+    store.begin_prepublication_append_batch();
+    store.put_prepublication_pool_internal_with_checksum(key, payload, checksum64(payload)).unwrap();
+    let draft = store.location_of(key).unwrap();
+    assert!(!store.raw_bodies.selected.as_ref().unwrap().contains(draft));
+    store.finish_prepublication_append_batch().unwrap();
+    assert!(store.raw_bodies.selected.as_ref().unwrap().contains(draft));
+}
+
+#[test]
+fn unsent_detached_tail_returns_exact_births_and_range() {
+    let (_dir, _, _, _, mut pool) = hosted_store_fixture();
+    let store = pool.raw_primary_store_mut();
+    let key = ObjectKey::from_name(b"unsubmitted physical tail");
+    let objects: &[(ObjectKey, &[u8], &[u8])] = &[(key, b"body", b"receipt")];
+    let first = store.reserve_raw_body_batch(objects).unwrap().unwrap();
+    let expected = first.test_frame_locations().collect::<Vec<_>>();
+    store.cancel_unsent_raw_body(first).unwrap();
+    let again = store.reserve_raw_body_batch(objects).unwrap().unwrap();
+    assert_eq!(again.test_frame_locations().collect::<Vec<_>>(), expected);
+    let _exposed = again.prior_key();
+    assert!(store.cancel_unsent_raw_body(again).is_err());
+}
+
+#[test]
 fn funded_checkpoint_requires_exact_live_prior_write_and_cannot_rebind() {
     let (_dir, _, _, _, mut pool) = hosted_store_fixture();
     let (_other_dir, _, _, _, other_pool) = hosted_store_fixture();
@@ -199,6 +226,10 @@ fn funded_checkpoint_requires_exact_live_prior_write_and_cannot_rebind() {
     let extra = store.reserve_raw_body_batch(&[(next_subject, b"other", b"receipt")]).unwrap().unwrap();
     assert!(store.certify_prior_body(&key).is_none());
     let expired = extra.prior_key();
+    // Publishing the key exposes the range to a potential writer. Only
+    // the original INSTALL terminal permits this second grant to retire.
+    extra.acknowledge_install_terminal();
+    assert!(store.certify_prior_body(&key).is_none());
     drop(extra);
     assert!(store.certify_prior_body(&expired).is_none());
 
@@ -235,13 +266,14 @@ fn funded_checkpoint_requires_exact_live_prior_write_and_cannot_rebind() {
 #[test]
 #[ignore = "requires isolated Linux root and a running production tidefs-io provider"]
 fn prior_detached_write_survives_exact_canonical_join_without_becoming_visible() {
-    use crate::host_io::{Completion, HostIo, Image, Lane};
+    use crate::host_io::{Completion, Image, Lane};
     use rustix::fs::{flock, FlockOperation};
 
     let (dir, _, _, _, mut pool) = hosted_store_fixture();
     let fence = File::create(dir.path().join("provider-claim")).unwrap();
     flock(&fence, FlockOperation::LockShared).unwrap();
-    let host = HostIo::join(fence, Some(1), crate::worker_budget::WorkerBudget::unlimited()).unwrap();
+    pool.admit_fixture_host(fence).unwrap();
+    let host = pool.join_host_io(Some(1)).unwrap();
     let store = pool.raw_primary_store_mut();
     let subject = ObjectKey::from_name(b"prior detached WRITE");
     let objects: &[(ObjectKey, &[u8], &[u8])] = &[(subject, b"body", b"Store framing witness")];
@@ -249,9 +281,8 @@ fn prior_detached_write_survives_exact_canonical_join_without_becoming_visible()
     let key = grant.prior_key();
     let parts = grant.parts(objects);
     let witness = parts.iter().flat_map(|part| part.iter().copied()).collect::<Vec<_>>();
-    let mut write = host.reserve(Lane::Write).unwrap().unwrap()
-        .install(grant.file(), grant.offset(), Image::from_slices(&parts).unwrap()).unwrap();
-    let _turn = host.try_checkpoint().unwrap(); // Exercise Store certification, not Pool install accounting.
+    let mut write = grant.post_install(host.reserve(Lane::Write).unwrap().unwrap(), Image::from_slices(&parts).unwrap()).unwrap();
+    let _turn = host.transactions().try_checkpoint().unwrap(); // Exercise Store certification, not Pool install accounting.
 
     // Reuse the current receipt bytes only in this Store fixture. The
     // receipt selector must still join the exact new physical birth.
@@ -261,8 +292,11 @@ fn prior_detached_write_survives_exact_canonical_join_without_becoming_visible()
     let prior = store.certify_prior_body(&key).unwrap();
     let start = store.hosted_checkpoint_offset_with_prior(bytes, Some(&prior)).unwrap();
     let first = store.next_sequence;
-    let job = store.stage_host_checkpoint_with_prior(start, bytes, first, &[],
+    let mut job = store.stage_host_checkpoint_with_prior(start, bytes, first, &[],
         HOSTED_ROOT, &root_wire, Some(prior)).unwrap();
+    let receipt_key = crate::pool::canonical_root_receipt_key();
+    assert_eq!(store.location_of(receipt_key), Some(root_copy));
+    assert!(store.version_locations(receipt_key).iter().all(|loc| loc.sequence != job.birth()));
     let owner = Arc::clone(store.pool_raw_mutation_allowed.as_ref().unwrap());
     assert!(owner.begin_host_selection());
     for prepare in [true, false] {
@@ -271,10 +305,16 @@ fn prior_detached_write_survives_exact_canonical_join_without_becoming_visible()
         wait_host_ready(pending.readiness());
         assert!(matches!(pending.poll().unwrap(), Some(Completion::Done)));
         store.recheck_host_checkpoint(&job, true).unwrap();
+        if prepare {
+            store.finish_host_checkpoint_prepare(&mut job).unwrap();
+            assert_eq!(store.version_locations(receipt_key).last().unwrap().sequence, job.birth());
+            assert_eq!(store.location_of(receipt_key), Some(root_copy));
+        }
         assert!(store.stage_raw_body_batch(&grant, &witness).is_err());
         assert!(store.location_of(subject).is_none());
     }
     store.finish_host_checkpoint(&job).unwrap();
+    assert_eq!(store.location_of(receipt_key).unwrap().sequence, job.birth());
     owner.finish_host_selection();
     assert_eq!((store.current_offset, store.next_sequence), (start + bytes, first + 2));
     assert!(store.selector_covers_final_barrier(job.birth()));
@@ -297,7 +337,7 @@ fn wait_host_ready(fd: std::os::fd::BorrowedFd<'_>) {
 #[test]
 #[ignore = "requires isolated Linux root and a running production tidefs-io provider"]
 fn canonical_append_allows_one_disjoint_write_but_no_detached_selection_before_join() {
-    use crate::host_io::{Completion, HostIo, Image, Lane};
+    use crate::host_io::{Completion, Image, Lane};
     use rustix::fs::{flock, FlockOperation};
 
     for join in [true, false] {
@@ -305,17 +345,18 @@ fn canonical_append_allows_one_disjoint_write_but_no_detached_selection_before_j
         let after = &b"canonical successor"[..];
         let fence = File::create(dir.path().join("provider-claim")).unwrap();
         flock(&fence, FlockOperation::LockShared).unwrap();
-        let host = HostIo::join(fence, Some(1), crate::worker_budget::WorkerBudget::unlimited()).unwrap();
-        let turn = host.try_checkpoint().unwrap();
+        pool.admit_fixture_host(fence).unwrap();
+        let host = pool.join_host_io(Some(1)).unwrap();
+        let turn = host.transactions().try_checkpoint().unwrap();
         let dep = ObjectKey::from_name(b"canonical dependency");
         let key = ObjectKey::from_name(b"detached peer");
         let other = ObjectKey::from_name(b"a second detached peer");
         let original = pool.raw_primary_store().pool_member_append_capacity().unwrap();
-        let mut checkpoint = pool.post_host_checkpoint(&host, &[(dep, b"dependency")], after.len(), 0,
+        let mut checkpoint = pool.post_host_checkpoint(&turn, crate::pool::CheckpointProtection::Selected, &[(dep, b"dependency")], after.len(), 0,
             |_| after.to_vec()).unwrap().unwrap();
         // Drive the real positioned WRITE on the follower lane, but keep
         // the synthetic Store framing witness out of Pool receipt issuance.
-        let follower = host.begin_checkpoint_follower().unwrap();
+        let follower = host.transactions().begin_install(crate::pool::transactions::Placement::Follower).unwrap();
 
         let store = pool.raw_primary_store_mut();
         let held = store.hosted_prior_exclusion().unwrap();
@@ -337,8 +378,7 @@ fn canonical_append_allows_one_disjoint_write_but_no_detached_selection_before_j
         assert_eq!(store.pool_member_append_capacity(), Some(paid));
         let parts = grant.parts(objects);
         let witness = parts.iter().flat_map(|part| part.iter().copied()).collect::<Vec<_>>();
-        let mut write = host.reserve(Lane::Write).unwrap().unwrap()
-            .install(grant.file(), grant.offset(), Image::from_slices(&parts).unwrap()).unwrap();
+        let mut write = grant.post_install(host.reserve(Lane::Write).unwrap().unwrap(), Image::from_slices(&parts).unwrap()).unwrap();
         wait_host_ready(write.readiness());
         assert!(matches!(write.poll().unwrap(), Some(Completion::Done)));
         drop(write);
@@ -563,4 +603,111 @@ fn valid_detached_row_frames_cannot_substitute_an_independent_receipt() {
     media.active = media.stage(first_meta, &first)
         .publish(&media.file, &media.path, RawPositionedIo::SingleAttempt).unwrap();
     assert_eq!(media.recover().unwrap().0, first);
+}
+
+#[test]
+fn arena_never_extends_a_donation_or_unmasks_a_new_selected_record() {
+    let p = raw_span::ALIGN;
+    let outside = 8 * p..9 * p;
+    let preferred = 9 * p..12 * p;
+    let mut vacant = Space::free(4 * p..16 * p);
+    vacant.take(outside.clone());
+    let mut arena = Arena { available: vacant.clone(), excluded: Space::free(4 * p..16 * p), preferred: preferred.clone() };
+    arena.release(outside.clone());
+    // The returned range touches the donation but cannot move its bounds.
+    let first = arena.find(p).unwrap();
+    assert_eq!(first, 9 * p..10 * p);
+    arena.take(first.clone());
+    arena.exclude(first.start + 1..first.start + 2);
+    arena.release(first.clone());
+    assert!(!arena.available.contains_free(&first));
+    assert_eq!(arena.find(p), Some(10 * p..11 * p));
+    arena.take(10 * p..12 * p);
+    assert_eq!(arena.find(2 * p), Some(4 * p..6 * p));
+    assert_eq!(arena.preferred, preferred);
+}
+
+#[test]
+fn unconfirmed_return_stays_excluded_but_install_acknowledgement_releases() {
+    let (_dir, _, _, _, mut pool) = hosted_store_fixture();
+    let store = pool.raw_primary_store_mut();
+    let unknown = ObjectKey::from_name(b"unconfirmed detached grant");
+    let confirmed = ObjectKey::from_name(b"terminal detached install");
+    let a: &[(ObjectKey, &[u8], &[u8])] = &[(unknown, b"body", b"receipt")];
+    let b: &[(ObjectKey, &[u8], &[u8])] = &[(confirmed, b"body", b"receipt")];
+    let unconfirmed = store.reserve_raw_body_batch(a).unwrap().unwrap();
+    let unknown_range = unconfirmed.hold.range.clone();
+    unconfirmed.prior_key();
+    drop(unconfirmed);
+    store.raw_bodies.reap();
+    assert!(store.raw_bodies.ranges().any(|r| r == unknown_range));
+    assert!(!store.raw_body_slots_available(unknown, crate::pool::placement_receipt_object_key(unknown)));
+    let batch = store.reserve_raw_body_batch(b).unwrap().unwrap();
+    let confirmed_range = batch.hold.range.clone();
+    assert!(unknown_range.end <= confirmed_range.start || confirmed_range.end <= unknown_range.start);
+    batch.prior_key();
+    batch.acknowledge_install_terminal();
+    drop(batch);
+    assert!(store.raw_body_slots_available(confirmed, crate::pool::placement_receipt_object_key(confirmed)));
+    store.raw_bodies.reap();
+    assert!(store.raw_bodies.arena.as_ref().unwrap().available.contains_free(&confirmed_range));
+    assert!(!store.raw_bodies.arena.as_ref().unwrap().available.contains_free(&unknown_range));
+}
+
+#[test]
+fn old_epoch_terminal_cannot_open_an_interval_in_the_successor() {
+    let (_dir, _, _, _, mut pool) = hosted_store_fixture();
+    let store = pool.raw_primary_store_mut();
+    let key = ObjectKey::from_name(b"previous arena hold");
+    let objects: &[(ObjectKey, &[u8], &[u8])] = &[(key, b"body", b"receipt")];
+    let old = store.reserve_raw_body_batch(objects).unwrap().unwrap();
+    let range = old.hold.range.clone();
+    // Simulate moving to a rebuilt map after its live holds were masked.
+    store.raw_bodies.gap_epoch += 1;
+    assert!(!store.raw_bodies.owns(&old.hold));
+    drop(old);
+    store.raw_bodies.reap();
+    assert!(!store.raw_bodies.arena.as_ref().unwrap().available.contains_free(&range));
+}
+
+#[test]
+fn cold_map_has_no_lending_tranche_and_recovers_deltas_in_disjoint_arenas() {
+    let (_dir, config, properties, options, pool) = hosted_store_fixture();
+    drop(pool);
+    let mut cold = Pool::open(config, properties, &options).unwrap();
+    let store = cold.raw_primary_store_mut();
+    let key = ObjectKey::from_name(b"cold detached grant");
+    let objects: &[(ObjectKey, &[u8], &[u8])] = &[(key, b"body", b"receipt")];
+    assert!(store.raw_bodies.arena.is_none());
+    assert!(store.reserve_raw_body_batch(objects).unwrap().is_none());
+
+    let mut media = Media::new();
+    let mut selected = Selected::empty(LIMIT);
+    let epoch = media.active.epoch();
+    let mut expected = BTreeMap::new();
+    let mut occupied = Vec::new();
+    // Write higher first so replay cannot assume physical or append order.
+    for (birth, at) in [(7, 12 << 20), (8, 8 << 20)] {
+        let (meta, index) = media.pair(birth, at, b"detached body");
+        let delta = media.stage(meta, &index);
+        media.active = delta.publish(&media.file, &media.path, RawPositionedIo::SingleAttempt).unwrap();
+        occupied.push(at..meta + 2 * raw_span::ALIGN);
+        expected.extend(index);
+    }
+    let (observed, _, _, _, _, _, _, _) = media.recover().unwrap();
+    assert_eq!(observed, expected);
+    let (active, _, _) = raw_span::Active::recover(&media.file, &media.path, media.id, LIMIT).unwrap();
+    assert_eq!(active.epoch(), epoch);
+    for &birth in observed.values() { selected.insert(birth).unwrap(); }
+    let mut space = selected.space().clone();
+    assert!(active.mask_detached(&mut space));
+    // Even the unused suffix of the old append window stays excluded.
+    occupied.push(active.end - raw_span::ALIGN..active.end);
+    occupied.push((1 << 20)..(1 << 20) + raw_span::ALIGN);
+    for taken in occupied {
+        for at in (taken.start..taken.end).step_by(raw_span::ALIGN as usize) {
+            assert!(!space.contains_free(&(at..at + raw_span::ALIGN)));
+        }
+    }
+    assert!(space.contains_free(&((6 << 20)..(7 << 20))));
 }

@@ -117,7 +117,7 @@ struct LiveOwnerEndpoint {
 
 impl LiveOwnerHandle {
     #[cfg(target_os = "linux")]
-    pub(crate) fn refill_wake(&self) -> Option<tidefs_local_object_store::host_io::RefillWake> {
+    pub(crate) fn refill_wake(&self) -> Option<tidefs_local_object_store::pool::transactions::RefillWake> {
         self.export_completion.state.local_shutdown_wake.clone()
     }
 
@@ -144,7 +144,7 @@ impl LiveOwnerHandle {
         // a failed root session always requires teardown.
         if mounts.mounts.iter().any(|mount| {
             mount.primary
-                && (mount.session.carrier_failed() || (mounts.exit_on_unmount && mount.session.guard.is_finished()))
+                && (mount.session.carrier_failed() || (mounts.exit_on_unmount && mount.session.finished()))
         }) {
             self.shutdown.store(true, Ordering::Release);
         }
@@ -152,8 +152,6 @@ impl LiveOwnerHandle {
 
     /// Drain the carriers once the mounted owner is shutting down.
     pub fn drain_carriers(&self) -> Result<(), String> {
-        let secondary_result = self.export_completion.drain_registered_filesystems();
-
         // The block carrier shares this owner's filesystem runtime. Return
         // custody before the primary closes it, even if a FUSE unmount failed.
         #[cfg(feature = "block-volume")]
@@ -164,6 +162,9 @@ impl LiveOwnerHandle {
         #[cfg(not(feature = "block-volume"))]
         let block_result = Ok(());
 
+        // Stop sibling exporters before asking a FUSE callback to take
+        // the final publication turn. Still settle every stopped carrier.
+        let secondary_result = self.export_completion.drain_registered_filesystems();
         combine_completion_results(secondary_result, block_result)
     }
 
@@ -346,6 +347,7 @@ impl PoolExportCompletion {
                     root_policy,
                     exit_on_unmount,
                     mounts: Vec::new(),
+                    startup_closes: Vec::new(),
                     pressure: this.clone(),
                     next_donor: 0,
                     retired: RetiredCacheActivity { reads: Some(ReadCacheStats::default()), attrs: Some(GetattrActivity::default()) },
@@ -773,11 +775,55 @@ fn sync_mount_parent(path: &Path) -> Result<(), String> {
         .map_err(|error| format!("sync mount directory parent {}: {error}", path.display()))
 }
 
+#[cfg(not(target_os = "linux"))]
+struct SecondaryFilesystemMount;
+
+#[cfg(target_os = "linux")]
+enum MountSession {
+    Running(fuser::BackgroundSession),
+    // The FUSE join is a consuming operation. Keep its exact terminal
+    // while the same attachment is awaiting admission to storage close.
+    Joined(Result<(), String>),
+    Quarantined(String),
+}
+
+#[cfg(target_os = "linux")]
+impl MountSession {
+    fn finished(&self) -> bool {
+        !matches!(self, Self::Running(session) if !session.guard.is_finished())
+    }
+
+    fn request_loop_stopped(&self) -> bool {
+        !matches!(self, Self::Running(session) if !session.request_loop_stopped())
+    }
+
+    fn carrier_failed(&self) -> bool {
+        match self {
+            Self::Running(session) => session.carrier_failed(),
+            Self::Joined(result) => result.is_err(),
+            Self::Quarantined(_) => true,
+        }
+    }
+
+    fn join(&mut self) -> Result<(), String> {
+        if matches!(self, Self::Running(_)) {
+            let Self::Running(session) = std::mem::replace(self, Self::Joined(Ok(()))) else { unreachable!() };
+            *self = Self::Joined(session.join().map_err(|error| format!("FUSE carrier: {error}")));
+        }
+        match self {
+            Self::Joined(result) => result.clone(),
+            Self::Quarantined(error) => Err(error.clone()),
+            Self::Running(_) => unreachable!(),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
 struct SecondaryFilesystemMount {
     owner: SharedPoolDatasetOwner,
     dataset_id: [u8; 16],
     engine: LiveOwnerEngine,
-    session: fuser::BackgroundSession,
+    session: MountSession,
     #[cfg(target_os = "linux")]
     unmount: FuseExportUnmount,
     dataset: String,
@@ -795,6 +841,7 @@ impl SecondaryFilesystemMount {
         path: &Path,
         requested_read_only: bool,
         root_policy: Option<&ManagedRootPolicy>,
+        startup_closes: &mut Vec<(SharedPoolDatasetOwner, bool)>,
     ) -> Result<Self, crate::MountStartupError> {
         use crate::fuse_vfs_adapter::FuseVfsAdapter;
         use crate::mount_options::{MountOptions, TimestampPolicy};
@@ -852,6 +899,7 @@ impl SecondaryFilesystemMount {
             let mut adapter = FuseVfsAdapter::new(Box::new(engine))
                 .map_err(|e| format!("filesystem adapter: {e:?}"))?
                 .with_local_linux_request_flags()
+                .with_registry_close()
                 .with_read_cache_budget(&selected)
                 .with_dataset_id(id)
                 .with_timestamp_policy(timestamp_policy)
@@ -928,12 +976,21 @@ impl SecondaryFilesystemMount {
                 Err(reason) => {
                     let joined = session.join().map_err(|error| format!("FUSE carrier: {error}"));
                     let root_close = if root {
-                        Self::close_joined_root(&selected, read_only, &dataset_replacement)
+                        match selected.retire_joined_filesystem(&selected, read_only, FUSE_ADMIN_DRAIN_WAIT) {
+                            Ok(()) => { dataset_replacement.release_joined_read_caches(); Ok(()) }
+                            Err(tidefs_local_filesystem::FileSystemError::DirtyAdmissionDeferred) => {
+                                startup_closes.push((selected.clone(), read_only));
+                                Ok(())
+                            }
+                            Err(error) => Err(format!("close joined root filesystem: {error}")),
+                        }
                     } else {
                         Ok(())
                     };
                     Err(crate::MountStartupError {
                         reason,
+                        #[cfg(target_os = "linux")]
+                        drained_owner: None, // Joined engine, not a drained Pool.
                         close_error: combine_completion_results(joined, root_close).err(),
                     })
                 }
@@ -945,7 +1002,7 @@ impl SecondaryFilesystemMount {
                     owner: selected,
                     dataset_id,
                     engine,
-                    session,
+                    session: MountSession::Running(session),
                     unmount,
                     dataset: dataset.to_string(),
                     primary: root,
@@ -955,10 +1012,19 @@ impl SecondaryFilesystemMount {
             }
             Err(error) if root => Err(error),
             Err(error) => {
-                let close = owner.detach_filesystem(selected)
-                    .map_err(|error| format!("close filesystem: {error}"));
+                let close = match owner.retire_joined_filesystem(&selected, requested_read_only, FUSE_ADMIN_DRAIN_WAIT) {
+                    Err(tidefs_local_filesystem::FileSystemError::DirtyAdmissionDeferred) => {
+                        // No mount was registered, but the initialized
+                        // engine still has an exact retirement owner.
+                        startup_closes.push((selected, requested_read_only));
+                        Ok(())
+                    }
+                    result => result.map_err(|error| format!("close filesystem: {error}")),
+                };
                 Err(crate::MountStartupError {
                     reason: error.reason,
+                    #[cfg(target_os = "linux")]
+                    drained_owner: error.drained_owner,
                     close_error: combine_completion_results(
                         error.close_error.map_or(Ok(()), Err), close,
                     ).err(),
@@ -968,12 +1034,13 @@ impl SecondaryFilesystemMount {
     }
 
     fn prepare_close(&self, wait_until: Option<Instant>) -> Result<(), String> {
+        if !matches!(self.session, MountSession::Running(_)) { return Ok(()); }
         self.unmount.unmount(true)?;
         if let Some(wait_until) = wait_until {
             // A normal unmount removes the path, not necessarily the last
             // kernel reference. Do not take the session from the registry
             // until its thread can be joined without waiting for an alias.
-            while !self.session.guard.is_finished() {
+            while !self.session.finished() {
                 let left = wait_until.saturating_duration_since(Instant::now());
                 if left.is_zero() {
                     return Err(format!(
@@ -987,12 +1054,7 @@ impl SecondaryFilesystemMount {
         Ok(())
     }
 
-    fn close(
-        self,
-        primary: &SharedPoolDatasetOwner,
-        retired: &mut RetiredCacheActivity,
-    ) -> Result<(), String> {
-        let session = self.session.join().map_err(|error| format!("FUSE carrier: {error}"));
+    fn retire_activity(&self, retired: &mut RetiredCacheActivity) {
         // Fold once, after the last callback and before releasing the registry.
         retired.reads = retired
             .reads
@@ -1002,40 +1064,9 @@ impl SecondaryFilesystemMount {
             .attrs
             .zip(self.dataset_replacement.getattr_cache_activity().ok())
             .map(|(previous, last)| previous.plus(last));
-        // Leave the directory in place for reopen. Return storage custody even
-        // on a failed join; the carrier error still prevents a clean export.
-        // The FUSE destroy callback's own pause ended on the carrier
-        // thread. Reacquire for the joined drain and detach, even after
-        // a failed session. A timeout cannot erase either close result.
-        let drain = primary.pause_for_carrier_drain(FUSE_ADMIN_DRAIN_WAIT);
-        let close = if self.primary {
-            Self::close_joined_root(&self.owner, self.read_only, &self.dataset_replacement)
-        } else {
-            primary.detach_filesystem(self.owner).map_err(|error| error.to_string())
-        };
-        let maintenance = drain.map(drop).map_err(|error| {
-            format!("maintenance did not quiesce for joined filesystem drain: {error:?}")
-        });
-        combine_completion_results(session, combine_completion_results(maintenance, close))
     }
 
-    fn close_joined_root(
-        owner: &SharedPoolDatasetOwner,
-        read_only: bool,
-        dataset_replacement: &crate::fuse_vfs_adapter::DatasetReplacementHandle,
-    ) -> Result<(), String> {
-        let mut root = owner.borrow_mut();
-        root.release_all_locks_for_mount();
-        let drained = if read_only {
-            Ok(())
-        } else {
-            root.drain_joined_root_carrier().map_err(|error| error.to_string())
-        };
-        root.release_joined_root_caches();
-        drop(root);
-        dataset_replacement.release_joined_read_caches();
-        drained
-    }
+
 }
 
 #[cfg(target_os = "linux")]
@@ -1244,11 +1275,12 @@ struct SecondaryFilesystemMounts {
     root_policy: Option<ManagedRootPolicy>,
     exit_on_unmount: bool,
     mounts: Vec<SecondaryFilesystemMount>,
+    startup_closes: Vec<(SharedPoolDatasetOwner, bool)>,
     retired: RetiredCacheActivity,
     pressure: std::sync::Weak<Mutex<Self>>,
     next_donor: usize,
-    // Once detached, the carrier can't retry its final close. Keep the error
-    // in the Pool owner's custody until shutdown, even after closing siblings.
+    // Admission refusal leaves a Joined row for retry. A failed join or
+    // terminal close remains an export error even after closing siblings.
     first_close_error: Option<String>,
 }
 
@@ -1390,7 +1422,7 @@ impl SecondaryFilesystemMounts {
         self.first_close_error.is_none()
             && root.primary
             && !root.read_only
-            && !root.session.guard.is_finished()
+            && !root.session.finished()
             && root.unmount.is_visible_for_report()
     }
 
@@ -1405,7 +1437,7 @@ impl SecondaryFilesystemMounts {
             return Err(format!("invalid filesystem mount path '{dataset}'"));
         }
         let parent_mount = if let Some(mount) = self.mounts.iter().find(|mount| mount.dataset == parent) {
-            if mount.session.guard.is_finished() {
+            if mount.session.finished() {
                 return Err(format!("parent filesystem '{parent}' is no longer mounted"));
             }
             &mount.unmount
@@ -1525,7 +1557,9 @@ impl SecondaryFilesystemMounts {
         } else {
             None
         };
-        SecondaryFilesystemMount::open(&self.primary, manifest, dataset, path, read_only, root_policy)
+        Self::retry_startup_closes(&self.primary, &mut self.startup_closes)?;
+        SecondaryFilesystemMount::open(&self.primary, manifest, dataset, path, read_only, root_policy,
+            &mut self.startup_closes)
             .map_err(|error| match error.close_error {
                 Some(close) => {
                     let close = format!("close filesystem '{dataset}' after failed startup: {close}");
@@ -1536,21 +1570,33 @@ impl SecondaryFilesystemMounts {
             })
     }
 
+    fn retry_startup_closes(primary: &SharedPoolDatasetOwner, pending: &mut Vec<(SharedPoolDatasetOwner, bool)>) -> Result<(), String> {
+        let mut failure = None;
+        for index in (0..pending.len()).rev() {
+            let (owner, read_only) = &pending[index];
+            match primary.retire_joined_filesystem(owner, *read_only, FUSE_ADMIN_DRAIN_WAIT) {
+                Ok(()) => { pending.swap_remove(index); }
+                Err(error) => { failure.get_or_insert_with(|| format!("retire failed-start filesystem: {error}")); }
+            }
+        }
+        failure.map_or(Ok(()), Err)
+    }
+
     /// A finite wait is for admin requests only. Once the owner has committed
     /// to teardown it must drain before returning storage custody.
     fn unmount_all(&mut self, wait_until: Option<Instant>) -> Result<(), String> {
-        while let Some(mount) = self.mounts.last() {
-            mount.prepare_close(wait_until)?;
-            let mount = self.mounts.pop().expect("secondary mount just checked");
-            let dataset = mount.dataset.clone();
-            let carrier = if mount.primary { "root" } else { "secondary" };
-            if let Err(error) = mount.close(&self.primary, &mut self.retired) {
-                self.first_close_error.get_or_insert_with(|| {
-                    format!("close {carrier} filesystem '{dataset}': {error}")
-                });
+        let mut failure = None;
+        for index in (0..self.mounts.len()).rev() {
+            let mount = &self.mounts[index];
+            if let Err(error) = mount.prepare_close(wait_until) {
+                failure.get_or_insert(error);
+                continue;
             }
+            let dataset = mount.dataset.clone();
+            if let Err(error) = self.close_mount(index, &dataset) { failure.get_or_insert(error); }
         }
-        Ok(())
+        combine_completion_results(failure.map_or(Ok(()), Err),
+            Self::retry_startup_closes(&self.primary, &mut self.startup_closes))
     }
 
     fn unmount_one(
@@ -1565,8 +1611,8 @@ impl SecondaryFilesystemMounts {
         mount.prepare_close(Some(Instant::now() + FUSE_ADMIN_DRAIN_WAIT))?;
         let root = mount.primary;
         self.close_mount(index, dataset).inspect_err(|_| {
-            if root {
-                // The polling loop can no longer see the retired carrier.
+            if root && self.first_close_error.is_some() {
+                // A refused storage turn alone is not a terminal failure.
                 stop_owner();
             }
         })
@@ -1588,7 +1634,7 @@ impl SecondaryFilesystemMounts {
         let Some(index) = index else { return Ok(()); };
         let carrier = &self.mounts[index];
         // Unlike explicit unmount, remount never detaches a visible path.
-        if !carrier.session.guard.is_finished()
+        if !carrier.session.finished()
             || FuseExportUnmount::path_is_mountpoint(&carrier.unmount.path)?
         {
             return Err(if root {
@@ -1601,20 +1647,32 @@ impl SecondaryFilesystemMounts {
             return Err("pool owner is shutting down after root unmount".into());
         }
         self.close_mount(index, dataset).inspect_err(|_| {
-            if root {
+            if root && self.first_close_error.is_some() {
                 shutdown.store(true, Ordering::Release);
             }
         })
     }
 
     fn close_mount(&mut self, index: usize, dataset: &str) -> Result<(), String> {
-        let mount = self.mounts.remove(index);
-        if let Err(error) = mount.close(&self.primary, &mut self.retired) {
-            let error = format!("close filesystem '{dataset}': {error}");
-            self.first_close_error.get_or_insert_with(|| error.clone());
-            return Err(error);
+        let mount = &mut self.mounts[index];
+        if let MountSession::Quarantined(error) = &mount.session { return Err(error.clone()); }
+        let joined = mount.session.join();
+        let storage = self.primary.retire_joined_filesystem(&mount.owner, mount.read_only, FUSE_ADMIN_DRAIN_WAIT);
+        let retry = matches!(storage, Err(tidefs_local_filesystem::FileSystemError::DirtyAdmissionDeferred));
+        let retired = storage.is_ok();
+        if retired {
+            mount.retire_activity(&mut self.retired);
+            mount.dataset_replacement.release_joined_read_caches();
         }
-        Ok(())
+        let carrier_failed = joined.is_err();
+        let result = combine_completion_results(joined, storage.map_err(|error| error.to_string()))
+            .map_err(|error| format!("close filesystem '{dataset}': {error}"));
+        if let Err(error) = &result {
+            if carrier_failed || !retry { self.first_close_error.get_or_insert_with(|| error.clone()); }
+            if !retired && !retry { mount.session = MountSession::Quarantined(error.clone()); }
+        }
+        if retired { self.mounts.remove(index); }
+        result
     }
 
     fn close_result(&self) -> Result<(), String> {
@@ -1708,7 +1766,7 @@ pub(crate) fn start_local_fuse_owner(
                     owner: pool_owner.clone(),
                     dataset_id: [0; 16],
                     engine: engine.clone(),
-                    session,
+                    session: MountSession::Running(session),
                     unmount,
                     dataset: "root".into(),
                     primary: true,
@@ -1750,6 +1808,8 @@ pub(crate) fn start_local_fuse_owner(
         } else {
             crate::MountStartupError {
                 reason,
+                #[cfg(target_os = "linux")]
+                drained_owner: None,
                 close_error: drain.err(),
             }
         }
@@ -2441,7 +2501,7 @@ fn dispatch_request(
                         // The reported mountpoint describes the root only.
                         // A child can keep a filesystem carrier active without it.
                         has_filesystem_mount = mounts.primary_mount.is_some()
-                            || mounts.mounts.iter().any(|mount| !mount.session.guard.is_finished());
+                            || mounts.mounts.iter().any(|mount| !mount.session.finished());
                     } else if matches!(pool_import_request_args(&request.args), Ok((_, true, None))) {
                         if let Err(error) = mounts.close_result() {
                             return LivePoolAdminResponse::error(1, format!(
@@ -2449,7 +2509,7 @@ fn dispatch_request(
                             ));
                         }
                         if mounts.primary_mount.is_none() && !mounts.mounts.is_empty()
-                            && mounts.mounts.iter().all(|mount| mount.session.guard.is_finished())
+                            && mounts.mounts.iter().all(|mount| mount.session.finished())
                         {
                             return LivePoolAdminResponse::error(1,
                                 "a filesystem carrier has not closed; run filesystem umount before retrying import --no-mount");
@@ -2465,7 +2525,7 @@ fn dispatch_request(
                             .iter()
                             .find(|mount| {
                                 mount.primary
-                                    && !mount.session.guard.is_finished()
+                                    && !mount.session.finished()
                                     && mount.unmount.is_visible_for_report()
                             })
                             .map_or_else(String::new, |mount| mount.unmount.path.display().to_string());
@@ -3042,7 +3102,7 @@ fn snapshot_extract(
             (*source_id.as_bytes(), owner.mounted_dataset_id())
         };
         if let Some(mount) = mounts.mounts.iter().find(|mount| mount.dataset_id == source_id) {
-            if mount.session.guard.is_finished() || !mount.unmount.is_visible_for_report() {
+            if mount.session.finished() || !mount.unmount.is_visible_for_report() {
                 return filesystem_snapshot_unmounted(source);
             }
             return extract(&mount.owner);
@@ -4990,7 +5050,7 @@ fn pool_status(
                 }
                 status["host_io"] = json!({
                     "provider_pid": service.provider_pid(), "lost": service.lost(),
-                    "selecting": service.checkpoint_active(), "installing": service.installing(),
+                    "selecting": service.transactions().checkpoint_active(), "installing": service.transactions().installing(),
                     "lanes": lanes,
                 });
                 if let Some((ordinary, [read, write, write_input], [deferred, cold, warm])) = service.primitive_pressure_status() {
@@ -5473,7 +5533,7 @@ fn mounted_filesystem_request(
         if let Some(mount) = mounts.mounts.iter().find(|mount| {
             id.as_ref().is_some_and(|id| id.as_bytes() == &mount.dataset_id)
         }) {
-            if mount.session.guard.is_finished() {
+            if mount.session.finished() {
                 return LivePoolAdminResponse::error(1, "filesystem is no longer mounted");
             }
             if !mount.unmount.is_visible_for_report() {
@@ -6439,6 +6499,7 @@ mod tests {
         let cache = &value["mounted_read_cache"];
         assert_eq!(counters["mounted_read_cache"], json!({
             "import_id": cache["import_id"], "sampling": cache["sampling"], "activity": cache["activity"],
+            "retired_activity": cache["retired_activity"],
         }));
 
         let attrs = &counters["mounted_getattr_cache"];

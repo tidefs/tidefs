@@ -53,12 +53,13 @@ impl Layout {
         history: &StoreHistory,
         omissions: &RawMirrorOmissions,
     ) -> Option<usize> {
-        let header = HEADER.checked_add(omissions.len().checked_mul(OMISSION_ENTRY)?)?;
-        history
-            .values()
-            .try_fold(header, |bytes, records| {
-                bytes.checked_add(records.len().checked_mul(self.row_bytes())?)
-            })
+        let count = history.values().try_fold(0usize, |n, rows| n.checked_add(rows.len()))?;
+        self.encoded_len_for_records(count, omissions.len())
+    }
+
+    pub(super) fn encoded_len_for_records(self, records: usize, omissions: usize) -> Option<usize> {
+        HEADER.checked_add(omissions.checked_mul(OMISSION_ENTRY)?)?
+            .checked_add(records.checked_mul(self.row_bytes())?)
             .filter(|&size| size <= raw_span::MAX_CHECKPOINT_BYTES)
     }
 }
@@ -71,36 +72,50 @@ pub(super) fn encode(
     next_sequence: u64,
     omissions: &RawMirrorOmissions,
 ) -> Result<Option<Vec<u8>>> {
-    let Some(capacity) = layout.encoded_len(history, omissions) else {
-        return Ok(None);
-    };
+    let Some(capacity) = layout.encoded_len(history, omissions) else { return Ok(None); };
+    encode_at(layout, index, history, &super::raw_projection::Edit::default(), retired,
+        next_sequence, omissions, capacity).map(Some)
+}
+
+pub(super) fn encode_change(
+    layout: Layout, index: &StoreIndex, history: &StoreHistory, edits: &super::raw_projection::Edit,
+    retired: &BTreeSet<u64>, next_sequence: u64, omissions: &RawMirrorOmissions,
+) -> Result<Option<Vec<u8>>> {
+    let Some(capacity) = layout.encoded_len_for_records(edits.count, omissions.len()) else { return Ok(None); };
+    encode_at(layout, index, history, edits, retired, next_sequence, omissions, capacity).map(Some)
+}
+
+fn encode_at(
+    layout: Layout, index: &StoreIndex, history: &StoreHistory, edits: &super::raw_projection::Edit,
+    retired: &BTreeSet<u64>, next_sequence: u64, omissions: &RawMirrorOmissions, capacity: usize,
+) -> Result<Vec<u8>> {
     let canonical_receipt = crate::pool::canonical_root_receipt_key();
-    if index.iter().any(|(key, current)| {
+    if index.iter().any(|(key, previous)| {
+        let Some(current) = edits.live(key, *previous) else { return false; };
+        let Some(rows) = history.get(key) else { return true; };
+        let records = edits.records(key, rows);
         retired.contains(&current.sequence)
             || if *key == canonical_receipt {
                 // The independent selector, not this inventory, owns which
                 // birth is live. A later unselected append may be present.
-                !history
-                    .get(key)
-                    .is_some_and(|records| records.contains(current))
-            } else {
-                history.get(key).and_then(|records| records.last()) != Some(current)
-            }
+                !records.contains(&current)
+            } else { records.last() != Some(&current) }
     }) {
         return Err(invalid("raw checkpoint index differs from its put history"));
     }
     let mut bytes = Vec::with_capacity(capacity);
     bytes.extend_from_slice(&layout.header(next_sequence, omissions.len() as u64));
     for (key, digest) in omissions {
-        if history.contains_key(key)
-            || history.contains_key(&crate::pool::placement_receipt_object_key(*key))
+        if edits.contains(history, key)
+            || edits.contains(history, &crate::pool::placement_receipt_object_key(*key))
         {
             return Err(invalid("raw checkpoint omission still has a physical slot"));
         }
         bytes.extend_from_slice(key.as_bytes());
         bytes.extend_from_slice(digest);
     }
-    for (key, records) in history {
+    for (key, records) in edits.entries(history) {
+        let current = index.get(key).and_then(|row| edits.live(key, *row));
         for record in records {
             let row = Row {
                 key: *key.as_bytes(),
@@ -111,7 +126,7 @@ pub(super) fn encode(
                 checksum: record.payload_checksum.get(),
                 kind: if retired.contains(&record.sequence) {
                     Kind::Retired
-                } else if *key != canonical_receipt && index.get(key) == Some(record) {
+                } else if *key != canonical_receipt && current.as_ref() == Some(record) {
                     Kind::Current
                 } else {
                     Kind::Historical
@@ -123,8 +138,8 @@ pub(super) fn encode(
                 .ok_or_else(|| invalid("raw checkpoint address exceeds inventory width"))?;
         }
     }
-    debug_assert_eq!(bytes.len(), capacity);
-    Ok(Some(bytes))
+    if bytes.len() != capacity { return Err(invalid("raw inventory changed during encoding")); }
+    Ok(bytes)
 }
 
 #[cfg(target_os = "linux")]

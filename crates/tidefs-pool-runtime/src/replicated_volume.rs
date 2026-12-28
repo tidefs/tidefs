@@ -128,7 +128,6 @@ pub(super) fn verify_head(pool: &Pool, root: &CanonicalPoolRoot) -> Result<()> {
 fn selected(root: &CanonicalPoolRoot, binding: Binding) -> Result<DatasetRootRef> {
     root.dataset_roots
         .get(&binding.dataset)
-        .copied()
         .filter(|r| r.kind == DatasetRootKind::Volume)
         .ok_or_else(bad)
 }
@@ -384,7 +383,7 @@ mod tests {
             .apply_replicated_volume_write("vol", second, 9, &[9; 4096])
             .unwrap();
         assert_ne!(after, seed);
-        let cut = owner.dataset_root(id).copied().unwrap();
+        let cut = owner.dataset_root(id).unwrap();
         let objects = owner.canonical_root_object_keys().unwrap();
         assert!(owner.resize_volume("vol", 2 * 1024 * 1024).is_err());
         drop(owner);
@@ -422,7 +421,7 @@ mod tests {
         assert!(owner
             .apply_replicated_volume_write("vol", wrong, 9, &[7; 4096])
             .is_err());
-        assert_eq!(owner.dataset_root(id), Some(&cut));
+        assert_eq!(owner.dataset_root(id), Some(cut));
         let volume = owner.open_volume("vol").unwrap();
         assert_eq!(volume.read_blocks(&owner, 9, 1).unwrap(), [9; 4096]);
         assert_eq!(volume.read_blocks(&owner, 2, 2).unwrap(), [0; 8192]);
@@ -433,7 +432,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());
         let id = create_volume(&mut owner, "vol", 63);
-        let before = *owner.dataset_root(id).unwrap();
+        let before = owner.dataset_root(id).unwrap();
         owner.bind_replicated_volume("vol", *id.as_bytes(), before.digest, [42; 32]).unwrap();
         let write = CommittedVolumeWrite {
             index: 4,
@@ -460,7 +459,7 @@ mod tests {
         ));
         drop(owner);
         let owner = runtime(dir.path());
-        assert_eq!(owner.dataset_root(id), Some(&before));
+        assert_eq!(owner.dataset_root(id), Some(before));
         assert!(owner.replicated_volume_history().unwrap().is_empty());
         for (key, _) in graph {
             assert!(owner.pool.get(DeviceIoClass::Data, key).unwrap().is_none());

@@ -387,7 +387,7 @@ fn offline_volume_rollback_refuses_voter_bound_volume_before_writes() {
             volume.flush(&mut runtime).unwrap();
         }
         let id = runtime.dataset_catalog().lookup("bound").unwrap();
-        let reference = *runtime.dataset_root(id).unwrap();
+        let reference = runtime.dataset_root(id).unwrap();
         runtime
             .bind_replicated_volume("bound", *id.as_bytes(), reference.digest, journal)
             .unwrap();
@@ -420,7 +420,7 @@ fn offline_volume_rollback_refuses_voter_bound_volume_before_writes() {
     let runtime =
         PoolRuntime::open_block_devices_read_only(work.path(), &members, &pool, policy, &options)
             .unwrap();
-    assert_eq!(runtime.dataset_root(original.dataset_id), Some(&original));
+    assert_eq!(runtime.dataset_root(original.dataset_id), Some(original));
     assert_eq!(
         runtime
             .replicated_volume_journal("bound", *original.dataset_id.as_bytes(), original.digest)
@@ -1690,9 +1690,9 @@ fn check_faulted_filesystem_destroy(fail_export: bool) {
         let sibling = opened.dataset_catalog().lookup("sibling").unwrap();
         (
             victim,
-            *opened.dataset_root(victim).unwrap(),
+            opened.dataset_root(victim).unwrap(),
             sibling,
-            *opened.dataset_root(sibling).unwrap(),
+            opened.dataset_root(sibling).unwrap(),
         )
     };
 
@@ -1751,13 +1751,13 @@ fn check_faulted_filesystem_destroy(fail_export: bool) {
         assert!(reopened.dataset_root(victim).is_none());
     } else {
         assert_eq!(reopened.dataset_catalog().lookup("victim").unwrap(), victim);
-        assert_eq!(reopened.dataset_root(victim), Some(&victim_root));
+        assert_eq!(reopened.dataset_root(victim), Some(victim_root));
     }
     assert_eq!(
         reopened.dataset_catalog().lookup("sibling").unwrap(),
         sibling
     );
-    assert_eq!(reopened.dataset_root(sibling), Some(&sibling_root));
+    assert_eq!(reopened.dataset_root(sibling), Some(sibling_root));
     let sibling_fs = LocalFileSystem::open_mounted_on_pool(
         reopened.into_pool(),
         "sibling",
@@ -1796,7 +1796,7 @@ fn offline_volume_destroy_confirms_identity_and_reclaim_when_export_fails() {
         let opened = open();
         let victim = opened.dataset_catalog().lookup("victim").unwrap();
         let sibling = opened.dataset_catalog().lookup("sibling").unwrap();
-        (victim, sibling, *opened.dataset_root(sibling).unwrap())
+        (victim, sibling, opened.dataset_root(sibling).unwrap())
     };
 
     let failure = ctl().args(["volume", "destroy", &target, "--devices"]).args(&members)
@@ -1815,7 +1815,7 @@ fn offline_volume_destroy_confirms_identity_and_reclaim_when_export_fails() {
     assert!(!reopened.dataset_catalog().contains("victim"));
     assert!(reopened.dataset_root(victim).is_none());
     assert_eq!(reopened.dataset_catalog().lookup("sibling").unwrap(), sibling);
-    assert_eq!(reopened.dataset_root(sibling), Some(&sibling_root));
+    assert_eq!(reopened.dataset_root(sibling), Some(sibling_root));
 }
 
 #[test]
@@ -1850,7 +1850,7 @@ fn offline_filesystem_set_export_label_failure_releases_the_claim_after_commit()
         let id = catalog.lookup("data").unwrap();
         let sibling = catalog.lookup("sibling").unwrap();
         assert_eq!(catalog.get_properties("data").unwrap().get_local(&key), None);
-        (id, sibling, *runtime.dataset_root(sibling).unwrap())
+        (id, sibling, runtime.dataset_root(sibling).unwrap())
     };
 
     let fault = compile_selector_fault(work.path());
@@ -1883,7 +1883,7 @@ fn offline_filesystem_set_export_label_failure_releases_the_claim_after_commit()
     assert_eq!(catalog.lookup("data").unwrap(), id);
     assert_eq!(catalog.get_properties("data").unwrap().get_local(&key), Some(&PropertyValue::Bool(false)));
     assert_eq!(catalog.lookup("sibling").unwrap(), sibling);
-    assert_eq!(reopened.dataset_root(sibling), Some(&sibling_root));
+    assert_eq!(reopened.dataset_root(sibling), Some(sibling_root));
     assert_eq!(catalog.get_properties("sibling").unwrap().get_local(&key), None);
 }
 
@@ -2599,7 +2599,7 @@ fn check_offline_pool_set_export_failure(fail_claim_release: bool) {
         assert_eq!(runtime.pool_properties().get_local(&worker_key), None);
         let roots = ["data", "sibling"].map(|path| {
             let id = runtime.dataset_catalog().lookup(path).unwrap();
-            (id, *runtime.dataset_root(id).unwrap())
+            (id, runtime.dataset_root(id).unwrap())
         });
         (runtime.generation(), roots)
     };
@@ -2649,7 +2649,7 @@ fn check_offline_pool_set_export_failure(fail_claim_release: bool) {
     assert!(!reopened.dataset_catalog().contains("root"));
     for (path, (id, root)) in ["data", "sibling"].into_iter().zip(roots) {
         assert_eq!(reopened.dataset_catalog().lookup(path).unwrap(), id);
-        assert_eq!(reopened.dataset_root(id), Some(&root));
+        assert_eq!(reopened.dataset_root(id), Some(root));
     }
     if fail_claim_release {
         assert!(error.contains("property committed"), "{error}");

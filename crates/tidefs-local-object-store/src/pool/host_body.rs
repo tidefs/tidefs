@@ -50,7 +50,10 @@ pub struct PendingHostBody {
     owner: Arc<RawMutationGate>,
     host: HostIo,
     posted: Option<PostedBody>,
-    _turn: crate::host_io::InstallTurn,
+    // Only the volume parent path owns an unselected install that was
+    // never offered as a prior-file dependency.
+    private_volume: bool,
+    _turn: crate::pool::transactions::InstallTurn,
 }
 
 struct PostedBody {
@@ -80,31 +83,97 @@ enum Phase {
     SecondChoice(RawBodySelection),
 }
 
+/// A fitting file graph could not take one of its original execution
+/// ports. This is emitted only before custody transfer. It is not a
+/// geometry decline and cannot authorize a different publisher.
+#[derive(Clone, Copy, Debug)]
+pub struct FileBodyWait(Lane, Option<Lane>);
+
+impl FileBodyWait {
+    pub(super) fn new(lane: Lane, alternate: Option<Lane>) -> Self { Self(lane, alternate) }
+
+    pub(super) fn error(self) -> StoreError {
+        io_error("reserve hosted file body port", path(), io::Error::new(io::ErrorKind::WouldBlock, self))
+    }
+
+    pub fn from_error(error: &StoreError) -> Option<Self> {
+        let StoreError::Io { source, .. } = error else { return None; };
+        source.get_ref()?.downcast_ref::<Self>().copied()
+    }
+
+    /// A retry hint, never a grant. Do not retain an offer during the wait.
+    /// Callers already own a bounded retry timer and an original deadline.
+    pub fn ready(self, host: &HostIo) -> io::Result<bool> {
+        if host.reserve(self.0)?.is_some() { return Ok(true); }
+        if let Some(lane) = self.1 { return Ok(host.reserve(lane)?.is_some()); }
+        Ok(false)
+    }
+}
+
+impl std::fmt::Display for FileBodyWait {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("hosted file body execution port unavailable")
+    }
+}
+
+impl std::error::Error for FileBodyWait {}
+
 /// Bind an upper dataset identity to a candidate. This weak key cannot
 /// hold a range live, reserve a new one, or certify an installation.
 #[derive(Debug)]
-pub struct PreparingFile(crate::store::RawBodyKey);
+pub struct PreparingFile(pub(super) crate::store::RawBodyKey);
 
-impl Pool {
-    pub fn try_host_sibling_checkpoint(&self, host: &HostIo, file: &PreparingFile)
-        -> Option<crate::host_io::CheckpointTurn>
-    {
-        let (_, prior) = self.prior_file.as_ref()?;
-        if !prior.same(&file.0) || !host.installing() { return None; }
-        // Both callers require the very same certified disjoint append.
-        // The Store checks the live reservation, names and frontier again
-        // when posting. A lost candidate cannot become an ordinary turn.
-        self.try_host_volume_checkpoint(host).filter(|turn| !turn.permits_follower())
+/// Admission evidence for a private dirty image only. No strong
+/// reference, selector authority, reusable credit or new installation.
+#[derive(Clone, Debug)]
+pub struct BodyWindow(PlacementKey);
+
+#[derive(Clone, Debug)]
+enum PlacementKey {
+    Install(crate::store::RawBodyKey),
+    Prefix(crate::store::PrefixKey),
+}
+
+impl BodyWindow {
+    pub fn current(&self, pool: &Pool) -> bool {
+        if !pool.has_single_raw_checkpoint_inventory()
+            || pool.raw_store_mutation_allowed.transition_requires_reopen() { return false; }
+        let member = pool.raw_primary_store();
+        match &self.0 {
+            PlacementKey::Install(key) => member.certify_prior_body(key).is_some(),
+            PlacementKey::Prefix(key) => member.current_prefix(key),
+        }
     }
 }
 
 impl PendingHostBody {
+    pub fn buffer_window(&self) -> Option<BodyWindow> {
+        let body = self.posted.as_ref()?;
+        if !matches!(&body.io, BodyIo::Pending(_)) { return None; }
+        Some(BodyWindow(match &body.placement {
+            Placement::Independent { batch, phase: Phase::Install } => PlacementKey::Install(batch.prior_key()),
+            Placement::Prefix(prefix) => PlacementKey::Prefix(prefix.prefix_key()),
+            _ => return None,
+        }))
+    }
+
     pub fn preparing_file(&self) -> Option<PreparingFile> {
         let job = self.posted.as_ref()?;
         if matches!(&job.io, BodyIo::Reaped(Err(_))) { return None; }
         match &job.placement {
             Placement::Independent { batch, phase: Phase::Install } => Some(PreparingFile(batch.prior_key())),
             _ => None,
+        }
+    }
+
+    pub(super) fn volume_host(&self) -> &HostIo { &self.host }
+
+    pub fn volume_in_flight(&self) -> bool { self.posted.is_some() }
+
+    pub fn abort_volume(&mut self) {
+        if self.posted.is_some() {
+            self.owner.fence_transition();
+            self.host.disconnect();
         }
     }
 
@@ -138,14 +207,21 @@ impl PendingHostBody {
         let BodyIo::Pending(pending) = &mut posted.io else { return Ok(true); };
         let result = match pending.poll() {
             Ok(None) => return Ok(false),
-            Ok(Some(Completion::Done)) => pending.take_install_witness()
-                .ok_or_else(|| invalid("missing hosted install image")),
+            Ok(Some(Completion::Done)) => {
+                let Some(image) = pending.take_install_witness() else {
+                    self.owner.fence_transition();
+                    return Err(invalid("missing hosted install image"));
+                };
+                Ok(image)
+            },
             result if pending.terminal() => Err(completion_error(result)),
             result => {
                 self.owner.fence_transition();
                 return Err(completion_error(result));
             }
         };
+        let Placement::Independent { batch, .. } = &posted.placement else { unreachable!("qualified install") };
+        batch.acknowledge_install_terminal();
         // Replacing Pending releases only the execution port and permit.
         // Raw range, births, metadata slots, receipts and InstallTurn stay.
         posted.io = BodyIo::Reaped(result);
@@ -159,6 +235,32 @@ impl PendingHostBody {
             && self.owner.host_selecting() && !self.owner.transition_requires_reopen()
     }
 
+    /// Return the original privately placed volume install at deadline.
+    /// No Pool borrow is required: this origin cannot certify a prior file,
+    /// and the admission gate excludes a new cut across terminal and return.
+    /// On refusal leave the complete job in custody for fencing by its owner.
+    pub fn drain_volume(&mut self) -> Result<bool> {
+        if !self.private_volume || !self.posted.as_ref().is_some_and(|job|
+            matches!(job.placement, Placement::Independent { phase: Phase::Install, .. }))
+        {
+            return Ok(false);
+        }
+        let host = self.host.clone();
+        let transactions = host.transactions();
+        let Some(_admission) = transactions.try_buffered_edit() else { return Ok(false); };
+        if transactions.checkpoint_active() || self.owner.host_selecting()
+            || !self.owner.allows_mutation()
+        {
+            return Ok(false);
+        }
+        if !self.reap_install()? { return Ok(false); }
+        if host.lost() || !self.owner.allows_mutation() { return Ok(false); }
+        // Drop the exact private range/birth with its terminal before
+        // releasing the gate. The Store still owns actual range reuse.
+        let BodyIo::Reaped(result) = self.posted.take().expect("reaped volume install").io else { unreachable!() };
+        result.map(|_| true)
+    }
+
     /// Cancel delivery before any selector has started. Once selecting,
     /// the owner must continue `collect_host_body` even if no reply is due.
     pub fn drain(&mut self) -> Result<bool> {
@@ -167,7 +269,7 @@ impl PendingHostBody {
             return Err(invalid("hosted selection must be collected by its Pool"));
         }
         // The volume selector may be relying on this exact live reservation.
-        if self.host.checkpoint_active() && !self.owner.transition_requires_reopen() { return Ok(false); }
+        if self.host.transactions().checkpoint_active() && !self.owner.transition_requires_reopen() { return Ok(false); }
         if !self.reap_install()? { return Ok(false); }
         let BodyIo::Reaped(result) = self.posted.take().expect("reaped install").io else { unreachable!() };
         result.map(|_| true)
@@ -204,7 +306,7 @@ fn completion_error(result: io::Result<Option<Completion>>) -> StoreError {
 /// thread, with the original import and maintenance turn still held.
 #[must_use = "join the selected retaining refill or fence its import"]
 pub struct HostBodyRefill<'t> {
-    turn: &'t crate::host_io::CheckpointTurn,
+    turn: &'t crate::pool::transactions::CheckpointTurn,
     owner: Arc<RawMutationGate>,
     member: RawBodyRefill,
     epoch: u64,
@@ -213,7 +315,7 @@ pub struct HostBodyRefill<'t> {
 }
 
 impl HostBodyRefill<'_> {
-    pub fn turn(&self) -> &crate::host_io::CheckpointTurn { self.turn }
+    pub fn turn(&self) -> &crate::pool::transactions::CheckpointTurn { self.turn }
     /// The runtime identified an isolated root before freezing the turn.
     /// Leave room to admit new file data, without changing its paid floor.
     pub fn share_root_append(&mut self) { self.member.share_append = true; }
@@ -247,12 +349,13 @@ impl Pool {
     /// Under the original `HostIo::try_refill()` turn, without claiming
     /// checkpoint WORK. The caller retains that turn across run and join.
     /// A clean refusal leaves receipt/empty-stop work to the cheap path.
-    pub fn prepare_host_body_refill<'t>(&mut self, floor: u64, turn: &'t crate::host_io::CheckpointTurn)
+    pub fn prepare_host_body_refill<'t>(&mut self, floor: u64, turn: &'t crate::pool::transactions::CheckpointTurn)
         -> Result<Option<HostBodyRefill<'t>>>
     {
-        if !turn.permits_follower() || turn.publication_host().is_none() {
-            return Err(invalid("no live turn for retaining refill"));
-        }
+        let host = turn.publication_host().filter(|_| turn.permits_follower())
+            .ok_or_else(|| invalid("no live turn for retaining refill"))?;
+        if !turn.is_maintenance() { return Err(invalid("retaining refill needs a maintenance turn")); }
+        self.require_host(host)?;
         if self.read_only || self.host_selector_busy() || !self.has_host_body_layout(IoClass::Data)
             || !self.raw_store_mutation_allowed.allows_mutation() { return Ok(None); }
         self.ensure_writable("reserve retaining hosted refill")?;
@@ -277,7 +380,10 @@ impl Pool {
 
     /// Follow an off-owner retaining cut (or a pre-effect refusal) without
     /// attempting another fold. Mirrors keep their existing cheap work.
-    pub fn warm_host_body_without_refill(&mut self, floor: u64) -> Result<bool> {
+    pub fn warm_host_body_without_refill(&mut self, floor: u64, turn: &crate::pool::transactions::CheckpointTurn) -> Result<bool> {
+        let host = turn.publication_host().filter(|_| turn.is_maintenance())
+            .ok_or_else(|| invalid("lost maintenance marker turn"))?;
+        self.require_host(host)?;
         if self.has_host_mirror_file_layout() { return self.warm_host_mirror_file(floor); }
         if self.read_only || self.host_selector_busy() || !self.has_host_body_layout(IoClass::Data)
             || !self.raw_store_mutation_allowed.allows_mutation() { return Ok(false); }
@@ -364,8 +470,10 @@ impl Pool {
         if !(1..=2).contains(&leaves.len()) { return Ok(None); }
         let parent = PrepublicationParent { key: parent_key, leaves: 0..leaves.len() };
         let mut encode = Some(encode);
-        self.post_host_objects(host, IoClass::Data, leaves, &[parent], None,
-            |_, rows| encode.take().expect("one immutable parent")(rows))
+        let mut posted = self.post_host_objects(host, IoClass::Data, leaves, &[parent], None,
+            |_, rows| encode.take().expect("one immutable parent")(rows))?;
+        if let Some(body) = &mut posted { body.private_volume = true; }
+        Ok(posted)
     }
 
     /// One fixed wire budget for a single-file prefix, including a
@@ -392,8 +500,8 @@ impl Pool {
 
     /// One already-admitted group, not a collection window. The range of
     /// leaves for each file is paid only by that file's claim. No siblings
-    /// contribute their root reserves. Multi-file groups use the contiguous
-    /// prefix only; the disjoint installer has a narrower geometry.
+    /// contribute their root reserves. The Store chooses between one
+    /// contiguous prefix and a bounded independent inventory delta.
     pub fn post_host_file_group(
         &mut self, host: &HostIo, leaves: &[(ObjectKey, &[u8])], parents: &[PrepublicationParent],
         paid: &[u64], encode: impl FnMut(usize, &[PrepublicationLeaf]) -> Vec<u8>,
@@ -414,20 +522,21 @@ impl Pool {
         &mut self, host: &HostIo, class: IoClass, leaves: &[(ObjectKey, &[u8])], parents: &[PrepublicationParent],
         prefix_credit: Option<&[u64]>, encode: impl FnMut(usize, &[PrepublicationLeaf]) -> P,
     ) -> Result<Option<PendingHostBody>> {
+        self.require_host(host)?;
         self.ensure_writable_owner("post hosted raw bodies")?;
         if !self.has_host_body_layout(class) || !self.raw_store_mutation_allowed.allows_mutation() {
             return Ok(None);
         }
         let count = leaves.len() + parents.len();
-        let follower = host.checkpoint_active();
+        let follower = host.transactions().checkpoint_active();
         let turn = if follower {
             // No volume, bare object, multi-file prefix or mirror may
             // pass a selecting checkpoint. Store admission additionally
             // checks its exact exclusion, reserved births and paid range.
             if !self.host_selector_busy() || parents.len() != 1 || prefix_credit.is_none()
                 || count > 3 || class != IoClass::Data { return Ok(None); }
-            host.begin_checkpoint_follower()
-        } else { host.begin_install() };
+            host.transactions().begin_install(super::transactions::Placement::Follower)
+        } else { host.transactions().begin_install(super::transactions::Placement::Independent) };
         let Some(turn) = turn else { return Ok(None); };
         let store = self.devices[0].store();
         if !self.fresh_graph_names(leaves, parents, &[0]) { return Ok(None); }
@@ -456,6 +565,7 @@ impl Pool {
         // Avoid paying two unrelated inventory barriers on a lone strict
         // close. Ordinary contiguous prepublication is already replayable
         // from the settled window. A prefix is never itself a checkpoint.
+        let mut prefix_wait = false;
         if let Some(paid) = prefix_credit {
             // Independent placement has its own protected workspace, not a
             // waiver of the file's individual payload and receipt price.
@@ -477,42 +587,68 @@ impl Pool {
                 .filter(|_| bytes <= data_append_credit(capacity, free)
                     && bytes < MAX_IMAGE as u64 && !self.raw_store_mutation_allowed.host_selecting())
             {
-                let first = store.raw_member_next_record().ok_or_else(|| invalid("missing raw close frontier"))?;
-                let Some(offer) = host.reserve(Lane::Barrier).map_err(|error| {
+                if let Some(offer) = host.reserve(Lane::Barrier).map_err(|error| {
                     self.raw_store_mutation_allowed.fence_transition();
                     io_error("reserve hosted append barrier", path(), error)
-                })? else { return Ok(None); };
-                self.close_joined_rebuild_reader();
-                // No retry after staging, even if a transport refuses the
-                // send: the in-core sequence allocator has advanced.
-                let result = (|| {
-                    let prefix = self.devices[0].store_mut().stage_host_prefix(start, bytes, first, objects)?;
-                    if !self.raw_store_mutation_allowed.begin_host_selection() {
-                        return Err(invalid("hosted prefix lost its exact append turn"));
-                    }
-                    let pending = prefix.post(offer, path())?;
-                    self.next_placement_receipt_generation = next_generation;
-                    Ok(PendingHostBody {
-                        owner: Arc::clone(&self.raw_store_mutation_allowed), host: host.clone(),
-                        posted: Some(PostedBody { io: BodyIo::Pending(pending), class, receipts, placement: Placement::Prefix(prefix) }),
-                        _turn: turn,
-                    })
-                })();
-                if result.is_err() { self.raw_store_mutation_allowed.fence_transition(); }
-                return result.map(Some);
+                })? {
+                    let first = store.raw_member_next_record().ok_or_else(|| invalid("missing raw close frontier"))?;
+                    self.close_joined_rebuild_reader();
+                    // No retry after staging, even if a transport refuses the
+                    // send: the in-core sequence allocator has advanced.
+                    let result = (|| {
+                        let prefix = self.devices[0].store_mut().stage_host_prefix(start, bytes, first, objects)?;
+                        if !self.raw_store_mutation_allowed.begin_host_selection() {
+                            return Err(invalid("hosted prefix lost its exact append turn"));
+                        }
+                        let pending = prefix.post(offer, path())?;
+                        self.next_placement_receipt_generation = next_generation;
+                        Ok(PendingHostBody {
+                            owner: Arc::clone(&self.raw_store_mutation_allowed), host: host.clone(),
+                            posted: Some(PostedBody { io: BodyIo::Pending(pending), class, receipts, placement: Placement::Prefix(prefix) }),
+                            private_volume: false,
+                            _turn: turn,
+                        })
+                    })();
+                    if result.is_err() { self.raw_store_mutation_allowed.fence_transition(); }
+                    return result.map(Some);
+                }
+                // No custody was transferred. A small group may use its
+                // independent runway without waiting on this BARRIER port.
+                let wait = FileBodyWait::new(Lane::Barrier, None);
+                if parents.len() == 1 { return Err(wait.error()); }
+                prefix_wait = true;
             }
         }
-        if parents.len() > 1 || LocalObjectStore::raw_body_batch_image_bytes(objects)? > MAX_IMAGE as u64 { return Ok(None); }
+        let no_detached = || if prefix_wait {
+            Err(FileBodyWait::new(Lane::Barrier, None).error())
+        } else { Ok(None) };
+        if objects.len() > LocalObjectStore::MAX_RAW_BODY_OBJECTS
+            || LocalObjectStore::raw_body_batch_image_bytes(objects)? > MAX_IMAGE as u64
+        { return no_detached(); }
         let Some(offer) = host.reserve(Lane::Write).map_err(|error| {
             self.raw_store_mutation_allowed.fence_transition();
             io_error("reserve hosted member install", path(), error)
-        })? else { return Ok(None); };
-        let Some(batch) = self.devices[0].store_mut().reserve_raw_body_batch(objects)? else { return Ok(None); };
-        let image = Image::from_slices(&batch.parts(objects))
-            .map_err(|error| io_error("seal hosted member install image", path(), error))?;
-        let pending = match offer.install(batch.file(), batch.offset(), image) {
+        })? else {
+            if prefix_credit.is_some() {
+                return Err(FileBodyWait::new(Lane::Write, prefix_wait.then_some(Lane::Barrier)).error());
+            }
+            return Ok(None);
+        };
+        let Some(batch) = self.devices[0].store_mut().reserve_raw_body_batch(objects)? else { return no_detached(); };
+        let sealed = Image::from_slices(&batch.parts(objects));
+        let image = match sealed {
+            Ok(image) => image,
+            Err(error) => {
+                self.devices[0].store_mut().cancel_unsent_raw_body(batch)?;
+                return Err(io_error("seal hosted member install image", path(), error));
+            }
+        };
+        let pending = match batch.post_install(offer, image) {
             Ok(pending) => pending,
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(None),
+            Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {
+                self.devices[0].store_mut().cancel_unsent_raw_body(batch)?;
+                return Ok(None);
+            }
             Err(error) => {
                 self.raw_store_mutation_allowed.fence_transition();
                 return Err(io_error("post hosted member install", path(), error));
@@ -525,13 +661,14 @@ impl Pool {
         // The weak key is not a certificate. Only after a preceding
         // selector releases, and only for the sole unfinished WRITE, may
         // the Store certify it under the new physical frontier.
-        if prefix_credit.is_some() {
-            self.prior_file = Some((host.import_key(), batch.prior_key()));
+        if prefix_credit.is_some() && parents.len() == 1 {
+            self.prior_file = Some(batch.prior_key());
         }
         self.next_placement_receipt_generation = next_generation;
         Ok(Some(PendingHostBody {
             owner: Arc::clone(&self.raw_store_mutation_allowed), host: host.clone(),
             posted: Some(PostedBody { io: BodyIo::Pending(pending), class, receipts, placement: Placement::Independent { batch, phase: Phase::Install } }),
+            private_volume: false,
             _turn: turn,
         }))
     }
@@ -646,10 +783,9 @@ impl Pool {
         let install = matches!(posted.placement, Placement::Independent { phase: Phase::Install, .. });
         let mut first_barrier = None;
         if install {
-            // Legacy callers can still use readiness() followed by collect.
-            // Explicit reap_install() releases the WRITE port even while
-            // this ordered selection step is blocked.
-            if body.waiting_on_selector() { return Ok(None); }
+            // Collect the original terminal before asking for selection.
+            // Re-entry on a retained result never polls the socket twice.
+            if !body.reap_install()? || body.waiting_on_selector() { return Ok(None); }
             if !self.raw_store_mutation_allowed.transition_requires_reopen() {
                 first_barrier = body.host.reserve(Lane::Barrier).map_err(|error| {
                     self.raw_store_mutation_allowed.fence_transition();
@@ -657,20 +793,48 @@ impl Pool {
                 })?;
                 if first_barrier.is_none() { return Ok(None); }
             }
-            if !body.reap_install()? { return Ok(None); }
         } else {
             let posted = body.posted.as_mut().expect("posted selector");
             let BodyIo::Pending(pending) = &mut posted.io else { unreachable!("selector is never reaped") };
             match pending.poll() {
                 Ok(None) => return Ok(None),
                 Ok(Some(Completion::Done)) => {}
-                Err(_) if pending.refused_prefix() && matches!(posted.placement, Placement::Prefix(_)) => {
-                    // A failed *first* file write is not a failed sync.
-                    let job = body.posted.take().expect("terminal prefix");
-                    let Placement::Prefix(prefix) = job.placement else { unreachable!() };
-                    self.ensure_writable_owner("undo unwritten prefix")?;
-                    self.devices[0].store_mut().cancel_unwritten_host_prefix(prefix)?;
-                    self.raw_store_mutation_allowed.finish_host_selection();
+                Err(_) if pending.refused_prefix()
+                    && match &posted.placement {
+                        Placement::Prefix(_) => true,
+                        Placement::MirrorPrefix(mirror) => mirror.awaiting_first(),
+                        Placement::Independent { .. } => false,
+                    } => {
+                    let PostedBody { io, placement, receipts, .. } = body.posted.take().expect("terminal prefix");
+                    let BodyIo::Pending(terminal) = io else { unreachable!("posted prefix") };
+                    let members = if matches!(&placement, Placement::MirrorPrefix(_)) { 2 } else { 1 };
+                    let cancelled = (|| {
+                        self.ensure_writable_owner("undo unwritten prefix")?;
+                        if body.host.lost() { return Err(invalid("unwritten prefix lost its original host")); }
+                        match placement {
+                            Placement::Prefix(prefix) => {
+                                let member = self.devices[0].store_mut();
+                                let unwritten = member.verify_unwritten_host_prefix(prefix, Some(&terminal))?;
+                                if body.host.lost() { return Err(invalid("unwritten prefix lost its original host")); }
+                                member.release_unwritten_host_prefix(unwritten)?;
+                            }
+                            Placement::MirrorPrefix(mirror) => {
+                                self.cancel_unwritten_host_mirror(&body.host, mirror, &receipts, &terminal)?;
+                            }
+                            Placement::Independent { .. } => unreachable!("posted prefix"),
+                        }
+                        self.raw_store_mutation_allowed.finish_host_selection();
+                        Ok::<_, StoreError>(())
+                    })();
+                    if cancelled.is_err() {
+                        for member in self.devices.iter_mut().take(members) {
+                            member.store_mut().fence_raw_checkpoint_predecessor();
+                        }
+                        self.raw_store_mutation_allowed.fence_transition();
+                    }
+                    cancelled?;
+                    // This is a consumed write failure, not an unsupported
+                    // attempt and not permission to reissue the same body.
                     return Err(io_error("write hosted prefix", path(), io::ErrorKind::Other.into()));
                 }
                 result => {
@@ -682,9 +846,9 @@ impl Pool {
             }
         }
         let PostedBody { io, placement, class, receipts } = body.posted.take().expect("terminal hosted operation");
-        let witness = match io {
-            BodyIo::Reaped(result) => Some(result?),
-            BodyIo::Pending(pending) => { drop(pending); None }
+        let (witness, previous) = match io {
+            BodyIo::Reaped(result) => (Some(result?), None),
+            BodyIo::Pending(pending) => (None, Some(pending)),
         };
         let result = (|| {
             self.ensure_writable_owner("select hosted raw bodies")?;
@@ -701,7 +865,10 @@ impl Pool {
                     self.ensure_writable_owner("finish hosted append")?;
                     return Ok(Some(receipts));
                 }
-                Placement::MirrorPrefix(mirror) => return self.advance_host_mirror(body, mirror, receipts),
+                Placement::MirrorPrefix(mirror) => {
+                    let previous = previous.ok_or_else(|| invalid("missing hosted mirror barrier lease"))?;
+                    return self.advance_host_mirror(body, mirror, receipts, previous);
+                }
                 Placement::Independent { batch, phase } => (batch, phase),
             };
             let (phase, offer, barrier) = match phase {
@@ -721,20 +888,20 @@ impl Pool {
                     (Phase::Prepared(selection), first_barrier.ok_or_else(|| invalid("missing prepared barrier grant"))?, plan)
                 }
                 Phase::Prepared(selection) => {
-                    let offer = self.next_host_body_barrier(&body.host)?;
                     let plan = self.devices[0].store().raw_body_choice(&batch, &selection, false)?;
+                    let offer = continue_body_barrier(previous)?;
                     (Phase::FirstChoice(selection), offer, plan)
                 }
                 Phase::FirstChoice(selection) => {
-                    let offer = self.next_host_body_barrier(&body.host)?;
                     let plan = self.devices[0].store().raw_body_choice(&batch, &selection, true)?;
+                    let offer = continue_body_barrier(previous)?;
                     (Phase::SecondChoice(selection), offer, plan)
                 }
                 Phase::SecondChoice(selection) => {
                     self.devices[0].store_mut().finish_raw_body_batch(&batch, selection)?;
                     self.raw_store_mutation_allowed.finish_host_selection();
                     self.ensure_writable_owner("complete hosted raw bodies")?;
-                    if self.devices[0].store().hosted_delta_pressure() { body.host.request_refill(); }
+                    if self.devices[0].store().hosted_delta_pressure() { body.host.transactions().request_refill(); }
                     return Ok(Some(receipts));
                 }
             };
@@ -749,13 +916,14 @@ impl Pool {
             // Signal the threshold crossing, not every frame thereafter.
             if self.checkpoint_needs_receipt_refill(half)
                 && !self.checkpoint_needs_receipt_refill(half.saturating_sub(rows.len()))
-            { body.host.request_refill(); }
+            { body.host.transactions().request_refill(); }
         }
         result
     }
 
-    fn next_host_body_barrier(&self, host: &HostIo) -> Result<Offer> {
-        host.reserve(Lane::Barrier).map_err(|error| io_error("reserve hosted selection barrier", path(), error))?
-            .ok_or_else(|| invalid("hosted selector lost its protected barrier lane"))
-    }
+}
+
+fn continue_body_barrier(previous: Option<Pending>) -> Result<Offer> {
+    previous.ok_or_else(|| invalid("missing hosted selection barrier lease"))?
+        .continue_barrier().map_err(|error| io_error("advance hosted selection barrier", path(), error))
 }

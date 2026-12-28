@@ -1,39 +1,198 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::*;
+use super::host_checkpoint::AppendExclusion;
+
+// Captured once per physical member, not per file or requested edge.
+// A weak announcement shares the writer's name/range witness without
+// retaining a terminal job, old history snapshot or descriptor per key.
+struct MemberView {
+    owner: Arc<RawMutationGate>,
+    history: Arc<RwLock<StoreHistory>>,
+    retired: Arc<RwLock<BTreeSet<u64>>>,
+    cut: RwLock<MemberCut>,
+}
+
+#[derive(Default)]
+enum MemberCut {
+    #[default]
+    Settled,
+    Draft,
+    Append(std::sync::Weak<AppendExclusion>),
+}
+
+pub(crate) enum HostedPair {
+    Current((ObjectLocation, ObjectLocation)),
+    Absent,
+    Pending,
+    Excluded,
+}
+
+pub(super) enum PredecessorPair { Current, Pending, Excluded }
+
+pub(super) fn predecessor_pair(
+    hold: &AppendExclusion, key: ObjectKey, receipt: ObjectKey, (payload, copy): (ObjectLocation, ObjectLocation),
+    capacity: u64, history: &RwLock<StoreHistory>, retired: &RwLock<BTreeSet<u64>>,
+) -> PredecessorPair {
+    if key == crate::pool::Pool::canonical_root_key() || !raw_body::allowed_key(key)
+        || is_strict_pool_authority_key(key) || crate::is_pool_placement_scan_internal_key(key)
+        || hold.keys.contains(&key) || hold.keys.contains(&receipt)
+    { return PredecessorPair::Excluded; }
+    if payload.key != key || copy.key != receipt || payload.sequence >= copy.sequence
+        || copy.sequence >= hold.births.start
+    { return PredecessorPair::Excluded; }
+    let range = |at: ObjectLocation| {
+        LocalObjectStore::validate_indexed_payload_offset(at).ok()?;
+        let end = at.record_offset.checked_add(LocalObjectStore::checked_record_total_len_u64(at.payload_len))?;
+        (at.segment_id == 0 && at.record_offset >= LocalObjectStore::block_device_data_start()
+            && end <= capacity
+            && (end <= hold.replay.start || hold.replay.end <= at.record_offset))
+            .then_some(at.record_offset..end)
+    };
+    let Some(body_range) = range(payload) else { return PredecessorPair::Excluded; };
+    let Some(copy_range) = range(copy) else { return PredecessorPair::Excluded; };
+    if body_range.start < copy_range.end && copy_range.start < body_range.end { return PredecessorPair::Excluded; }
+    {
+        let Ok(history) = history.try_read() else { return PredecessorPair::Pending; };
+        if history.get(&key).and_then(|rows| rows.last()) != Some(&payload)
+            || history.get(&receipt).and_then(|rows| rows.last()) != Some(&copy) {
+            return PredecessorPair::Excluded;
+        }
+    }
+    let Ok(retired) = retired.try_read() else { return PredecessorPair::Pending; };
+    if retired.contains(&payload.sequence) || retired.contains(&copy.sequence) { return PredecessorPair::Excluded; }
+    PredecessorPair::Current
+}
+
+
+/// One read-only description pins the Pool guard for all future captures.
+/// Do not expose a bare File to a carrier or retain a second import fence.
+pub(crate) struct HostedReader {
+    file: File,
+    guard: std::sync::OnceLock<MemberView>,
+}
+
+impl std::fmt::Debug for HostedReader {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.debug_struct("HostedReader").field("bound", &self.guard.get().is_some()).finish_non_exhaustive()
+    }
+}
+
+impl HostedReader {
+    fn new(file: File) -> Arc<Self> {
+        Arc::new(Self { file, guard: std::sync::OnceLock::new() })
+    }
+
+    pub(super) fn attach(&self, guard: &Arc<RawMutationGate>, store: &LocalObjectStore) -> bool {
+        let bound = self.guard.get_or_init(|| MemberView {
+            owner: Arc::clone(guard), history: Arc::clone(&store.history),
+            retired: Arc::clone(&store.retired_raw_births), cut: RwLock::default(),
+        });
+        Arc::ptr_eq(&bound.owner, guard) && Arc::ptr_eq(&bound.history, &store.history)
+            && Arc::ptr_eq(&bound.retired, &store.retired_raw_births)
+    }
+
+    pub(super) fn announce(&self, hold: &Arc<AppendExclusion>) {
+        if let Some(bound) = self.guard.get() {
+            *bound.cut.write().unwrap() = MemberCut::Append(Arc::downgrade(hold));
+        }
+    }
+
+    pub(super) fn withdraw(&self, hold: &Arc<AppendExclusion>) {
+        if let Some(view) = self.guard.get() {
+            let mut cut = view.cut.write().unwrap();
+            if matches!(&*cut, MemberCut::Append(current) if current.as_ptr() == Arc::as_ptr(hold)) {
+                *cut = MemberCut::Settled;
+            }
+        }
+    }
+
+    pub(super) fn draft(&self) {
+        if let Some(view) = self.guard.get() { *view.cut.write().unwrap() = MemberCut::Draft; }
+    }
+
+    pub(super) fn announced(&self, hold: &AppendExclusion) -> bool {
+        self.guard.get().and_then(|view| view.cut.try_read().ok()).is_some_and(|cut| {
+            matches!(&*cut, MemberCut::Append(current) if std::ptr::eq(current.as_ptr(), hold))
+        })
+    }
+
+    fn settled(&self) -> bool {
+        self.guard.get().and_then(|view| view.cut.try_read().ok())
+            .is_some_and(|cut| matches!(*cut, MemberCut::Settled))
+    }
+
+    pub(super) fn finish_draft(&self) {
+        if let Some(view) = self.guard.get() {
+            let mut cut = view.cut.write().unwrap();
+            if matches!(*cut, MemberCut::Draft) { *cut = MemberCut::Settled; }
+        }
+    }
+
+    pub(crate) fn loan(&self, host: &crate::host_io::HostIo) -> Result<&File> {
+        self.guard.get().ok_or(StoreError::InvalidOptions {
+            reason: "hosted member not bound to a Pool",
+        })?.owner.require_host(host)?;
+        Ok(&self.file)
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_file(&self) -> &File { &self.file }
+}
 
 // Linux dup does not reduce access rights. Capture a read-only description
 // of the already-bound member at Store open, never by its mutable backing
 // name. Neither the request path nor the worker opens a member pathname.
-pub(super) fn retain_reader(member: &File) -> Option<Arc<File>> {
+pub(super) fn retain_reader(member: &File) -> Option<Arc<HostedReader>> {
     use rustix::fs::{fcntl_getfl, OFlags};
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::MetadataExt;
 
     let flags = fcntl_getfl(member).ok()?;
     if !flags.intersects(OFlags::WRONLY | OFlags::RDWR | OFlags::PATH | OFlags::DIRECT | OFlags::APPEND) {
-        return member.try_clone().ok().map(Arc::new);
+        return member.try_clone().ok().map(HostedReader::new);
     }
     let read = File::open(format!("/proc/self/fd/{}", member.as_raw_fd())).ok()?;
     let (a, b) = (member.metadata().ok()?, read.metadata().ok()?);
     (a.dev() == b.dev() && a.ino() == b.ino() && a.rdev() == b.rdev())
-        .then(|| Arc::new(read))
+        .then(|| HostedReader::new(read))
 }
 
 impl LocalObjectStore {
-    pub(crate) fn hosted_mirror_read_slots_available(&self) -> bool {
-        !self.prepublication_tail_verification_deferred && self.prepublication_append_start.is_none()
-            && !self.raw_span_transition_uncertain
-            && self.raw_receipt_selection.is_some_and(|selection| !selection.needs_repair())
-            && self.hosted_read_file.is_some()
+    pub(super) fn can_read_hosted_predecessor(&self) -> bool {
+        self.raw_checkpoint_authority_context_ready() && self.raw_checkpoint_authority_clean()
+            && self.dead_object_reclaim_pending_removals.is_empty()
+            && self.dead_object_reclaim_pending_upsert_record_bytes == 0 && self.space_book.dirty_count() == 0
     }
 
-    /// The mirror may not infer settled receipt slots from a deferred raw
-    /// tail or from a selector with unresolved repair work.
+    /// Only a nomination. Every edge still has to resolve to a disjoint
+    /// pair on the same live member; this does not widen ordinary evidence.
+    pub(crate) fn hosted_read_slots_available(&self) -> bool {
+        let Some(reader) = &self.hosted_read_file else { return false; };
+        let parked = self.pool_raw_mutation_allowed.as_ref().is_some_and(|gate| gate.host_selecting());
+        self.prepublication_append_start.is_none() && !self.raw_span_transition_uncertain
+            && self.raw_receipt_selection.is_some_and(|selection| !selection.needs_repair())
+            && if parked {
+                self.can_read_hosted_predecessor() && self.hosted_prior_exclusion().is_some_and(|hold| reader.announced(hold))
+            } else { !self.prepublication_tail_verification_deferred && reader.settled() }
+    }
+
     pub(crate) fn hosted_mirror_read_source(&self) -> Result<Option<RawReadSource>> {
-        if !self.hosted_mirror_read_slots_available() {
+        if !self.hosted_read_slots_available() {
             return Ok(None);
         }
         Ok(self.raw_read_source()?.filter(|source| source.hosted_file.is_some()))
+    }
+
+    /// Owner-side birth sampling for delivery uses the same member cut as
+    /// a cached source. Ordinary proofs do not use this exception.
+    pub(crate) fn hosted_selected_evidence(&self, key: ObjectKey) -> Option<(ObjectLocation, ObjectLocation)> {
+        if !self.hosted_read_slots_available() { return None; }
+        if self.pool_raw_mutation_allowed.as_ref()?.host_selecting() {
+            return self.hosted_prior_evidence_locations(key);
+        }
+        let pair = self.raw_evidence_locations(key, crate::pool::placement_receipt_object_key(key))?;
+        let retired = self.retired_raw_births.try_read().ok()?;
+        (!retired.contains(&pair.0.sequence) && !retired.contains(&pair.1.sequence)).then_some(pair)
     }
 }
 
@@ -45,37 +204,115 @@ impl RawReadSource {
     pub(crate) fn try_hosted_pair(
         &self, key: ObjectKey, receipt: ObjectKey,
     ) -> Result<Option<(ObjectLocation, ObjectLocation)>> {
-        let index = self.index.try_read().map_err(|error| match error {
-            std::sync::TryLockError::WouldBlock => io_error(
-                "sample hosted member index", self.path.as_path(), io::ErrorKind::WouldBlock.into(),
-            ),
-            std::sync::TryLockError::Poisoned(_) => StoreError::InvalidOptions {
-                reason: "hosted member index is poisoned",
-            },
-        })?;
-        Ok(index.get(&key).zip(index.get(&receipt))
+        match self.hosted_pair(key, receipt)? {
+            HostedPair::Current(pair) => Ok(Some(pair)),
+            HostedPair::Absent => Ok(None),
+            HostedPair::Pending | HostedPair::Excluded => Err(io_error(
+                "qualify hosted read predecessor", self.path.as_path(), io::ErrorKind::WouldBlock.into(),
+            )),
+        }
+    }
+
+    pub(crate) fn hosted_pair(&self, key: ObjectKey, receipt: ObjectKey) -> Result<HostedPair> {
+        use std::sync::TryLockError;
+        let invalid = || StoreError::InvalidOptions { reason: "hosted member view requires reopen" };
+        let Some(view) = self.hosted_file.as_ref().and_then(|reader| reader.guard.get()) else {
+            return Err(invalid());
+        };
+        // Take the cut before the index. Draft publication and withdrawal
+        // never hold either index/history guard while changing this cut.
+        let cut = match view.cut.try_read() {
+            Ok(cut) => cut,
+            Err(TryLockError::WouldBlock) => return Ok(HostedPair::Pending),
+            Err(TryLockError::Poisoned(_)) => return Err(invalid()),
+        };
+        if view.owner.transition_requires_reopen() { return Err(invalid()); }
+        let parked = view.owner.host_selecting();
+        let hold = match (&*cut, parked) {
+            (MemberCut::Draft, _) | (MemberCut::Settled, true) => return Ok(HostedPair::Pending),
+            (MemberCut::Append(hold), true) => {
+                let Some(hold) = hold.upgrade().filter(|hold| hold.readable_at(self.expected)) else {
+                    return Ok(HostedPair::Pending);
+                };
+                Some(hold)
+            }
+            (MemberCut::Append(_), false) => return Ok(HostedPair::Pending),
+            (MemberCut::Settled, false) => None,
+        };
+        let index = match self.index.try_read() {
+            Ok(index) => index,
+            Err(TryLockError::WouldBlock) => return Ok(HostedPair::Pending),
+            Err(TryLockError::Poisoned(_)) => return Err(invalid()),
+        };
+        let pair = index.get(&key).zip(index.get(&receipt))
             .filter(|(payload, copy)| payload.sequence < copy.sequence)
-            .map(|(&payload, &copy)| (payload, copy)))
+            .map(|(&payload, &copy)| (payload, copy));
+        let Some(pair) = pair else { return Ok(if parked { HostedPair::Excluded } else { HostedPair::Absent }); };
+        if let Some(hold) = hold {
+            match predecessor_pair(&hold, key, receipt, pair, self.data_end, &view.history, &view.retired) {
+                PredecessorPair::Excluded => return Ok(HostedPair::Excluded),
+                PredecessorPair::Pending => return Ok(HostedPair::Pending),
+                PredecessorPair::Current => (),
+            }
+            if !hold.readable_at(self.expected) || !view.owner.allows_mutation() { return Ok(HostedPair::Pending); }
+        } else {
+            let retired = match view.retired.try_read() {
+                Ok(retired) => retired,
+                Err(TryLockError::WouldBlock) => return Ok(HostedPair::Pending),
+                Err(TryLockError::Poisoned(_)) => return Err(invalid()),
+            };
+            if retired.contains(&pair.0.sequence) || retired.contains(&pair.1.sequence) { return Ok(HostedPair::Absent); }
+        }
+        if view.owner.transition_requires_reopen() { return Err(invalid()); }
+        if view.owner.host_selecting() != parked || !self.generation_current() { return Ok(HostedPair::Pending); }
+        Ok(HostedPair::Current(pair))
     }
 }
 
 impl RawReadLease {
     pub(crate) fn hosted_range(&self, at: ObjectLocation) -> Option<(u64, usize)> {
         debug_assert!(self.held);
-        LocalObjectStore::validate_indexed_payload_offset(at).ok()?;
-        let len = LocalObjectStore::checked_record_total_len_u64(at.payload_len);
-        at.record_offset.checked_add(len).filter(|end| *end <= self.data_end)?;
-        Some((at.record_offset, usize::try_from(len).ok()?))
+        checked_range(at, self.data_end)
+    }
+
+    /// Capture after the terminal member reply. A worker can check the
+    /// returned bytes, but cannot repeat the read or release a pin.
+    pub(crate) fn frame_bounds(&self) -> FrameBounds {
+        assert!(self.held, "hosted verification requires a live read generation");
+        FrameBounds { path: Arc::clone(&self.path), data_end: self.data_end }
+    }
+
+    /// Leaving the charged counter behind prevents physical reuse for the
+    /// rest of this import. The worker's copy of the import claim prevents
+    /// takeover while it still has access. No pathname or File is leaked.
+    pub(crate) fn abandon_hosted_pin(&mut self) {
+        self.held = false;
+    }
+}
+
+/// No member descriptor, mutable index or positioning authority.
+pub(crate) struct FrameBounds {
+    path: Arc<PathBuf>,
+    data_end: u64,
+}
+
+impl FrameBounds {
+    pub(crate) fn hosted_range(&self, at: ObjectLocation) -> Option<(u64, usize)> {
+        checked_range(at, self.data_end)
     }
 
     pub(crate) fn verify_hosted_frame<'a>(
-        &self, at: ObjectLocation, frame: &'a [u8],
+        &self, at: ObjectLocation, frame: &'a [u8], selected: Option<&LeasedRawRecord>,
     ) -> Result<(&'a [u8], IntegrityDigest64)> {
-        debug_assert!(self.held);
         let invalid = || StoreError::CorruptHeader {
             segment_id: at.segment_id, offset: at.record_offset,
             reason: "hosted member frame is not the exact indexed plain record",
         };
+        if let Some(record) = selected {
+            if !record.is_at(at) || self.hosted_range(at).map(|(_, n)| n) != Some(frame.len()) {
+                return Err(invalid());
+            }
+        }
         let (header_bytes, tail) = frame.split_at_checked(RECORD_HEADER_LEN).ok_or_else(invalid)?;
         let header_bytes = header_bytes.try_into().map_err(|_| invalid())?;
         let (header, range) = LocalObjectStore::decode_indexed_raw_header(
@@ -89,13 +326,15 @@ impl RawReadLease {
         verify_stored_record_tail(
             &mut trailer, &self.path, at.segment_id, header, header_bytes, range, payload, Some(at),
         )?;
+        if let Some(record) = selected { record.verify_payload(payload)?; }
         Ok((payload, header.payload_checksum))
     }
 
-    /// Leaving the charged counter behind prevents physical reuse for the
-    /// rest of this import. The worker's copy of the import claim prevents
-    /// takeover while it still has access. No pathname or File is leaked.
-    pub(crate) fn abandon_hosted_pin(&mut self) {
-        self.held = false;
-    }
+}
+
+fn checked_range(at: ObjectLocation, end: u64) -> Option<(u64, usize)> {
+    LocalObjectStore::validate_indexed_payload_offset(at).ok()?;
+    let len = LocalObjectStore::checked_record_total_len_u64(at.payload_len);
+    at.record_offset.checked_add(len).filter(|at| *at <= end)?;
+    Some((at.record_offset, usize::try_from(len).ok()?))
 }

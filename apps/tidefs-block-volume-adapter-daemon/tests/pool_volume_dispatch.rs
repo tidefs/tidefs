@@ -128,7 +128,7 @@ fn pool_volume_backend_flushes_and_reopens_committed_data() {
     let read = backend
         .read_blocks(2, 1, 4096)
         .expect("read reopened volume block");
-    assert_eq!(read.payload.expect("read payload"), vec![0x5a; 4096]);
+    assert_eq!(read.payload.as_deref(), Some(&[0x5a; 4096][..]));
 }
 
 #[test]
@@ -165,8 +165,8 @@ fn standalone_checkpoint_turn_parks_new_reads_without_owning_the_pool() {
         drop(turn);
         assert!(matches!(early, Err(std::sync::mpsc::RecvTimeoutError::Timeout)));
         flush.unwrap().unwrap();
-        assert_eq!(reply.recv_timeout(Duration::from_secs(2)).unwrap().unwrap().payload,
-                   Some(vec![0x35; 4096]));
+        assert_eq!(reply.recv_timeout(Duration::from_secs(2)).unwrap().unwrap().payload.as_deref(),
+                   Some(&[0x35; 4096][..]));
     });
 }
 
@@ -189,7 +189,7 @@ fn volume_export_backend_is_exclusive_and_drop_releases_pin() {
     ));
     {
         let mut owner = runtime.lock().expect("lock shared Pool runtime");
-        let root_before = *owner.dataset_root(volume_id).expect("volume root");
+        let root_before = owner.dataset_root(volume_id).expect("volume root");
         assert!(matches!(
             owner.resize_volume("vol", 8 * 1024 * 1024),
             Err(tidefs_pool_runtime::PoolRuntimeError::VolumeExportActive {
@@ -198,7 +198,7 @@ fn volume_export_backend_is_exclusive_and_drop_releases_pin() {
             }) if dataset_id == volume_id
         ));
         assert_eq!(
-            *owner
+            owner
                 .dataset_root(volume_id)
                 .expect("unchanged volume root"),
             root_before
@@ -321,7 +321,7 @@ fn mounted_repeat_read_progresses_with_owner_held_and_rechecks_data() {
     let body = [[0x45; 4096], [0x93; 4096]].concat();
     disk.write_blocks(0, &body, 4096).unwrap();
     disk.flush().unwrap();
-    assert_eq!(disk.read_blocks(1, 1, 4096).unwrap().payload.unwrap(), body[4096..]);
+    assert_eq!(&*disk.read_blocks(1, 1, 4096).unwrap().payload.unwrap(), &body[4096..]);
     let guard = shared.borrow();
     let (ready, request) = std::sync::mpsc::sync_channel(0);
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
@@ -329,7 +329,7 @@ fn mounted_repeat_read_progresses_with_owner_held_and_rechecks_data() {
         ready.send(()).unwrap();
         for _ in 0..2 {
             let bytes = disk.read_blocks(1, 1, 4096).unwrap().payload.unwrap();
-            assert_eq!(bytes, body[4096..]);
+            assert_eq!(&*bytes, &body[4096..]);
         }
         let _ = tx.send(());
         disk
@@ -342,9 +342,9 @@ fn mounted_repeat_read_progresses_with_owner_held_and_rechecks_data() {
     let mut disk = reader.join().unwrap();
     progress.expect("both repeated reads must complete before the file turn releases the owner");
     disk.write_blocks(1, &[0x67; 4096], 4096).unwrap();
-    assert_eq!(disk.read_blocks(1, 1, 4096).unwrap().payload.unwrap(), [0x67; 4096]);
+    assert_eq!(&*disk.read_blocks(1, 1, 4096).unwrap().payload.unwrap(), &[0x67; 4096]);
     disk.flush().unwrap();
-    assert_eq!(disk.read_blocks(1, 1, 4096).unwrap().payload.unwrap(), [0x67; 4096]);
+    assert_eq!(&*disk.read_blocks(1, 1, 4096).unwrap().payload.unwrap(), &[0x67; 4096]);
     drop(disk);
     assert!(shared.borrow().pool_runtime().offer_mounted_volume_read().is_none());
 }
@@ -418,7 +418,7 @@ fn mounted_pool_capacity_tracks_volume_and_preserves_mutation_fence() {
     let read = backend
         .read_blocks(2, 1, 4096)
         .expect("the mutation fence must not hide committed reads");
-    assert_eq!(read.payload.expect("read payload"), vec![0x6d; 4096]);
+    assert_eq!(read.payload.as_deref(), Some(&[0x6d; 4096][..]));
     for error in [
         backend.write_blocks(3, &[0x7e; 4096], 4096).unwrap_err(),
         backend.write_zeroes(2, 1, 4096).unwrap_err(),
@@ -452,7 +452,7 @@ fn mounted_pool_capacity_refusal_preserves_root_and_reservations() {
             SyncGuarantee::Local,
         )
         .expect("create mounted Pool volume");
-    let root_before = *owner
+    let root_before = owner
         .pool_runtime()
         .dataset_root(volume_id)
         .expect("committed volume root");
@@ -476,7 +476,7 @@ fn mounted_pool_capacity_refusal_preserves_root_and_reservations() {
 
     let owner = shared_owner.borrow();
     assert_eq!(
-        *owner
+        owner
             .pool_runtime()
             .dataset_root(volume_id)
             .expect("volume root after refusal"),
@@ -932,7 +932,7 @@ fn higher_fence_successor_reopens_released_clustered_volume() {
     let read = backend
         .read_blocks(2, 1, 4096)
         .expect("successor reads committed predecessor bytes");
-    assert_eq!(read.payload.unwrap(), vec![0x6a; 4096]);
+    assert_eq!(read.payload.as_deref(), Some(&[0x6a; 4096][..]));
     backend
         .release_clustered_authority()
         .expect("release successor");
@@ -1029,7 +1029,7 @@ fn read_only_pool_volume_backend_refuses_every_mutation() {
     let read = backend
         .read_blocks(0, 1, 4096)
         .expect("read-only backend must still read");
-    assert_eq!(read.payload.expect("read payload"), vec![0; 4096]);
+    assert_eq!(read.payload.as_deref(), Some(&[0; 4096][..]));
 }
 
 #[test]

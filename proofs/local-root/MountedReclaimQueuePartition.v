@@ -103,3 +103,41 @@ Proof.
 Qed.
 
 Print Assumptions non_decrement_cannot_be_nominated.
+
+(* A clean unhosted close may use the existing funded retirement cut.
+   Deferral/cancellation and a lost selection cannot install a candidate
+   queue. A hosted carrier's terminal close is not another such writer. *)
+Module CleanCloseQueue.
+From Stdlib Require Import Bool.
+Definition offer (hosted quiescent funded durable : bool) :=
+  negb hosted && quiescent && funded && durable.
+Definition join {A : Type} (selected verified : bool) (old next : A) :=
+  if selected && verified then next else old.
+Theorem hosted_close_does_not_offer q f d : offer true q f d = false.
+Proof. reflexivity. Qed.
+Theorem refused_or_cancelled_keeps_queue A verified (old next : A) :
+  join false verified old next = old.
+Proof. reflexivity. Qed.
+Theorem unverified_candidate_cannot_replace_queue A selected (old next : A) :
+  join selected false old next = old.
+Proof. destruct selected; reflexivity. Qed.
+End CleanCloseQueue.
+
+Module DepartingOwner.
+(* A settled engine can already be durable without having observed this
+   close. Do not start a new transaction just to obtain the final barrier. *)
+Inductive duty := PublishAndSync | SyncOnly | AlreadySynced.
+Definition closing (clean repair settled : bool) :=
+  if clean && negb repair then if settled then AlreadySynced else SyncOnly
+  else PublishAndSync.
+Theorem no_lost_work clean repair settled :
+  closing clean repair settled <> PublishAndSync -> clean = true /\ repair = false.
+Proof. destruct clean, repair, settled; simpl; intuition congruence. Qed.
+Theorem explicit_sync clean repair : closing clean repair false <> AlreadySynced.
+Proof. destruct clean, repair; discriminate. Qed.
+Theorem clean_keeps_selected_queue : closing true false false = SyncOnly.
+Proof. reflexivity. Qed.
+Print Assumptions no_lost_work.
+Print Assumptions explicit_sync.
+Print Assumptions clean_keeps_selected_queue.
+End DepartingOwner.

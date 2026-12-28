@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::*;
-use crate::host_io::{Completion, FileAssembly, HostIo, Image, Lane, Pending, ReadResultSpace, WideReadSpace, MAX_IMAGE, MAX_WIDE_READ_IMAGE};
-use crate::store::{io_error, RawReadLease, RawReadSource};
+use super::host_record::{CheckedImage, Checking, Expectation, Pair, Placement, Reference, Verification, Verified,
+    terminal_read_error, verify_pair};
+use crate::pool::transactions::FileAssembly;
+use crate::host_io::{Completion, HostIo, Image, Lane, Pending, ReadResultSpace, WideReadSpace, MAX_IMAGE, MAX_WIDE_READ_IMAGE};
+use crate::store::{io_error, HostedPair, RawReadLease, RawReadSource};
 use std::io;
 use std::ops::Range;
 use std::os::fd::BorrowedFd;
@@ -27,6 +30,8 @@ impl Pool {
     /// member or to read a replica under a different protection policy.
     pub fn hosted_member_source(&self) -> Result<Option<DetachedMemberSource>> {
         if self.expected_device_count == 1 {
+            let [device] = self.devices.as_slice() else { return Ok(None); };
+            if self.host_selector_busy() && !device.store().hosted_read_slots_available() { return Ok(None); }
             return Ok(self.detached_member_source()?.filter(DetachedMemberSource::supports_hosted_read));
         }
         if !self.has_hosted_mirror_read_layout() {
@@ -55,8 +60,6 @@ pub enum HostedMemberPost {
     Busy,
     Unsupported,
 }
-
-type Pair = (ObjectLocation, ObjectLocation);
 
 // A second pair can corroborate the first on a replica OR contain a
 // dependency on the same member. A dependency is never a second vote.
@@ -142,8 +145,14 @@ impl HostedMemberRecord {
 
 type Ranges = [(u64, usize); 2];
 
+enum Return {
+    Reading(Pending),
+    Checking(Checking),
+    Rejoin(Verified),
+}
+
 struct Posted {
-    pending: Pending,
+    stage: Return,
     stamp: HostedReadStamp,
     payload_frame_len: usize,
     generation: Option<u64>,
@@ -152,13 +161,6 @@ struct Posted {
     // first image across the second host turn, not an independently read copy.
     primary: Option<CheckedImage>,
     wide: Option<WideReadSpace>,
-}
-
-struct CheckedImage {
-    image: Image,
-    payload: Range<usize>,
-    receipt: Range<usize>,
-    checksum: IntegrityDigest64,
 }
 
 /// Both raw generations are pinned until a mirrored observation settles.
@@ -195,20 +197,24 @@ impl DetachedMemberSource {
         if !std::ptr::eq(stamp.source.as_ptr(), self) || !self.hosted_generation_current() {
             return Ok(false);
         }
-        let copy = placement_receipt_object_key(stamp.key);
-        if self.raw.try_hosted_pair(stamp.key, copy)? != Some(stamp.primary) {
-            return Ok(false);
-        }
-        let matched = match (&self.mirror, stamp.companion) {
-            (None, Companion::None) => true,
-            (None, Companion::Leaf(pair)) => {
-                let key = pair.0.key;
-                self.raw.try_hosted_pair(key, placement_receipt_object_key(key))? == Some(pair)
+        let matches_pair = |source: &RawReadSource, key, pair| {
+            match source.hosted_pair(key, placement_receipt_object_key(key))? {
+                HostedPair::Current(observed) => Ok(Some(observed == pair)),
+                HostedPair::Absent | HostedPair::Excluded => Ok(Some(false)),
+                HostedPair::Pending => Ok::<_, StoreError>(None),
             }
-            (Some(mate), Companion::Replica(pair)) => mate.raw.try_hosted_pair(stamp.key, copy)? == Some(pair),
-            _ => false,
         };
-        Ok(matched && self.hosted_generation_current())
+        let primary = matches_pair(&self.raw, stamp.key, stamp.primary)?;
+        if primary == Some(false) { return Ok(false); }
+        let other = match (&self.mirror, stamp.companion) {
+            (None, Companion::None) => Some(true),
+            (None, Companion::Leaf(pair)) => matches_pair(&self.raw, pair.0.key, pair)?,
+            (Some(mate), Companion::Replica(pair)) => matches_pair(&mate.raw, stamp.key, pair)?,
+            _ => Some(false),
+        };
+        if other == Some(false) || !self.hosted_generation_current() { return Ok(false); }
+        if primary.is_none() || other.is_none() { return Err(busy()); }
+        Ok(true)
     }
 
     pub fn pin_hosted(self: &Arc<Self>) -> Option<HostedMemberRead> {
@@ -230,12 +236,17 @@ fn busy() -> StoreError {
     io_error("recheck or resume hosted read", Path::new("host READ lane"), io::ErrorKind::WouldBlock.into())
 }
 
-fn transfer(host: &HostIo, lane: Lane, raw: &RawReadSource, ranges: Ranges, wide: Option<&WideReadSpace>) -> Result<Option<Pending>> {
-    let file = raw.hosted_file.as_ref().ok_or_else(invalid)?;
+fn hosted_file<'a>(raw: &'a RawReadSource, host: &HostIo) -> Result<&'a std::fs::File> {
+    raw.hosted_file.as_ref().ok_or_else(invalid)?.loan(host)
+}
+
+fn transfer(host: &HostIo, lane: Lane, file: &std::fs::File, ranges: Ranges,
+    wide: Option<&WideReadSpace>, mate: Option<Ranges>) -> Result<Option<Pending>>
+{
     let path = Path::new("host READ lane");
     let Some(offer) = host.reserve(lane).map_err(|error| io_error("reserve hosted read", path, error))?
     else { return Ok(None); };
-    match offer.read_framed(file, ranges, wide) {
+    match offer.read_framed(file, ranges, wide, mate) {
         Ok(pending) => Ok(Some(pending)),
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(None),
         Err(error) => Err(io_error("submit hosted read", path, error)),
@@ -263,31 +274,6 @@ fn packed_pair(pair: Pair, frames: Ranges) -> Option<(u64, usize)> {
         return None;
     }
     Some((body.0, body.1.checked_add(receipt.1)?))
-}
-
-fn verify_pair<'a>(lease: &RawReadLease, pair: Pair, n: usize, frames: &'a [u8])
-    -> Result<(&'a [u8], &'a [u8], IntegrityDigest64)>
-{
-    let (body_frame, copy_frame) = frames.split_at_checked(n).ok_or_else(invalid)?;
-    let (wire, _) = lease.verify_hosted_frame(pair.1, copy_frame)?;
-    let (payload, checksum) = lease.verify_hosted_frame(pair.0, body_frame)?;
-    Ok((payload, wire, checksum))
-}
-
-fn check_frames(lease: &RawReadLease, pair: Pair, n: usize, image: Image, with_leaf: bool) -> Result<CheckedImage> {
-    let bytes = if with_leaf {
-        let (_, receipt) = lease.hosted_range(pair.1).ok_or_else(invalid)?;
-        image.get(..n.checked_add(receipt).ok_or_else(invalid)?).ok_or_else(invalid)?
-    } else { &image[..] };
-    let (payload, wire, checksum) = verify_pair(lease, pair, n, bytes)?;
-    let base = image.as_ptr() as usize;
-    let relative = |bytes: &[u8]| {
-        let start = bytes.as_ptr() as usize - base;
-        start..start + bytes.len()
-    };
-    let receipt = relative(wire);
-    let payload = relative(payload);
-    Ok(CheckedImage { image, payload, receipt, checksum })
 }
 
 impl HostedMemberRead {
@@ -357,11 +343,15 @@ impl HostedMemberRead {
         }
         let copy = placement_receipt_object_key(key);
         let source = &self.source;
-        let Some(primary) = source.raw.try_hosted_pair(key, copy)? else {
-            // A manifest names an exact ordinary object. A mirror registration
-            // is never authority to infer a missing frame from the other member.
-            if !source.hosted_generation_current() { return Ok(HostedMemberPost::Busy); }
-            return if chunk || source.mirror.is_some() { Err(invalid()) } else { Ok(HostedMemberPost::Unsupported) };
+        let primary = match source.raw.hosted_pair(key, copy)? {
+            HostedPair::Current(pair) => pair,
+            // A held cut or a pending local witness cannot qualify this
+            // request yet, nor authorize a guarded read of the same view.
+            HostedPair::Pending | HostedPair::Excluded => return Ok(HostedMemberPost::Busy),
+            HostedPair::Absent => {
+                if !source.hosted_generation_current() { return Ok(HostedMemberPost::Busy); }
+                return if expected.is_some() || source.mirror.is_some() { Err(invalid()) } else { Ok(HostedMemberPost::Unsupported) };
+            }
         };
         if chunk && expected.is_some_and(|(_, len)| primary.0.payload_len == 0 || primary.0.payload_len > len) {
             return Err(invalid());
@@ -372,7 +362,14 @@ impl HostedMemberRead {
         let limit = if result.is_some() { MAX_WIDE_READ_IMAGE } else { MAX_IMAGE };
         let Some(primary_ranges) = ranges(&self.lease, primary, limit)? else { return Ok(HostedMemberPost::Unsupported); };
         let (mate, mate_ranges) = if let Some(mate) = &source.mirror {
-            let pair = mate.raw.try_hosted_pair(key, copy)?.ok_or_else(invalid)?;
+            let pair = match mate.raw.hosted_pair(key, copy)? {
+                HostedPair::Current(pair) => pair,
+                HostedPair::Pending | HostedPair::Excluded => return Ok(HostedMemberPost::Busy),
+                HostedPair::Absent => return Err(invalid()),
+            };
+            // Qualify both exact import loans before submitting the first
+            // leg. The retained mate rechecks its loan at the actual send.
+            hosted_file(&mate.raw, host)?;
             if pair.0.payload_len != primary.0.payload_len { return Err(invalid()); }
             let lease = self.mate_lease.as_ref().ok_or_else(invalid)?;
             let Some(ranges) = ranges(lease, pair, limit)? else { return Ok(HostedMemberPost::Unsupported); };
@@ -394,80 +391,117 @@ impl HostedMemberRead {
             let Some(debit) = result.and_then(|result| host.reserve_wide_read(result)) else { return Ok(HostedMemberPost::Busy); };
             Some(debit)
         } else { None };
-        let Some(pending) = transfer(host, lane, &source.raw, transfer_ranges, debit.as_ref())? else { return Ok(HostedMemberPost::Busy); };
-        self.posted = Some(Posted { pending, stamp, payload_frame_len: primary_ranges[0].1,
+        let file = hosted_file(&source.raw, host)?;
+        let Some(pending) = transfer(host, lane, file, transfer_ranges, debit.as_ref(), mate_ranges)? else { return Ok(HostedMemberPost::Busy); };
+        self.posted = Some(Posted { stage: Return::Reading(pending), stamp, payload_frame_len: primary_ranges[0].1,
             generation: expected.map(|(generation, _)| generation),
             mate_offer: mate_ranges, primary: None, wide: debit });
         Ok(HostedMemberPost::Posted)
     }
 
-    pub fn readiness(&self) -> BorrowedFd<'_> {
-        self.posted.as_ref().expect("hosted read is not posted").pending.readiness()
+    pub fn readiness(&self) -> Option<BorrowedFd<'_>> {
+        match &self.posted.as_ref()?.stage {
+            Return::Reading(io) => Some(io.readiness()),
+            Return::Checking(task) => Some(task.readiness()),
+            Return::Rejoin(_) => None,
+        }
     }
 
-    /// Poll only the transfer already lent to the provider. A matching
-    /// terminal returns custody even on error. Never publish a record or
-    /// offer a mirror mate here; leave unknown custody for Drop to fence.
+    /// Only the actual member loan can need a physical fence. A verifier
+    /// still owns the original charged image but has no member access.
     pub fn drain_returned(&mut self) -> Result<bool> {
         let posted = self.posted.as_mut().ok_or_else(invalid)?;
-        let result = match posted.pending.poll() {
+        let Return::Reading(pending) = &mut posted.stage else {
+            self.posted.take();
+            return Ok(true);
+        };
+        let result = match pending.poll() {
             Ok(Some(Completion::Read(image))) => { drop(image); Ok(true) }
             Ok(None) => Ok(false),
             Ok(Some(_)) => Err(invalid()),
             Err(error) => Err(io_error("drain hosted read", Path::new("host READ lane"), error)),
         };
-        if posted.pending.terminal() { self.posted.take(); }
+        if pending.terminal() { self.posted.take(); }
         result
     }
 
-    /// Poll the exact physical transfer; a mirror can move to a new host
-    /// port and return pending again. Callers must resample its readiness.
+    /// Drive one member or verification completion. Re-sample readiness
+    /// after every pending return. Only the owner can issue a mirror leg.
     pub fn collect(&mut self) -> Result<Option<HostedMemberRecord>> {
+        self.collect_paid(&mut None)
+    }
+
+    /// Transfer the existing result debit into the verifier and recover
+    /// it with the same checked image. Transient index contention parks
+    /// the result without issuing another read or checking it twice.
+    pub fn collect_paid(&mut self, slot: &mut Option<ReadResultSpace>) -> Result<Option<HostedMemberRecord>> {
         let posted = self.posted.as_mut().ok_or_else(invalid)?;
-        let image = match posted.pending.poll() {
-            Ok(None) => return Ok(None),
-            Ok(Some(Completion::Read(image))) => image,
-            Ok(Some(_)) => return Err(invalid()),
-            Err(error) => return Err(io_error("collect hosted read", Path::new("host READ lane"), error)),
-        };
-        let Posted { pending, stamp, payload_frame_len, generation, mate_offer, primary, wide } =
-            self.posted.take().expect("collected hosted read");
-        // Only a successful primary can issue a second leg. Keep both
-        // member leases and the original port until that decision.
-        if !self.source.hosted_matches(&stamp)? { return Err(busy()); }
-        let checked = if let Some(primary) = primary {
-            let mate = self.source.mirror.as_ref().ok_or_else(invalid)?;
-            mate.accounting.observe((|| {
-                let Companion::Replica(pair) = stamp.companion else { return Err(invalid()); };
-                let other = check_frames(self.mate_lease.as_ref().ok_or_else(invalid)?,
-                    pair, payload_frame_len, image, false)?;
-                if other.image[other.receipt] != primary.image[primary.receipt.clone()]
-                    || other.image[other.payload] != primary.image[primary.payload.clone()]
-                {
-                    return Err(invalid());
-                }
-                Ok(primary)
-            })())?
-        } else {
-            let checked = self.source.accounting.observe((|| {
-                let checked = check_frames(&self.lease, stamp.primary, payload_frame_len, image,
-                    matches!(stamp.companion, Companion::Leaf(_)))?;
-                self.verify_payload(stamp.key, generation, &checked.image[checked.payload.clone()],
-                    &checked.image[checked.receipt.clone()])?;
-                Ok(checked)
-            })())?;
-            if let Some(ranges) = mate_offer {
-                let mate = self.source.mirror.as_ref().ok_or_else(invalid)?;
-                let member = mate.raw.hosted_file.as_ref().ok_or_else(invalid)?;
-                let pending = pending.read_framed_mate(member, ranges, wide.as_ref())
-                    .map_err(|error| io_error("submit mirror mate", Path::new("host READ lane"), error))?;
-                self.posted = Some(Posted { pending, stamp, payload_frame_len: ranges[0].1,
-                    generation, mate_offer: None, primary: Some(checked), wide });
-                return Ok(None);
+        let replica = matches!(posted.stamp.companion, Companion::Replica(_)) && posted.mate_offer.is_none();
+        let accounting = if replica {
+            &self.source.mirror.as_ref().ok_or_else(invalid)?.accounting
+        } else { &self.source.accounting };
+        match &mut posted.stage {
+            Return::Reading(pending) => {
+                let image = match pending.poll() {
+                    Ok(None) => return Ok(None),
+                    Ok(Some(Completion::Read(image))) => image,
+                    Ok(Some(_)) => return Err(invalid()),
+                    Err(error) => return Err(io_error("collect hosted read", Path::new("host READ lane"), terminal_read_error(error))),
+                };
+                let mut posted = self.posted.take().expect("collected hosted read");
+                let Return::Reading(pending) = posted.stage else { unreachable!() };
+                let (lease, pair, expected) = if let Some(primary) = posted.primary.take() {
+                    let Companion::Replica(pair) = posted.stamp.companion else { return Err(invalid()); };
+                    (self.mate_lease.as_ref().ok_or_else(invalid)?, pair, Expectation::Replica(primary))
+                } else {
+                    (&self.lease, posted.stamp.primary, Expectation::Parent {
+                        placement: self.placement(posted.generation),
+                        with_leaf: matches!(posted.stamp.companion, Companion::Leaf(_)),
+                    })
+                };
+                let charge = pending.returned(posted.mate_offer.is_some(), slot)
+                    .map_err(|error| io_error("fund terminal file read", Path::new("host READ lane"), error))?;
+                let verified = Verification::start(lease, pair, (image, posted.payload_frame_len, charge), None, expected);
+                posted.stage = match verified {
+                    Ok(Verification::Pending(task)) => {
+                        posted.stage = Return::Checking(task);
+                        self.posted = Some(posted);
+                        return Ok(None);
+                    }
+                    Ok(Verification::Ready(result)) => Return::Rejoin(accounting.observe(Ok(result))?),
+                    Err(error) => return accounting.observe(Err(error)),
+                };
+                self.posted = Some(posted);
             }
-            checked
-        };
-        if !self.source.hosted_matches(&stamp)? { return Err(busy()); }
+            Return::Checking(task) => {
+                let result = match task.poll() {
+                    Ok(None) => return Ok(None),
+                    result => result.and_then(|value| value.ok_or_else(invalid)),
+                };
+                posted.stage = Return::Rejoin(accounting.observe(result)?);
+            }
+            Return::Rejoin(_) => {}
+        }
+        let posted = self.posted.as_ref().ok_or_else(invalid)?;
+        match self.source.hosted_matches(&posted.stamp) {
+            Err(StoreError::Io { source, .. }) if source.kind() == io::ErrorKind::WouldBlock => return Ok(None),
+            Err(error) => return Err(error),
+            Ok(false) => return Err(busy()),
+            Ok(true) => {}
+        }
+        let Posted { stage, stamp, generation, mate_offer, wide, .. } = self.posted.take().ok_or_else(invalid)?;
+        let Return::Rejoin((checked, charge)) = stage else { return Err(invalid()); };
+        if charge.issuing_host().lost() { return Err(invalid()); }
+        if let Some(ranges) = mate_offer {
+            let mate = self.source.mirror.as_ref().ok_or_else(invalid)?;
+            let member = hosted_file(&mate.raw, charge.issuing_host())?;
+            let pending = charge.into_mate().ok_or_else(invalid)?.read_framed_mate(member, ranges, wide.as_ref())
+                .map_err(|error| io_error("submit mirror mate", Path::new("host READ lane"), error))?;
+            self.posted = Some(Posted { stage: Return::Reading(pending), stamp, payload_frame_len: ranges[0].1,
+                generation, mate_offer: None, primary: Some(checked), wide });
+            return Ok(None);
+        }
+        charge.release(slot);
         Ok(Some(HostedMemberRecord { image: checked.image, payload: checked.payload,
             checksum: checked.checksum, stamp, wide }))
     }
@@ -478,15 +512,25 @@ impl HostedMemberRead {
     pub fn select_leaf(&self, record: &mut HostedMemberRecord, key: ObjectKey,
         (generation, len): (u64, u64),
     ) -> Result<()> {
+        if !self.source.hosted_matches(&record.stamp)? { return Err(busy()); }
+        self.select_returned_leaf(record, key, (generation, len))
+    }
+
+    /// Check the sealed companion's bytes against its authenticated parent.
+    /// A caller with a later adoption cut must check the unchanged stamp
+    /// there; this pure operation does not sample the current index again.
+    pub fn select_returned_leaf(&self, record: &mut HostedMemberRecord, key: ObjectKey,
+        (generation, len): (u64, u64),
+    ) -> Result<()> {
+        if !std::ptr::eq(record.stamp.source.as_ptr(), self.source.as_ref()) { return Err(invalid()); }
         let Companion::Leaf(pair) = record.stamp.companion else { return Err(invalid()); };
         if key != pair.0.key || generation == 0 || len != pair.0.payload_len { return Err(invalid()); }
-        if !self.source.hosted_matches(&record.stamp)? { return Err(busy()); }
         let (payload, checksum) = self.source.accounting.observe((|| {
             let frames = ranges(&self.lease, pair, MAX_IMAGE)?.ok_or_else(invalid)?;
             let (_, size) = packed_pair(pair, frames).ok_or_else(invalid)?;
             let first = record.image.len().checked_sub(size).ok_or_else(invalid)?;
-            let (bytes, wire, checksum) = verify_pair(&self.lease, pair, frames[0].1, &record.image[first..])?;
-            self.verify_payload(key, Some(generation), bytes, wire)?;
+            let (bytes, wire, checksum) = verify_pair(&self.lease.frame_bounds(), pair, frames[0].1, &record.image[first..], None)?;
+            self.placement(Some(generation)).check(key, bytes, wire)?;
             let offset = bytes.as_ptr() as usize - record.image.as_ptr() as usize;
             Ok((offset..offset + bytes.len(), checksum))
         })())?;
@@ -495,38 +539,21 @@ impl HostedMemberRead {
         Ok(())
     }
 
-    fn verify_payload(&self, key: ObjectKey, generation: Option<u64>, bytes: &[u8], wire: &[u8]) -> Result<()> {
-        let receipt = decode_strict_receipt(wire, key)?;
-        self.verify_roster(&receipt, generation)?;
-        verify_detached_payload(bytes, &receipt)
-    }
-
-    fn verify_roster(&self, receipt: &PlacementReceipt, generation: Option<u64>) -> Result<()> {
-        if receipt.epoch != self.source.placement_epoch
-            || generation.is_some_and(|expected| expected != receipt.generation)
-        {
-            return Err(invalid());
+    fn placement(&self, generation: Option<u64>) -> Placement {
+        Placement {
+            epoch: self.source.placement_epoch,
+            member: self.source.device_guid,
+            mirror: self.source.mirror.as_ref().map(|mate| (mate.guid, mate.reserved_through)),
+            reference: Reference::File(generation),
         }
-        let names = |slot, guid| receipt.targets.iter().any(|target| {
-            target.device_index == slot && target.device_guid == guid
-        });
-        let matches = if let Some(mate) = &self.source.mirror {
-            receipt.policy == (PoolRedundancyPolicy::Replicated { copies: 2 })
-                && receipt.generation <= mate.reserved_through
-                && names(0, self.source.device_guid) && names(1, mate.guid)
-        } else {
-            receipt.policy == (PoolRedundancyPolicy::Replicated { copies: 1 })
-                && receipt.targets.first().is_some_and(|target| target.device_guid == self.source.device_guid)
-        };
-        if !matches { return Err(invalid()); }
-        Ok(())
     }
 }
 
 impl Drop for HostedMemberRead {
     fn drop(&mut self) {
         let Some(posted) = &self.posted else { return; };
-        if posted.pending.terminal() { return; }
+        let Return::Reading(pending) = &posted.stage else { return; };
+        if pending.terminal() { return; }
         // Pending fences the import. Keep only the member actually lent to
         // that unresolved host operation pinned; its peer never received it.
         let lease = if posted.primary.is_some() {

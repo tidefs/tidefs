@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::*;
-use crate::host_io::HostIo;
 use rustix::fs::{flock, FlockOperation};
 
 #[test]
@@ -36,8 +35,9 @@ fn scrub_put_uses_the_same_frame_and_live_bookkeeping_as_public_put() {
     let ordinary = inline.put(key, &next).unwrap();
     let claim = File::create(scratch.path().join("import-claim")).unwrap();
     flock(&claim, FlockOperation::LockShared).unwrap();
-    let host = HostIo::join(claim, Some(1), crate::worker_budget::WorkerBudget::unlimited()).unwrap();
-    let _turn = host.try_checkpoint().unwrap();
+    gate.admit_host(claim).unwrap();
+    let host = gate.join_host(Some(1), crate::worker_budget::WorkerBudget::unlimited()).unwrap();
+    let _turn = host.transactions().try_checkpoint().unwrap();
     let wrong = DeadObjectEntry { death_commit_group: 3, ..pending };
     assert!(store.reserve_repair_body(&host, target, wrong, &next).is_err());
     let busy = host.reserve(crate::host_io::Lane::Scrub).unwrap().unwrap();

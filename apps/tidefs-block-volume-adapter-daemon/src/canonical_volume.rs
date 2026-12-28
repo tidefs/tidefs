@@ -198,7 +198,7 @@ impl BlockVolumeStorageBackend for CanonicalVolumeBackend {
         }
         .map_err(data_error)?;
         Ok(BackendReadResult {
-            payload: Some(bytes),
+            payload: Some(bytes.into()),
             completion_class: BlockVolumeCompletionClass::Completed,
         })
     }

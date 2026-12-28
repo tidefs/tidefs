@@ -13,9 +13,9 @@ pub(in crate) struct Chunk {
     input: Range<usize>,
 }
 
-pub(in crate) enum InspectedChunk<'a> {
+pub(in crate) enum InspectedChunk {
     Plain(Range<usize>),
-    Lz4(&'a [u8]),
+    Lz4(Range<usize>),
 }
 
 impl Chunk {
@@ -25,7 +25,7 @@ impl Chunk {
     /// Validate the referenced frame before a cache fill or a transform.
     /// A plain interval can borrow its member image. A compressed interval
     /// needs a separate, prepaid output of exactly the referenced length.
-    pub fn inspect<'a>(&self, inode: InodeId, record: &'a HostedMemberRecord) -> Result<InspectedChunk<'a>> {
+    pub fn inspect(&self, inode: InodeId, record: &HostedMemberRecord) -> Result<InspectedChunk> {
         let invalid = || FileSystemError::CorruptState {
             reason: "host READ frame disagrees with the verified content manifest",
         };
@@ -48,7 +48,9 @@ impl Chunk {
             });
         }
         if frame.payload.get(..4) != Some(self.row.len.to_le_bytes().as_slice()) { return Err(invalid()); }
-        Ok(InspectedChunk::Lz4(frame.payload))
+        let begin = (frame.payload.as_ptr() as usize).checked_sub(raw.as_ptr() as usize).ok_or_else(invalid)?;
+        let end = begin.checked_add(frame.payload.len()).filter(|&end| end <= raw.len()).ok_or_else(invalid)?;
+        Ok(InspectedChunk::Lz4(begin..end))
     }
 
     /// Reuse the same authenticated frame inspection on both sides of
@@ -74,7 +76,7 @@ impl Chunk {
                 tidefs_local_object_store::primitives::decode(budget, len, || {
                     let mut bytes = storage();
                     bytes.resize(len, 0);
-                    decode_lz4_chunk_into(payload, &mut bytes).map_err(|_| invalid())?;
+                    decode_lz4_chunk_into(&record.bytes()[payload], &mut bytes).map_err(|_| invalid())?;
                     Ok(Some(bytes))
                 })
             }
@@ -83,11 +85,10 @@ impl Chunk {
         }
     }
 
-    pub fn decode(&self, budget: &WorkerBudget, payload: &[u8]) -> std::io::Result<Image> {
-        // inspect() supplied the already-validated LZ4 payload.
-        tidefs_local_object_store::primitives::decode(budget, self.len(), || {
-            Image::initialize(self.len(), |output| decode_lz4_chunk_into(payload, output))
-        })
+    /// The caller owns the verified input and funded destination. Do not
+    /// acquire another worker from inside the accepted transform.
+    pub fn decode(len: usize, payload: &[u8]) -> std::io::Result<Image> {
+        Image::initialize(len, |output| decode_lz4_chunk_into(payload, output))
     }
 
     pub fn decoded_range(&self) -> Range<usize> {

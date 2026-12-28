@@ -59,6 +59,8 @@ pub mod wal;
 
 mod partition;
 mod range_scan;
+mod versions;
+use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;
@@ -252,6 +254,10 @@ fn internal_checksum<K: Ord + Clone, V: Clone>(
 /// A node in the B+tree.
 #[derive(Clone, Debug)]
 enum BTreeNode<K: Ord + Clone, V: Clone> {
+    /// A retained in-memory edge, never a page or an extra tree level.
+    /// Only versioned owners create these. A shared node wraps exactly
+    /// one concrete leaf or branch; all its existing descendants share.
+    Shared(Arc<Self>),
     /// Leaf node: sorted `(key, value)` pairs, plus a BLAKE3-256 checksum.
     Leaf(Vec<(K, V)>, [u8; 32]),
     /// Internal node: `keys[i]` is the min key of `children[i+1]`,
@@ -272,6 +278,7 @@ impl<K: Ord + Clone, V: Clone> BTreeNode<K, V> {
     /// Returns the BLAKE3-256 checksum stored in this node.
     fn checksum(&self) -> [u8; 32] {
         match self {
+            BTreeNode::Shared(child) => child.checksum(),
             BTreeNode::Leaf(_, cs) => *cs,
             BTreeNode::Internal { checksum, .. } => *checksum,
         }
@@ -279,6 +286,7 @@ impl<K: Ord + Clone, V: Clone> BTreeNode<K, V> {
 
     fn min_key(&self) -> K {
         match self {
+            BTreeNode::Shared(child) => child.min_key(),
             BTreeNode::Leaf(entries, _) => entries[0].0.clone(),
             BTreeNode::Internal { children, .. } => children[0].min_key(),
         }
@@ -287,6 +295,7 @@ impl<K: Ord + Clone, V: Clone> BTreeNode<K, V> {
     /// Collects all key-value pairs in key order into `out`.
     fn collect_all(&self, out: &mut Vec<(K, V)>) {
         match self {
+            BTreeNode::Shared(child) => child.collect_all(out),
             BTreeNode::Leaf(entries, _) => out.extend(entries.iter().cloned()),
             BTreeNode::Internal { children, .. } => {
                 for c in children {
@@ -296,17 +305,18 @@ impl<K: Ord + Clone, V: Clone> BTreeNode<K, V> {
         }
     }
 
-    fn for_each_ordered(&self, visit: &mut impl FnMut(&K, &V)) {
+    fn visit(&self, low: Option<&K>, high: Option<&K>, visit: &mut impl FnMut(&K, &V)) {
         match self {
+            BTreeNode::Shared(child) => child.visit(low, high, visit),
             BTreeNode::Leaf(entries, _) => {
-                for (key, value) in entries {
-                    visit(key, value);
-                }
+                let from = low.map_or(0, |k| entries.partition_point(|(key, _)| key < k));
+                let to = high.map_or(entries.len(), |k| entries.partition_point(|(key, _)| key <= k));
+                for (key, value) in &entries[from..to] { visit(key, value); }
             }
-            BTreeNode::Internal { children, .. } => {
-                for child in children {
-                    child.for_each_ordered(visit);
-                }
+            BTreeNode::Internal { keys, children, .. } => {
+                let from = low.map_or(0, |k| keys.partition_point(|key| key <= k));
+                let to = high.map_or(keys.len(), |k| keys.partition_point(|key| key <= k));
+                for child in &children[from..=to] { child.visit(low, high, visit); }
             }
         }
     }
@@ -314,6 +324,7 @@ impl<K: Ord + Clone, V: Clone> BTreeNode<K, V> {
     /// Returns the maximum key-value pair in this subtree.
     fn max_entry(&self) -> Option<(&K, &V)> {
         match self {
+            BTreeNode::Shared(child) => child.max_entry(),
             BTreeNode::Leaf(entries, _) => entries.last().map(|entry| (&entry.0, &entry.1)),
             BTreeNode::Internal { children, .. } => children.last().and_then(Self::max_entry),
         }
@@ -323,6 +334,7 @@ impl<K: Ord + Clone, V: Clone> BTreeNode<K, V> {
     /// `key`.
     fn floor_entry(&self, key: &K) -> Option<(&K, &V)> {
         match self {
+            BTreeNode::Shared(child) => child.floor_entry(key),
             BTreeNode::Leaf(entries, _) => match entries.binary_search_by(|(k, _)| k.cmp(key)) {
                 Ok(idx) => {
                     let entry = &entries[idx];
@@ -356,6 +368,7 @@ impl<K: Ord + Clone, V: Clone> BTreeNode<K, V> {
     /// Returns the depth of this subtree (leaf = 1).
     fn depth(&self) -> u8 {
         match self {
+            BTreeNode::Shared(child) => child.depth(),
             BTreeNode::Leaf(_, _) => 1,
             BTreeNode::Internal { children, .. } => 1 + children[0].depth(),
         }
@@ -367,6 +380,7 @@ impl<K: Ord + Clone, V: Clone> BTreeNode<K, V> {
     /// `start` and `end` are optional; `None` means unbounded on that side.
     fn collect_range(&self, start: Option<&K>, end: Option<&K>, out: &mut Vec<(K, V)>) {
         match self {
+            BTreeNode::Shared(child) => child.collect_range(start, end, out),
             BTreeNode::Leaf(entries, _) => {
                 for (k, v) in entries {
                     if let Some(s) = start {
@@ -514,6 +528,7 @@ impl<K: Ord + Clone, V: Clone, const MAX_LEAF: usize, const MAX_INTERNAL: usize>
 
     fn get_in_node<'a>(node: &'a BTreeNode<K, V>, key: &K) -> Option<&'a V> {
         match node {
+            BTreeNode::Shared(child) => Self::get_in_node(child, key),
             BTreeNode::Leaf(entries, _) => entries
                 .binary_search_by(|(k, _)| k.cmp(key))
                 .ok()
@@ -559,6 +574,7 @@ impl<K: Ord + Clone, V: Clone, const MAX_LEAF: usize, const MAX_INTERNAL: usize>
                 &mut self.root,
                 BTreeNode::Leaf(Vec::new(), leaf_checksum(0)),
             );
+            let shared = matches!(left, BTreeNode::Shared(_));
             let children = vec![left, right];
             let keys = vec![children[1].min_key()];
             let checksum = internal_checksum(children.len(), &children);
@@ -567,6 +583,7 @@ impl<K: Ord + Clone, V: Clone, const MAX_LEAF: usize, const MAX_INTERNAL: usize>
                 children,
                 checksum,
             };
+            if shared { self.root.share(); }
         }
         if previous.is_none() {
             self.len = self
@@ -583,6 +600,11 @@ impl<K: Ord + Clone, V: Clone, const MAX_LEAF: usize, const MAX_INTERNAL: usize>
         value: V,
     ) -> (Option<V>, Option<InsertSplit<K, V>>) {
         match node {
+            BTreeNode::Shared(child) => {
+                let (previous, mut split) = Self::insert_into_node(Arc::make_mut(child), key, value);
+                if let Some(split) = &mut split { split.right.share(); }
+                (previous, split)
+            }
             BTreeNode::Leaf(entries, checksum) => {
                 match entries.binary_search_by(|(entry_key, _)| entry_key.cmp(&key)) {
                     Ok(index) => {
@@ -744,7 +766,13 @@ impl<K: Ord + Clone, V: Clone, const MAX_LEAF: usize, const MAX_INTERNAL: usize>
 
     /// Visits every entry in key order without allocating or cloning entries.
     pub fn for_each_ordered(&self, mut visit: impl FnMut(&K, &V)) {
-        self.root.for_each_ordered(&mut visit);
+        self.root.visit(None, None, &mut visit);
+    }
+
+    /// Visit an inclusive key interval without allocating an iterator stack
+    /// or copying rows. Only children intersecting the interval participate.
+    pub fn visit_range(&self, low: &K, high: &K, mut visit: impl FnMut(&K, &V)) {
+        if low <= high { self.root.visit(Some(low), Some(high), &mut visit); }
     }
 
     /// Returns entries within the given key range via tree traversal.
@@ -998,6 +1026,7 @@ impl<K: Ord + Clone, V: Clone, const MAX_LEAF: usize, const MAX_INTERNAL: usize>
 
     fn count_leaves(node: &BTreeNode<K, V>) -> usize {
         match node {
+            BTreeNode::Shared(child) => Self::count_leaves(child),
             BTreeNode::Leaf(_, _) => 1,
             BTreeNode::Internal { children, .. } => {
                 children.iter().map(|c| Self::count_leaves(c)).sum()
@@ -1016,6 +1045,7 @@ impl<K: Ord + Clone, V: Clone, const MAX_LEAF: usize, const MAX_INTERNAL: usize>
 
     fn count_internals(node: &BTreeNode<K, V>) -> usize {
         match node {
+            BTreeNode::Shared(child) => Self::count_internals(child),
             BTreeNode::Leaf(_, _) => 0,
             BTreeNode::Internal { children, .. } => {
                 1 + children
@@ -1047,6 +1077,7 @@ impl<K: Ord + Clone, V: Clone, const MAX_LEAF: usize, const MAX_INTERNAL: usize>
 
     fn verify_node_checksums(node: &BTreeNode<K, V>) -> Result<(), BTreeError> {
         match node {
+            BTreeNode::Shared(child) => Self::verify_node_checksums(child),
             BTreeNode::Leaf(entries, checksum) => {
                 let expected = leaf_checksum(entries.len());
                 if *checksum != expected {
@@ -1108,6 +1139,7 @@ impl<K: Ord + Clone, V: Clone, const MAX_LEAF: usize, const MAX_INTERNAL: usize>
         out: &mut Vec<UnderfullNodeInfo>,
     ) {
         match node {
+            BTreeNode::Shared(child) => Self::collect_underfull(child, threshold, is_root, out),
             BTreeNode::Leaf(entries, _) => {
                 let fill = entries.len() as f64 / MAX_LEAF as f64;
                 if !is_root && fill < threshold {
@@ -1142,7 +1174,7 @@ impl<K: Ord + Clone, V: Clone, const MAX_LEAF: usize, const MAX_INTERNAL: usize>
     pub fn validate(&self) -> Result<(), BTreeError> {
         if self.len == 0 {
             // Empty tree: root must be an empty leaf.
-            match &self.root {
+            match self.root.page() {
                 BTreeNode::Leaf(entries, _) if entries.is_empty() => {
                     // Also verify checksum
                     let expected = leaf_checksum(0);
@@ -1161,6 +1193,7 @@ impl<K: Ord + Clone, V: Clone, const MAX_LEAF: usize, const MAX_INTERNAL: usize>
 
     fn validate_node(node: &BTreeNode<K, V>, is_root: bool) -> Result<(), BTreeError> {
         match node {
+            BTreeNode::Shared(child) => Self::validate_node(child, is_root),
             BTreeNode::Leaf(entries, _) => {
                 if entries.len() > MAX_LEAF {
                     return Err(BTreeError::LeafOverflow);
@@ -1480,7 +1513,7 @@ impl<K: Ord + Clone, V: Clone, const MAX_LEAF: usize, const MAX_INTERNAL: usize>
                     .expect("a short final leaf can be rebalanced only with a previous leaf");
                 let mut previous_entries = match previous {
                     BTreeNode::Leaf(entries, _) => entries,
-                    BTreeNode::Internal { .. } => {
+                    BTreeNode::Internal { .. } | BTreeNode::Shared(_) => {
                         unreachable!("streamed leaf build only stores leaf nodes before internals")
                     }
                 };
@@ -1831,6 +1864,7 @@ impl<K: Ord + Clone, V: Clone, const MAX_LEAF: usize, const MAX_INTERNAL: usize>
         V: crate::page::PageSerdeValue,
     {
         match node {
+            BTreeNode::Shared(child) => self.flush_node(child, store, page_ids),
             BTreeNode::Leaf(entries, _) => {
                 let page_id = self.alloc_page_id();
                 let mut body = [0u8; PAGE_BODY_SIZE];
@@ -1914,6 +1948,7 @@ impl<K: Ord + Clone, V: Clone, const MAX_LEAF: usize, const MAX_INTERNAL: usize>
         V: crate::page::PageSerdeValue,
     {
         match node {
+            BTreeNode::Shared(child) => self.append_node_to_wal(child, next_pid),
             BTreeNode::Leaf(entries, _) => {
                 let page_id = *next_pid;
                 *next_pid += 1;
@@ -2262,7 +2297,7 @@ mod tests {
                 assert_eq!(keys, &vec![3, 6]);
                 assert_eq!(children.len(), 3);
             }
-            BTreeNode::Leaf(..) => panic!("expected internal root before delete"),
+            _ => panic!("expected internal root before delete"),
         }
 
         assert_eq!(t.delete(&3).unwrap(), "3");
@@ -2275,7 +2310,7 @@ mod tests {
                 assert_eq!(keys, &vec![5]);
                 assert_eq!(children.len(), 2);
             }
-            BTreeNode::Leaf(..) => panic!("expected internal root after delete"),
+            _ => panic!("expected internal root after delete"),
         }
         assert_eq!(
             t.range(..)

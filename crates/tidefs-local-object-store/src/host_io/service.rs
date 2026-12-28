@@ -24,6 +24,7 @@ const DIRECTORY: &str = "/run/tidefs/host-io";
 const LISTENER: &str = "/run/tidefs/host-io/register";
 const STARTUP: Duration = Duration::from_secs(5);
 const MAX_LANE_SLOTS: usize = 128;
+const MAX_PENDING_ADMISSIONS: usize = 16;
 
 #[cfg(test)]
 thread_local! {
@@ -94,9 +95,8 @@ fn launch() -> io::Result<()> {
     })
 }
 
-fn connect() -> io::Result<UnixStream> {
+fn connect(deadline: Instant) -> io::Result<UnixStream> {
     private_directory()?;
-    let deadline = Instant::now() + STARTUP;
     let mut launched = false;
     loop {
         remaining(deadline)?;
@@ -133,9 +133,12 @@ fn width(lane: Lane, requested: usize) -> usize {
 // Scrub replacement writes and independent WRITE_INPUT preparation.
 const OPERATIONS: [Op; 8] = [Op::Prepare, Op::Read, Op::Install, Op::Sync, Op::Window, Op::Assemble, Op::Relocate, Op::WideRead];
 const REGISTRATION: usize = 9 + LANES.len();
+// Standalone first byte, no SCM_RIGHTS, followed by EOF. This extends
+// refusal only; the negotiated contract and all successful replies stay exact.
+const CAPACITY_REFUSED: u8 = 0xff;
 // Older providers understood the handoff plan but refused block media
 // after selecting both roots. Reject either mismatch before lending rights.
-const REQUIRED_FEATURES: u8 = 0x80 | 0x40; // operation masks, block handoff
+const REQUIRED_FEATURES: u8 = 0x80 | 0x40 | 0x20 | 0x10; // lanes, handoff, repack, return loans
 const MAX_ENDPOINTS: usize = 3 * MAX_PORTS + (LANES.len() - 3);
 
 fn contract(count: usize) -> io::Result<[u8; REGISTRATION]> {
@@ -152,17 +155,13 @@ fn contract(count: usize) -> io::Result<[u8; REGISTRATION]> {
     Ok(bytes)
 }
 
-type Registration = (i32, [Vec<Port>; LANES.len()]);
+type Registration = (i32, [Vec<Port>; LANES.len()], Vec<File>);
 
-pub(super) fn register(count: usize) -> io::Result<Registration> {
-    // An idle host may close its listener between connect and the first
-    // response. Registration transfers no Pool claim or work. Drop every
-    // partial endpoint before making one new cold attempt.
-    match register_with(connect()?, count) {
-        Err(error) if matches!(error.kind(), io::ErrorKind::ConnectionReset
-            | io::ErrorKind::BrokenPipe | io::ErrorKind::UnexpectedEof) => register_with(connect()?, count),
-        result => result,
-    }
+pub(super) fn register(count: usize) -> io::Result<Option<Registration>> {
+    // None is a proved pre-lend refusal. Do not retry transport errors,
+    // partial replies or even explicit exhaustion inside this exchange.
+    let deadline = Instant::now() + STARTUP;
+    register_with(connect(deadline)?, count, deadline)
 }
 
 // Once connected, the authenticated Unix peer must have created every
@@ -179,11 +178,24 @@ fn accept_endpoint(socket: &OwnedFd, pid: i32, uid: u32, installed: &[u64]) -> i
     Ok(id)
 }
 
-fn register_with(mut stream: UnixStream, count: usize) -> io::Result<Registration> {
+// The server closes the registration stream after publishing its rows
+// (or shutting down a failed grant), not after merely sending the last fd.
+fn finish_response(stream: &UnixStream, deadline: Instant) -> io::Result<()> {
+    loop {
+        stream.set_read_timeout(Some(remaining(deadline)?))?;
+        match receive(stream.as_fd(), &mut [0], RecvFlags::empty()) {
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+            Ok(_) => return Err(invalid("trailing host registration data")),
+        }
+    }
+}
+
+fn register_with(mut stream: UnixStream, count: usize, deadline: Instant) -> io::Result<Option<Registration>> {
     let provider = rustix::net::sockopt::socket_peercred(&stream)?;
     let pid = provider.pid.as_raw_pid();
     let request = contract(count)?;
-    let deadline = Instant::now() + STARTUP;
     let mut rest = request.as_slice();
     while !rest.is_empty() {
         stream.set_write_timeout(Some(remaining(deadline)?))?;
@@ -197,20 +209,38 @@ fn register_with(mut stream: UnixStream, count: usize) -> io::Result<Registratio
     let mut ports = std::array::from_fn(|i| Vec::with_capacity(width(LANES[i], count)));
     let mut identities = [0_u64; MAX_ENDPOINTS];
     let mut received = 0;
+    let mut capacity = Vec::with_capacity(capacity::units(count));
     for (lane, row) in LANES.into_iter().zip(&mut ports) {
         for _ in 0..width(lane, count) {
             stream.set_read_timeout(Some(remaining(deadline)?))?;
             let mut reply = [0];
-            let [Some(socket), None, None, None] = receive(stream.as_fd(), &mut reply, RecvFlags::empty())? else {
+            let rights = receive(stream.as_fd(), &mut reply, RecvFlags::empty())?;
+            if reply == [CAPACITY_REFUSED] {
+                if received != 0 || rights.iter().any(Option::is_some) {
+                    return Err(invalid("capacity refusal after lending an endpoint"));
+                }
+                finish_response(&stream, deadline)?;
+                return Ok(None);
+            }
+            let [Some(socket), rest @ ..] = rights else {
                 return Err(invalid("invalid host slot descriptor"));
             };
+            if lane == Lane::Rebalance {
+                capacity.extend(rest.into_iter().flatten().map(File::from));
+                capacity::accept(&capacity, count, provider.uid.as_raw())?;
+            } else if rest.iter().any(Option::is_some) { return Err(invalid("early capacity descriptors")); }
             if reply != [lane as u8] { return Err(invalid("invalid host lane")); }
             identities[received] = accept_endpoint(&socket, pid, provider.uid.as_raw(), &identities[..received])?;
             received += 1;
             row.push(Port { socket, busy: AtomicBool::new(false), next: AtomicU64::new(1), other: AtomicU64::new(0), members: AtomicU64::new(0) });
         }
     }
-    Ok((pid, ports))
+    finish_response(&stream, deadline)?;
+    remaining(deadline)?;
+    if !endpoints_open(&ports)? {
+        return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "host registration lost during startup"));
+    }
+    Ok(Some((pid, ports, capacity)))
 }
 
 struct Endpoint {
@@ -222,17 +252,85 @@ struct Endpoint {
 }
 
 const COST_UNIT: u64 = 16 * 1024;
-// Running work is provisionally priced at its lane's maximum. Settlement
-// uses the actual transferred bytes, and never changes other lane credits.
-const RUNNING_PRICE: u64 = framed_cost((MAX_IMAGE + barrier::LIMIT) as u64);
-const RUNNING_READ_PRICE: u64 = framed_cost(MAX_WIDE_READ_IMAGE as u64);
+const DATA_SYNC_UNITS: u64 = 8;
+const FULL_SYNC_UNITS: u64 = 16;
+// Recent host work affects ranking without exporting permanent debt into
+// a lane floor. The window is in completed work, not wall time.
+const HOST_DEBT_WINDOW: u64 = 4 * framed_cost(MAX_RELOCATION as u64);
 
 const fn framed_cost(bytes: u64) -> u64 { 1 + bytes.div_ceil(COST_UNIT) }
 
+const fn running_cost(lane: Lane) -> u64 {
+    match lane {
+        Lane::Read => framed_cost(MAX_WIDE_READ_IMAGE as u64),
+        Lane::Rebalance => framed_cost(MAX_RELOCATION as u64),
+        // Two body passes plus repeated control writes/readbacks and the
+        // full-sync levy. Stay conservative until member attempts are known.
+        Lane::Barrier => framed_cost((2 * MAX_IMAGE + 3 * barrier::LIMIT) as u64) + FULL_SYNC_UNITS,
+        Lane::WriteInput => framed_cost((2 * MAX_IMAGE) as u64),
+        _ => framed_cost(MAX_IMAGE as u64),
+    }
+}
+
+/// Attempted local work, not elapsed time or bytes the kernel happens to
+/// flush. Increment just before I/O; short or failed calls are still work.
 #[derive(Default)]
-struct ServiceAccount {
+pub(super) struct Work {
+    bytes: u64,
+    sync: u64,
+}
+
+impl Work {
+    pub(super) fn attempt(&mut self, bytes: usize) { self.bytes += bytes as u64; }
+    pub(super) fn barrier(&mut self, full: bool) { self.sync += if full { FULL_SYNC_UNITS } else { DATA_SYNC_UNITS }; }
+    fn units(&self) -> u64 { framed_cost(self.bytes) + self.sync }
+}
+
+#[derive(Default)]
+struct ServiceClock(AtomicU64);
+
+struct ImportAccount {
+    clock: Arc<ServiceClock>,
     settled: AtomicU64,
     running: AtomicU64,
+    cancelled: AtomicBool,
+    _capacity: Vec<File>,
+}
+
+impl ImportAccount {
+    fn new(clock: Arc<ServiceClock>) -> Self {
+        Self { clock, settled: AtomicU64::new(0), running: AtomicU64::new(0), cancelled: AtomicBool::new(false), _capacity: Vec::new() }
+    }
+
+    fn pressure(&self, floor: u64) -> u64 {
+        self.settled.load(Ordering::Relaxed).saturating_sub(floor)
+            .saturating_add(self.running.load(Ordering::Relaxed))
+    }
+
+    fn settle(&self, units: u64, pending: u64) {
+        if units != 0 {
+            let progress = self.clock.0.fetch_add(units, Ordering::Relaxed);
+            let floor = progress.saturating_sub(HOST_DEBT_WINDOW);
+            let _ = self.settled.fetch_update(Ordering::Relaxed, Ordering::Relaxed,
+                |past| Some(past.max(floor).saturating_add(units)));
+        }
+        self.running.fetch_sub(pending, Ordering::Relaxed);
+    }
+}
+
+struct ServiceAccount {
+    owner: Arc<ImportAccount>,
+    settled: AtomicU64,
+    running: AtomicU64,
+}
+
+impl ServiceAccount {
+    fn new(owner: Arc<ImportAccount>) -> Self { Self { owner, settled: AtomicU64::new(0), running: AtomicU64::new(0) } }
+}
+
+#[cfg(test)]
+impl Default for ServiceAccount {
+    fn default() -> Self { Self::new(Arc::new(ImportAccount::new(Arc::default()))) }
 }
 
 struct Roster {
@@ -253,13 +351,13 @@ impl Roster {
         let mut best = None;
         let mut best_price = u64::MAX;
         let mut best_base = self.floor;
+        let clock = &self.ports[self.ready.trailing_zeros() as usize].as_ref().expect("ready port").account.owner.clock;
+        let floor = clock.0.load(Ordering::Relaxed).saturating_sub(HOST_DEBT_WINDOW);
         while scan != 0 {
             let i = (self.cursor + scan.trailing_zeros() as usize) % MAX_LANE_SLOTS;
             let port = self.ports[i].as_ref().expect("armed host port");
             let base = self.floor.max(port.account.settled.load(Ordering::Relaxed));
-            let running = port.account.running.load(Ordering::Relaxed);
-            let running_price = if lane == Lane::Read { RUNNING_READ_PRICE } else { RUNNING_PRICE };
-            let price = base.saturating_add(running * running_price);
+            let price = base.saturating_add(port.account.owner.pressure(floor));
             if best.is_none() || price < best_price {
                 best = Some(i);
                 best_price = price;
@@ -277,15 +375,17 @@ impl Roster {
         let port = self.ports[index].as_ref().expect("selected host port");
         port.account.settled.store(best_base, Ordering::Relaxed);
         port.account.running.fetch_add(1, Ordering::Relaxed);
+        port.account.owner.running.fetch_add(running_cost(lane), Ordering::Relaxed);
         (index, Arc::clone(&port.socket), port.next)
     }
 
-    fn settle(&self, index: usize, bytes: u64) {
+    fn settle(&self, index: usize, lane: Lane, units: u64) {
         let account = &self.ports[index].as_ref().expect("dispatched host port").account;
         let left = account.running.fetch_sub(1, Ordering::Relaxed);
         debug_assert!(left > 0);
         let settled = account.settled.load(Ordering::Relaxed);
-        account.settled.store(settled.saturating_add(framed_cost(bytes)), Ordering::Relaxed);
+        account.settled.store(settled.saturating_add(units), Ordering::Relaxed);
+        account.owner.settle(units, running_cost(lane));
     }
 }
 
@@ -303,8 +403,8 @@ struct Queue {
 }
 
 impl Queue {
-    fn start(lane: Lane, workers: usize, budget: WorkerBudget) -> io::Result<Arc<Self>> {
-        let queue = Arc::new(Self {
+    fn new(lane: Lane, budget: WorkerBudget) -> io::Result<Self> {
+        Ok(Self {
             lane, budget, ready: ReadySet::new()?,
             roster: Mutex::new(Roster {
                 ports: Vec::with_capacity(MAX_LANE_SLOTS),
@@ -312,7 +412,11 @@ impl Queue {
             }),
             runnable: Condvar::new(),
             in_use: AtomicU64::new(0),
-        });
+        })
+    }
+
+    fn start(lane: Lane, workers: usize, budget: WorkerBudget) -> io::Result<Arc<Self>> {
+        let queue = Arc::new(Self::new(lane, budget)?);
         for _ in 0..workers {
             let queue = queue.clone();
             thread::Builder::new().name(format!("tidefs-{lane:?}")).spawn(move || {
@@ -326,23 +430,18 @@ impl Queue {
         Ok(queue)
     }
 
-    fn add(&self, stream: &UnixStream, account: Arc<ServiceAccount>) -> io::Result<()> {
-        let (client, socket) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET,
-            SocketFlags::CLOEXEC | SocketFlags::NONBLOCK, None)?;
-        {
-            let mut roster = self.roster.lock().unwrap();
-            let ports = &mut roster.ports;
-            let index = ports.iter().position(Option::is_none).unwrap_or(ports.len());
-            if index >= MAX_LANE_SLOTS { return Err(io::ErrorKind::WouldBlock.into()); }
-            self.ready.arm(socket.as_fd(), index as u64, true)?;
-            let port = Some(Endpoint { socket: Arc::new(socket), next: 1, account });
-            if index == ports.len() { ports.push(port); } else { ports[index] = port; }
-            self.in_use.fetch_add(1, Ordering::Release);
-        }
-        send(stream.as_fd(), &[self.lane as u8], &[client.as_fd()], SendFlags::empty())
+    fn install(&self, roster: &mut Roster, socket: Arc<OwnedFd>, account: Arc<ServiceAccount>) -> io::Result<()> {
+        let ports = &mut roster.ports;
+        let index = ports.iter().position(Option::is_none).unwrap_or(ports.len());
+        if index >= MAX_LANE_SLOTS { return Err(io::ErrorKind::WouldBlock.into()); }
+        self.ready.arm(socket.as_fd(), index as u64, true)?;
+        let port = Some(Endpoint { socket, next: 1, account });
+        if index == ports.len() { ports.push(port); } else { ports[index] = port; }
+        self.in_use.fetch_add(1, Ordering::Release);
+        Ok(())
     }
 
-    fn take(&self) -> (usize, Arc<OwnedFd>, u64, Option<WorkerPermit>) {
+    fn take(&self) -> (usize, Arc<OwnedFd>, u64, Option<WorkerPermit>, bool) {
         let mut roster = self.roster.lock().unwrap();
         let debit = loop {
             if roster.ready == 0 {
@@ -381,13 +480,16 @@ impl Queue {
         };
         if roster.ready.count_ones() > 1 { self.runnable.notify_one(); }
         let (index, socket, sequence) = roster.pick(self.lane);
-        (index, socket, sequence, debit)
+        let cancelled = roster.ports[index].as_ref().expect("selected host port")
+            .account.owner.cancelled.load(Ordering::Acquire);
+        (index, socket, sequence, debit, cancelled)
     }
 
     fn run(&self) {
         loop {
-            let (index, socket, sequence, debit) = self.take();
-            let result = execute(self.lane, socket.as_fd(), sequence);
+            let (index, socket, sequence, debit, cancelled) = self.take();
+            let result = if cancelled { Err(io::ErrorKind::ConnectionAborted.into()) }
+                else { execute(self.lane, socket.as_fd(), sequence) };
             let base = debit.is_none();
             // execute has consumed the loan and attempted the terminal
             // send even if its owner disconnected during member I/O.
@@ -397,7 +499,8 @@ impl Queue {
             if roster.ready != 0 { self.runnable.notify_one(); }
             // Replace the provisional price exactly once after the loan is
             // gone. A lost terminal send cannot erase work already tried.
-            roster.settle(index, result.as_ref().map_or(0, |terminal| terminal.bytes));
+            let units = if cancelled { 0 } else { result.as_ref().map_or(1, |terminal| terminal.work.units()) };
+            roster.settle(index, self.lane, units);
             let port = roster.ports[index].as_mut().expect("registered host port");
             if result.is_ok_and(|terminal| terminal.replied) {
                 if sequence < u64::MAX && self.ready.arm(port.socket.as_fd(), index as u64, false).is_ok() {
@@ -417,37 +520,134 @@ impl Queue {
     }
 }
 
-fn admit(mut stream: UnixStream, lanes: &[Arc<Queue>]) -> io::Result<()> {
-    authenticate(&stream)?;
-    let mut request = [0; REGISTRATION];
-    let deadline = Instant::now() + STARTUP;
-    let mut filled = 0;
-    while filled != request.len() {
-        stream.set_read_timeout(Some(remaining(deadline)?))?;
-        match stream.read(&mut request[filled..]) {
-            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
-            Ok(read) => filled += read,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error),
+struct SlotPair {
+    lane: Lane,
+    client: OwnedFd,
+    provider: Arc<OwnedFd>,
+}
+
+/// The listener alone owns pending reservations. No endpoint goes into
+/// epoll until every descriptor has been transferred successfully.
+struct Admission {
+    stream: UnixStream,
+    deadline: Instant,
+    request: [u8; REGISTRATION],
+    filled: usize,
+    count: Option<usize>,
+    endpoints: Vec<SlotPair>,
+    sent: usize,
+    capacity: Vec<File>,
+    refusing: bool,
+}
+
+impl Admission {
+    fn new(stream: UnixStream, deadline: Instant) -> io::Result<Self> {
+        authenticate(&stream)?;
+        Self::authenticated(stream, deadline)
+    }
+
+    fn authenticated(stream: UnixStream, deadline: Instant) -> io::Result<Self> {
+        stream.set_nonblocking(true)?;
+        Ok(Self { stream, deadline, request: [0; REGISTRATION], filled: 0,
+            count: None, endpoints: Vec::new(), sent: 0, capacity: Vec::new(), refusing: false })
+    }
+
+    fn interest(&self) -> PollFlags {
+        if self.count.is_some() || self.refusing { PollFlags::OUT } else { PollFlags::IN }
+    }
+
+    fn advance(&mut self, lanes: &[Arc<Queue>], reserved: &mut [usize; LANES.len()], clock: &Arc<ServiceClock>, bank: &capacity::Capacity) -> io::Result<bool> {
+        remaining(self.deadline)?;
+        if self.count.is_none() && !self.refusing {
+            while self.filled < REGISTRATION {
+                match self.stream.read(&mut self.request[self.filled..]) {
+                    Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                    Ok(n) => self.filled += n,
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => remaining(self.deadline).map(|_| ())?,
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(false),
+                    Err(error) => return Err(error),
+                }
+            }
+            self.refusing = !self.reserve_response(lanes, reserved, bank)?;
+        }
+        if self.refusing {
+            remaining(self.deadline)?;
+            // No slot was reserved and no right was sent. The listener
+            // drops the stream immediately after this one-byte response.
+            return match send(self.stream.as_fd(), &[CAPACITY_REFUSED], &[], SendFlags::DONTWAIT) {
+                Ok(()) => Ok(true),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(false),
+                Err(error) => Err(error),
+            };
+        }
+        while let Some(pair) = self.endpoints.get(self.sent) {
+            remaining(self.deadline)?;
+            // The one Rebalance port is last. A partial response cannot
+            // lend capacity in advance of the complete set of endpoints.
+            let mut rights = [pair.client.as_fd(); 4];
+            let mut len = 1;
+            if pair.lane == Lane::Rebalance {
+                for token in &self.capacity { rights[len] = token.as_fd(); len += 1; }
+            }
+            match send(self.stream.as_fd(), &[pair.lane as u8], &rights[..len], SendFlags::DONTWAIT) {
+                Ok(()) => self.sent += 1,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(false),
+                Err(error) => return Err(error),
+            }
+        }
+        // The entire response has been sent within admission. Install it
+        // now; a late clock sample must not invalidate an accepted grant.
+        self.publish(lanes, clock)?;
+        Ok(true)
+    }
+
+    fn reserve_response(&mut self, lanes: &[Arc<Queue>], reserved: &mut [usize; LANES.len()], bank: &capacity::Capacity) -> io::Result<bool> {
+        let count = usize::from(self.request[4] & !REQUIRED_FEATURES);
+        if self.request != contract(count)? { return Err(invalid("unknown host I/O registration")); }
+        if lanes.iter().any(|q| q.in_use.load(Ordering::Acquire) as usize
+            + reserved[q.lane as usize] + width(q.lane, count) > MAX_LANE_SLOTS)
+        { return Ok(false); }
+        let Some(capacity) = bank.take(count)? else { return Ok(false); };
+        self.capacity = capacity;
+        for lane in LANES { reserved[lane as usize] += width(lane, count); }
+        self.count = Some(count);
+        for lane in LANES {
+            for _ in 0..width(lane, count) {
+                let (client, socket) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET,
+                    SocketFlags::CLOEXEC | SocketFlags::NONBLOCK, None)?;
+                self.endpoints.push(SlotPair { lane, client, provider: Arc::new(socket) });
+            }
+        }
+        Ok(true)
+    }
+
+    fn publish(&mut self, lanes: &[Arc<Queue>], clock: &Arc<ServiceClock>) -> io::Result<()> {
+        let owner = Arc::new(ImportAccount { _capacity: std::mem::take(&mut self.capacity),
+            ..ImportAccount::new(Arc::clone(clock)) });
+        let accounts: [_; LANES.len()] = std::array::from_fn(|_| Arc::new(ServiceAccount::new(Arc::clone(&owner))));
+        let mut rosters: Vec<_> = lanes.iter().map(|queue| queue.roster.lock().unwrap()).collect();
+        for pair in &self.endpoints {
+            let i = pair.lane as usize;
+            if let Err(error) = lanes[i].install(&mut rosters[i], Arc::clone(&pair.provider), Arc::clone(&accounts[i])) {
+                // An epoll resource failure after the full wire transfer
+                // closes the whole grant, never a usable subset. A row
+                // already exposed to epoll is retired by its own worker;
+                // don't recycle its readiness bit beneath an active poll.
+                owner.cancelled.store(true, Ordering::Release);
+                for sent in &self.endpoints {
+                    let _ = rustix::net::shutdown(sent.provider.as_fd(), rustix::net::Shutdown::Both);
+                }
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    fn release(self, reserved: &mut [usize; LANES.len()]) {
+        if let Some(count) = self.count {
+            for lane in LANES { reserved[lane as usize] -= width(lane, count); }
         }
     }
-    let count = usize::from(request[4] & !REQUIRED_FEATURES);
-    if request != contract(count)? {
-        return Err(invalid("unknown host I/O registration"));
-    }
-    // This loop is the only publisher; workers only remove occupied rows.
-    // Saturation is known before sending any of the cross-lane registration.
-    if lanes.iter().any(|q| q.in_use.load(Ordering::Acquire) as usize + width(q.lane, count) > MAX_LANE_SLOTS) {
-        return Err(io::ErrorKind::WouldBlock.into());
-    }
-    for queue in lanes {
-        let account = Arc::new(ServiceAccount::default());
-        for _ in 0..width(queue.lane, count) {
-            stream.set_write_timeout(Some(remaining(deadline)?))?;
-            queue.add(&stream, Arc::clone(&account))?;
-        }
-    }
-    Ok(())
 }
 
 /// Private re-exec entry point. The directory lock outlives every endpoint.
@@ -476,34 +676,97 @@ pub fn serve() -> io::Result<()> {
     let lanes = LANES.into_iter().map(|lane| Queue::start(lane,
         if lane == Lane::Barrier { workers } else { width(lane, workers) }, budget.clone()))
         .collect::<io::Result<Vec<_>>>()?;
+    let bank = capacity::Capacity::open(lock.try_clone()?)?;
     let listener = UnixListener::bind(LISTENER)?;
     listener.set_nonblocking(true)?;
-    let mut fds = [PollFd::new(&listener, PollFlags::IN)];
-    let idle = Timespec { tv_sec: 15, tv_nsec: 0 };
+    drive_registrations(&listener, &lanes, &Arc::new(ServiceClock::default()), &bank)
+}
+
+fn drive_registrations(listener: &UnixListener, lanes: &[Arc<Queue>], clock: &Arc<ServiceClock>, bank: &capacity::Capacity) -> io::Result<()> {
+    let mut pending = Vec::<Admission>::with_capacity(MAX_PENDING_ADMISSIONS);
+    let mut reserved = [0; LANES.len()];
     loop {
-        match poll(&mut fds, Some(&idle)) {
+        let now = Instant::now();
+        let sleep = pending.iter().map(|job| job.deadline.saturating_duration_since(now)).min()
+            .unwrap_or(Duration::from_secs(15));
+        let timeout = Timespec { tv_sec: sleep.as_secs() as _, tv_nsec: sleep.subsec_nanos() as _ };
+        let mut fds = Vec::with_capacity(MAX_PENDING_ADMISSIONS + 1);
+        fds.push(PollFd::new(listener, if pending.len() < MAX_PENDING_ADMISSIONS { PollFlags::IN } else { PollFlags::empty() }));
+        fds.extend(pending.iter().map(|job| PollFd::new(&job.stream, job.interest())));
+        let ready = match poll(&mut fds, Some(&timeout)) {
             Err(rustix::io::Errno::INTR) => continue,
             Err(error) => return Err(error.into()),
-            Ok(0) if lanes.iter().all(|q| q.in_use.load(Ordering::Acquire) == 0) => break,
-            Ok(0) => continue,
-            Ok(_) => {}
+            Ok(0) if pending.is_empty() && lanes.iter().all(|q| q.in_use.load(Ordering::Acquire) == 0) => return Ok(()),
+            Ok(_) => fds.iter().map(|fd| fd.revents()).collect::<Vec<_>>(),
+        };
+        drop(fds);
+        // Reverse traversal keeps the readiness-to-stream association
+        // intact while expired, disjoint or failed transactions disappear.
+        for i in (0..pending.len()).rev() {
+            let events = ready[i + 1];
+            let complete = if Instant::now() >= pending[i].deadline
+                || events.intersects(PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL) { true }
+            else if events.intersects(pending[i].interest()) {
+                !matches!(pending[i].advance(lanes, &mut reserved, clock, bank), Ok(false))
+            } else { false };
+            if complete { pending.swap_remove(i).release(&mut reserved); }
         }
-        match listener.accept() {
-            Ok((stream, _)) => {
-                // A failed registration closes its client ports. The same
-                // HUP path retires a partial set and a dead Pool's slots.
-                let _ = admit(stream, &lanes);
+        if ready[0].contains(PollFlags::IN) && pending.len() < MAX_PENDING_ADMISSIONS {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    if let Ok(job) = Admission::new(stream, Instant::now() + STARTUP) { pending.push(job); }
+                }
+                Err(error) if matches!(error.kind(), io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock) => (),
+                Err(error) => return Err(error),
             }
-            Err(error) if matches!(error.kind(), io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock) => {}
-            Err(error) => return Err(error),
         }
     }
-    fs::remove_file(LISTENER)
 }
 
 struct Terminal {
-    bytes: u64,
+    work: Work,
     replied: bool,
+}
+
+/// Exercise the public collector's terminal decoding without exhausting
+/// the host filesystem. All other barriers use the real worker executor.
+#[cfg(test)]
+pub(crate) fn prefix_refusal_fixture(steps: u64, fail_at: u64, proved: bool)
+    -> (HostIo, thread::JoinHandle<OwnedFd>)
+{
+    let (socket, peer) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET,
+        SocketFlags::CLOEXEC | SocketFlags::NONBLOCK, None).unwrap();
+    let mut ports = std::array::from_fn(|_| Vec::new());
+    ports[Lane::Barrier as usize].push(Port { socket, busy: AtomicBool::new(false),
+        next: AtomicU64::new(1), other: AtomicU64::new(0), members: AtomicU64::new(0) });
+    let host = HostIo::from_registration(Image::empty().unwrap(), 0, ports, WorkerBudget::new(Some(0)), Vec::new());
+    let worker = thread::spawn(move || {
+        let timeout = Timespec { tv_sec: 5, tv_nsec: 0 };
+        for sequence in 1..=steps {
+            let mut fds = [PollFd::new(&peer, PollFlags::IN)];
+            assert_eq!(poll(&mut fds, Some(&timeout)).unwrap(), 1);
+            if sequence != fail_at {
+                assert!(execute(Lane::Barrier, peer.as_fd(), sequence).unwrap().replied);
+                continue;
+            }
+            let mut packet = [0; REQUEST];
+            let (len, rights) = receive_packet(peer.as_fd(), &mut packet, RecvFlags::DONTWAIT).unwrap();
+            assert_eq!(len, REQUEST);
+            assert_eq!(&packet[..4], &MAGIC);
+            assert_eq!(packet[4], Op::Sync as u8);
+            assert_eq!(&packet[8..16], &sequence.to_le_bytes());
+            // Same errno in both cases; only the proof bit makes it safe.
+            drop(rights);
+            let mut reply = [0; REPLY];
+            reply[..8].copy_from_slice(&sequence.to_le_bytes());
+            reply[8..12].copy_from_slice(&rustix::io::Errno::NOSPC.raw_os_error().to_le_bytes());
+            reply[12] = Op::Sync as u8;
+            reply[14] = u8::from(proved);
+            send(peer.as_fd(), &reply, &[], SendFlags::DONTWAIT).unwrap();
+        }
+        peer
+    });
+    (host, worker)
 }
 
 fn execute(lane: Lane, socket: BorrowedFd<'_>, sequence: u64) -> io::Result<Terminal> {
@@ -529,15 +792,11 @@ fn execute(lane: Lane, socket: BorrowedFd<'_>, sequence: u64) -> io::Result<Term
     let mut reply = [0; REPLY];
     reply[..8].copy_from_slice(&sequence.to_le_bytes());
     reply[12] = packet[4];
-    // Price validated framed demand, not untrusted claimed lengths or
-    // elapsed time. Relocate's second row describes bytes already priced.
-    let (bytes, result) = match operation_length(op, ranges) {
-        Ok(length) => {
-            let bytes = length + if op == Op::Sync { ranges[1].1 } else { 0 };
-            (bytes as u64, perform(op, ranges, rights, metadata, &mut reply))
-        }
-        Err(error) => { drop(rights); (0, Err(error)) }
-    };
+    // No charge for lengths the executor never uses. A lost terminal
+    // send still settles the work this worker already attempted.
+    let mut work = Work::default();
+    let result = operation_length(lane, op, ranges)
+        .and_then(|_| perform(op, ranges, rights, metadata, &mut reply, &mut work));
     // Consume every lent descriptor inside perform. Even a failed write
     // is terminal only after the provider can no longer touch those bytes.
     if let Err(error) = result {
@@ -547,11 +806,11 @@ fn execute(lane: Lane, socket: BorrowedFd<'_>, sequence: u64) -> io::Result<Term
         reply[16..].fill(0);
     }
     let replied = send(socket, &reply, &[], SendFlags::DONTWAIT).is_ok();
-    Ok(Terminal { bytes, replied })
+    Ok(Terminal { work, replied })
 }
 
 fn perform(op: Op, ranges: [(u64, usize); 2], rights: [Option<OwnedFd>; 4],
-    metadata: Option<&[u8; RELOCATE_METADATA]>, reply: &mut [u8; REPLY]) -> io::Result<()>
+    metadata: Option<&[u8; RELOCATE_METADATA]>, reply: &mut [u8; REPLY], work: &mut Work) -> io::Result<()>
 {
     let [Some(_claim), Some(first), second, prior] = rights else {
         return Err(invalid("missing I/O claim"));
@@ -568,6 +827,7 @@ fn perform(op: Op, ranges: [(u64, usize); 2], rights: [Option<OwnedFd>; 4],
         // bytes are zero, never that a hole is legal for this file.
         const _: () = assert!(MAX_IMAGE < (1 << 24));
         let witness = image.iter().position(|&b| b != 0).map_or(0, |i| i as u32 + 1);
+        work.attempt(len + if witness == 0 { len } else { witness as usize });
         reply[13..16].copy_from_slice(&witness.to_le_bytes()[..3]);
         reply[16..].copy_from_slice(blake3::hash(&image).as_bytes());
         return Ok(());
@@ -594,7 +854,7 @@ fn perform(op: Op, ranges: [(u64, usize); 2], rights: [Option<OwnedFd>; 4],
             return Err(invalid("out-of-range cache window"));
         }
         let output = second.ok_or_else(|| invalid("missing cache reply credit"))?;
-        return read_member(&member, output.into(), ranges);
+        return read_member(&member, output.into(), ranges, work);
     }
     let flags = fcntl_getfl(&member)?;
     let member_ranges = match op {
@@ -626,7 +886,7 @@ fn perform(op: Op, ranges: [(u64, usize); 2], rights: [Option<OwnedFd>; 4],
                 size
             };
             let mut refused = false;
-            let result = barrier::execute(&member, limit, &plan, prior.as_deref().map(|bytes| (ranges[1].0, bytes)), &mut refused);
+            let result = barrier::execute(&member, limit, &plan, prior.as_deref().map(|bytes| (ranges[1].0, bytes)), &mut refused, work);
             reply[14] = u8::from(refused && meta.is_file() && result.as_ref().is_err_and(|e| {
                 e.raw_os_error() == Some(rustix::io::Errno::NOSPC.raw_os_error())
             }));
@@ -634,6 +894,7 @@ fn perform(op: Op, ranges: [(u64, usize); 2], rights: [Option<OwnedFd>; 4],
         }
         (Op::Install, Some(input)) => {
             let image = Image::open(input.into(), len)?;
+            work.attempt(len);
             if member.write_at(&image, offset)? != len { return Err(io::ErrorKind::WriteZero.into()); }
             Ok(())
         }
@@ -646,6 +907,7 @@ fn perform(op: Op, ranges: [(u64, usize); 2], rights: [Option<OwnedFd>; 4],
             let parts = crate::store::EncodedRecordFrame::relocation_slices(tags, body, offset)?;
             #[cfg(test)]
             let parts = if SHORT_RELOCATION.replace(false) { &parts[..1] } else { &parts[..] };
+            work.attempt(parts.iter().map(|part| part.len()).sum());
             let written = rustix::io::pwritev(&member, &parts[..], offset)?;
             if written != len {
                 reply[14] = 1; // only actual short completion receives a recoverable mark
@@ -653,12 +915,12 @@ fn perform(op: Op, ranges: [(u64, usize); 2], rights: [Option<OwnedFd>; 4],
             }
             Ok(())
         }
-        (Op::Read | Op::WideRead, Some(output)) => read_member(&member, output.into(), ranges),
+        (Op::Read | Op::WideRead, Some(output)) => read_member(&member, output.into(), ranges, work),
         _ => Err(invalid("unsupported member operation")),
     }
 }
 
-fn read_member(member: &File, output: File, ranges: [(u64, usize); 2]) -> io::Result<()> {
+fn read_member(member: &File, output: File, ranges: [(u64, usize); 2], work: &mut Work) -> io::Result<()> {
     let meta = output.metadata()?;
     let flags = fcntl_getfl(&output)?;
     if !meta.is_file() || meta.len() != 0 || !flags.intersects(OFlags::WRONLY | OFlags::RDWR)
@@ -671,7 +933,11 @@ fn read_member(member: &File, output: File, ranges: [(u64, usize); 2]) -> io::Re
     let mut destination = 0;
     for (mut offset, mut left) in ranges {
         while left > 0 {
-            let count = splice(member, Some(&mut offset), &writer, None, left, SpliceFlags::empty())?;
+            let count = match splice(member, Some(&mut offset), &writer, None, left, SpliceFlags::empty()) {
+                Ok(count) => count,
+                Err(error) => { work.attempt(left); return Err(error.into()); }
+            };
+            work.attempt(count);
             if count == 0 { return Err(io::ErrorKind::UnexpectedEof.into()); }
             let mut buffered = count;
             while buffered != 0 {
@@ -697,12 +963,191 @@ fn reject_registration_before_lending_a_slot() {
         send(server.as_fd(), &[lane as u8], &[borrowed.as_fd()], SendFlags::empty()).unwrap();
     }
     server.shutdown(std::net::Shutdown::Write).unwrap();
-    let error = register_with(client, 1).unwrap_err();
+    let error = register_with(client, 1, Instant::now() + STARTUP).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     assert_eq!(error.to_string(), "duplicate host endpoint");
     let mut request = [0; REGISTRATION];
     (&server).read_exact(&mut request).unwrap();
     assert_eq!(request, contract(1).unwrap());
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+
+    fn lanes() -> Vec<Arc<Queue>> {
+        LANES.into_iter().map(|lane| Arc::new(Queue::new(lane, WorkerBudget::new(Some(0))).unwrap())).collect()
+    }
+
+    // Exercise the real nonblocking grant writer, ancillary receiver and
+    // exact client parser; the test controls when the provider rosters die.
+    fn exchange(queues: &[Arc<Queue>], bank: &capacity::Capacity, count: usize) -> Option<Registration> {
+        exchange_with_loss(queues, bank, count, None).unwrap()
+    }
+
+    fn exchange_with_loss(queues: &[Arc<Queue>], bank: &capacity::Capacity, count: usize,
+        cut: Option<Lane>) -> io::Result<Option<Registration>> {
+        let deadline = Instant::now() + STARTUP;
+        let (client, server) = UnixStream::pair().unwrap();
+        thread::scope(|scope| {
+            let worker = scope.spawn(move || {
+                let mut pending = Admission::authenticated(server, deadline).unwrap();
+                let mut reserved = [0; LANES.len()];
+                let clock = Arc::new(ServiceClock::default());
+                while !pending.advance(queues, &mut reserved, &clock, bank).unwrap() {
+                    let wait = remaining(deadline).unwrap();
+                    let timeout = Timespec { tv_sec: wait.as_secs() as _, tv_nsec: wait.subsec_nanos() as _ };
+                    let mut fds = [PollFd::new(&pending.stream, pending.interest())];
+                    assert_eq!(poll(&mut fds, Some(&timeout)).unwrap(), 1);
+                }
+                if let Some(lane) = cut {
+                    let endpoint = pending.endpoints.iter().find(|pair| pair.lane == lane).unwrap();
+                    rustix::net::shutdown(endpoint.provider.as_fd(), rustix::net::Shutdown::Both).unwrap();
+                }
+                pending.release(&mut reserved);
+                assert_eq!(reserved, [0; LANES.len()]);
+            });
+            let result = register_with(client, count, deadline);
+            worker.join().unwrap();
+            result
+        })
+    }
+
+    #[test]
+    fn fully_sent_registration_with_a_lost_endpoint_is_not_exposed() {
+        let root = tempfile::tempdir().unwrap();
+        let bank = capacity::Capacity::open(File::open(root.path()).unwrap()).unwrap();
+        for lane in [Lane::Barrier, Lane::WriteInput] {
+            let error = exchange_with_loss(&lanes(), &bank, 1, Some(lane)).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::ConnectionAborted);
+        }
+        assert!(exchange(&lanes(), &bank, 1).is_some());
+    }
+
+    #[test]
+    fn final_ancillary_grant_stays_locked_until_its_last_end_closes() {
+        use std::os::unix::fs::PermissionsExt;
+        for (count, units) in [(1, 2), (5, 2), (6, 3), (8, 3)] {
+            for provider_first in [true, false] {
+                let root = tempfile::tempdir().unwrap();
+                let policy = root.path().join("transient-mib");
+                fs::write(&policy, (units * 64).to_string()).unwrap();
+                fs::set_permissions(&policy, fs::Permissions::from_mode(0o600)).unwrap();
+                let bank = capacity::Capacity::open(File::open(root.path()).unwrap()).unwrap();
+                let provider = lanes();
+                let (_, ports, credits) = exchange(&provider, &bank, count).expect("first import fits");
+                assert_eq!(credits.len(), units);
+                assert!(exchange(&lanes(), &bank, count).is_none());
+                if provider_first {
+                    // A fresh provider bank cannot forget the live client's
+                    // result space after the original provider goes away.
+                    drop(provider);
+                    let replacement = capacity::Capacity::open(File::open(root.path()).unwrap()).unwrap();
+                    assert!(exchange(&lanes(), &replacement, count).is_none());
+                    drop((ports, credits));
+                } else {
+                    // All owner descriptions are gone; the registered
+                    // provider rows still own their original work debit.
+                    drop((ports, credits));
+                    assert!(exchange(&lanes(), &bank, count).is_none());
+                    drop(provider);
+                }
+                assert!(exchange(&lanes(), &bank, count).is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn capacity_refusal_requires_the_initial_rightless_byte_and_eof() {
+        for (endpoint_first, rights_on_refusal, trailing_data) in [
+            (false, false, false), (true, false, false), (false, true, false), (false, false, true),
+        ] {
+            let deadline = Instant::now() + STARTUP;
+            let (client, mut server) = UnixStream::pair().unwrap();
+            let (endpoint, _peer) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET,
+                SocketFlags::CLOEXEC | SocketFlags::NONBLOCK, None).unwrap();
+            thread::scope(|scope| {
+                let worker = scope.spawn(move || {
+                    let mut request = [0; REGISTRATION];
+                    server.read_exact(&mut request).unwrap();
+                    assert_eq!(request, contract(1).unwrap());
+                    if endpoint_first {
+                        send(server.as_fd(), &[Lane::Read as u8], &[endpoint.as_fd()], SendFlags::empty()).unwrap();
+                    }
+                    let rights = [endpoint.as_fd()];
+                    send(server.as_fd(), &[CAPACITY_REFUSED], if rights_on_refusal { &rights } else { &[] }, SendFlags::empty()).unwrap();
+                    if trailing_data { server.write_all(&[0]).unwrap(); }
+                });
+                let result = register_with(client, 1, deadline);
+                worker.join().unwrap();
+                if endpoint_first || rights_on_refusal || trailing_data {
+                    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+                } else {
+                    assert!(result.unwrap().is_none());
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn incomplete_registration_does_not_hold_a_healthy_import_off_the_lanes() {
+        let lanes = lanes();
+        let clock = Arc::new(ServiceClock::default());
+        let root = tempfile::tempdir().unwrap();
+        let bank = capacity::Capacity::open(File::open(root.path()).unwrap()).unwrap();
+        let mut reserved = [0; LANES.len()];
+        let deadline = Instant::now() + STARTUP;
+        let (mut stalled, first) = UnixStream::pair().unwrap();
+        let (mut healthy, second) = UnixStream::pair().unwrap();
+        let mut first = Admission::authenticated(first, deadline).unwrap();
+        let mut second = Admission::authenticated(second, deadline).unwrap();
+        stalled.write_all(&contract(1).unwrap()[..1]).unwrap();
+        assert!(!first.advance(&lanes, &mut reserved, &clock, &bank).unwrap());
+        assert_eq!(reserved, [0; LANES.len()]);
+        healthy.write_all(&contract(2).unwrap()).unwrap();
+        assert!(second.advance(&lanes, &mut reserved, &clock, &bank).unwrap());
+        second.release(&mut reserved);
+        assert_eq!(reserved, [0; LANES.len()]);
+        for lane in LANES {
+            assert_eq!(lanes[lane as usize].in_use.load(Ordering::Acquire), width(lane, 2) as u64);
+            for _ in 0..width(lane, 2) {
+                let mut wire = [0];
+                let rights = receive(healthy.as_fd(), &mut wire, RecvFlags::DONTWAIT).unwrap();
+                assert_eq!(rights.iter().flatten().count(), if lane == Lane::Rebalance { 3 } else { 1 });
+                assert_eq!(wire, [lane as u8]);
+            }
+        }
+        assert_eq!(first.filled, 1);
+        assert!(!first.advance(&lanes, &mut reserved, &clock, &bank).unwrap());
+    }
+
+    #[test]
+    fn expired_partial_response_releases_all_capacity_without_lane_workers() {
+        let lanes = lanes();
+        let clock = Arc::new(ServiceClock::default());
+        let root = tempfile::tempdir().unwrap();
+        let bank = capacity::Capacity::open(File::open(root.path()).unwrap()).unwrap();
+        let mut reserved = [0; LANES.len()];
+        let (client, server) = UnixStream::pair().unwrap();
+        let mut job = Admission::authenticated(server, Instant::now() + STARTUP).unwrap();
+        job.request = contract(2).unwrap();
+        assert!(job.reserve_response(&lanes, &mut reserved, &bank).unwrap());
+        let first = &job.endpoints[0];
+        send(job.stream.as_fd(), &[first.lane as u8], &[first.client.as_fd()], SendFlags::DONTWAIT).unwrap();
+        job.sent = 1;
+        job.deadline = Instant::now();
+        assert_eq!(job.advance(&lanes, &mut reserved, &clock, &bank).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        job.release(&mut reserved);
+        assert_eq!(reserved, [0; LANES.len()]);
+        assert!(lanes.iter().all(|q| q.in_use.load(Ordering::Acquire) == 0));
+        let mut wire = [0];
+        let [Some(orphan), None, None, None] = receive(client.as_fd(), &mut wire, RecvFlags::DONTWAIT).unwrap()
+            else { panic!("expected one transferred client endpoint"); };
+        let mut fds = [PollFd::new(&orphan, PollFlags::IN)];
+        let zero = Timespec { tv_sec: 0, tv_nsec: 0 };
+        assert_eq!(poll(&mut fds, Some(&zero)).unwrap(), 1);
+        assert!(fds[0].revents().contains(PollFlags::HUP));
+    }
 }
 
 #[cfg(test)]
@@ -732,14 +1177,50 @@ mod routing_tests {
     {
         let terminal = execute(Lane::Read, socket.as_fd(), sequence).unwrap();
         assert!(terminal.replied);
-        assert_eq!(terminal.bytes, bytes);
-        roster.settle(index, terminal.bytes);
+        assert_eq!(terminal.work.bytes, bytes);
+        roster.settle(index, Lane::Read, terminal.work.units());
         roster.ports[index].as_mut().unwrap().next += 1;
         let mut reply = [0; REPLY];
         assert!(matches!(receive(client.as_fd(), &mut reply, RecvFlags::DONTWAIT).unwrap(), [None, None, None, None]));
         assert_eq!(&reply[..8], &sequence.to_le_bytes());
         assert_eq!(reply[12], Op::Read as u8);
         i32::from_le_bytes(reply[8..12].try_into().unwrap())
+    }
+
+    #[test]
+    fn real_barrier_settles_repeated_passes_and_defers_the_same_imports_read() {
+        let clock = Arc::new(ServiceClock::default());
+        let owner = Arc::new(ImportAccount::new(Arc::clone(&clock)));
+        let barrier_account = Arc::new(ServiceAccount::new(Arc::clone(&owner)));
+        let read_account = Arc::new(ServiceAccount::new(owner));
+        let peer = Arc::new(ServiceAccount::new(Arc::new(ImportAccount::new(clock))));
+        let (barrier, client) = endpoint(&barrier_account);
+        let mut barrier_queue = Roster { ports: vec![barrier], ready: 1, polling: false,
+            base_busy: false, retrying: false, cursor: 0, floor: 0 };
+        let mut ports = std::array::from_fn(|_| Vec::new());
+        ports[Lane::Barrier as usize].push(Port { socket: client, busy: AtomicBool::new(false),
+            next: AtomicU64::new(1), other: AtomicU64::new(0), members: AtomicU64::new(0) });
+        let host = HostIo::from_registration(Image::empty().unwrap(), 0, ports, WorkerBudget::new(Some(0)), Vec::new());
+        let member = tempfile::tempfile().unwrap();
+        member.set_len(4096).unwrap();
+        let zeros = [0; 64];
+        let changed = [9; 64];
+        let mut pending = barrier::Barrier::new(&[(0, &zeros)], &[(128, &changed)], &[(0, &zeros)]).unwrap()
+            .post(host.reserve(Lane::Barrier).unwrap().unwrap(), &member, None).unwrap();
+        let (index, socket, sequence) = barrier_queue.pick(Lane::Barrier);
+        let terminal = execute(Lane::Barrier, socket.as_fd(), sequence).unwrap();
+        assert!(terminal.replied);
+        assert_eq!(terminal.work.bytes, 4 * zeros.len() as u64);
+        assert_eq!(terminal.work.sync, DATA_SYNC_UNITS);
+        assert!(terminal.work.units() <= running_cost(Lane::Barrier));
+        barrier_queue.settle(index, Lane::Barrier, terminal.work.units());
+        assert!(matches!(pending.poll().unwrap(), Some(Completion::Done)));
+        let (same, _same_client) = endpoint(&read_account);
+        let (other, _other_client) = endpoint(&peer);
+        let mut read = Roster { ports: vec![same, other], ready: 3, polling: false,
+            base_busy: false, retrying: false, cursor: 0, floor: 0 };
+        assert_eq!(read.pick(Lane::Read).0, 1, "same owner's barrier work must carry across lanes");
+        assert_eq!(read.floor, 0, "host pressure is not exported into lane floor");
     }
 
     #[test]
@@ -814,19 +1295,59 @@ pub(super) mod relocate_tests {
         let mut ports = std::array::from_fn(|_| Vec::new());
         ports[Lane::Rebalance as usize].push(Port { socket, busy: AtomicBool::new(false),
             next: AtomicU64::new(1), other: AtomicU64::new(0), members: AtomicU64::new(0) });
-        (HostIo::from_registration(Image::empty().unwrap(), 0, ports, WorkerBudget::new(Some(0))), peer)
+        (HostIo::from_registration(Image::empty().unwrap(), 0, ports, WorkerBudget::new(Some(0)), Vec::new()), peer)
     }
 
-    pub(crate) fn fixture(short: bool) -> (HostIo, thread::JoinHandle<(u64, OwnedFd)>) {
+    /// Each row declares relocation-vs-read, member offset, and exact
+    /// submitted bytes. A fault names the read step to refuse or damage.
+    pub(crate) fn fixture(steps: Vec<(bool, u64, usize)>, short_at: Option<u64>, refuse_at: Option<u64>,
+        damage: Option<(u64, File)>,
+    ) -> (HostIo, thread::JoinHandle<(u64, OwnedFd)>) {
         let (host, peer) = endpoint();
         let worker = thread::spawn(move || {
             let timeout = Timespec { tv_sec: 10, tv_nsec: 0 };
-            let mut fds = [PollFd::new(&peer, PollFlags::IN)];
-            assert_eq!(poll(&mut fds, Some(&timeout)).unwrap(), 1, "no captured relocation posted");
-            SHORT_RELOCATION.set(short);
-            let terminal = execute(Lane::Rebalance, peer.as_fd(), 1).unwrap();
-            assert!(terminal.replied);
-            (terminal.bytes, peer)
+            let mut bytes = 0;
+            for (step, (write, offset, len)) in steps.into_iter().enumerate() {
+                let sequence = step as u64 + 1;
+                let mut fds = [PollFd::new(&peer, PollFlags::IN)];
+                assert_eq!(poll(&mut fds, Some(&timeout)).unwrap(), 1, "missing admitted relocation step");
+                let mut packet = [0; REQUEST + RELOCATE_METADATA];
+                let (size, rights) = receive_packet(peer.as_fd(), &mut packet, RecvFlags::DONTWAIT | RecvFlags::PEEK).unwrap();
+                drop(rights);
+                let op = if write { Op::Relocate } else { Op::Read };
+                assert_eq!(size, REQUEST + if write { RELOCATE_METADATA } else { 0 });
+                assert_eq!(packet[4], op as u8);
+                assert_eq!(&packet[8..16], &sequence.to_le_bytes());
+                assert_eq!(&packet[16..24], &offset.to_le_bytes());
+                assert_eq!(u32::from_le_bytes(packet[24..28].try_into().unwrap()) as usize, len);
+                if refuse_at == Some(sequence) {
+                    assert!(!write);
+                    let (_, rights) = receive_packet(peer.as_fd(), &mut packet, RecvFlags::DONTWAIT).unwrap();
+                    drop(rights);
+                    let mut reply = [0; REPLY];
+                    reply[..8].copy_from_slice(&sequence.to_le_bytes());
+                    reply[8..12].copy_from_slice(&rustix::io::Errno::NOSPC.raw_os_error().to_le_bytes());
+                    reply[12] = op as u8;
+                    send(peer.as_fd(), &reply, &[], SendFlags::DONTWAIT).unwrap();
+                    continue;
+                }
+                if let Some((at, file)) = &damage {
+                    if *at == sequence {
+                        assert!(!write);
+                        let mut byte = [0];
+                        file.read_exact_at(&mut byte, offset).unwrap();
+                        file.write_all_at(&[byte[0] ^ 1], offset).unwrap();
+                        file.sync_data().unwrap();
+                    }
+                }
+                SHORT_RELOCATION.set(short_at == Some(sequence));
+                let terminal = execute(Lane::Rebalance, peer.as_fd(), sequence).unwrap();
+                assert!(terminal.replied);
+                let charged = if short_at == Some(sequence) { RELOCATE_PAYLOAD_AT } else { len };
+                assert_eq!(terminal.work.bytes, charged as u64);
+                bytes += terminal.work.bytes;
+            }
+            (bytes, peer)
         });
         (host, worker)
     }
@@ -852,6 +1373,50 @@ pub(super) mod relocate_tests {
     }
 
     #[test]
+    fn relocation_batch_keeps_one_port_through_two_sources_and_a_short_mate() {
+        let (host, peer) = endpoint();
+        let member = tempfile::NamedTempFile::new().unwrap();
+        let writer = member.as_file();
+        writer.set_len(4096).unwrap();
+        let reader = File::open(member.path()).unwrap();
+        let source_offsets = [32, 512];
+        let destinations = [1024, 2048];
+        let mut offer = host.reserve(Lane::Rebalance).unwrap().unwrap();
+        for (i, body) in [b"first source".as_slice(), b"second source".as_slice()].into_iter().enumerate() {
+            let (tags, _, exact) = record(body);
+            writer.write_all_at(&exact, source_offsets[i]).unwrap();
+            let read_sequence = 1 + 2 * i as u64;
+            let mut read = offer.read(&reader, [(source_offsets[i], exact.len()), (0, 0)]).unwrap();
+            assert!(execute(Lane::Rebalance, peer.as_fd(), read_sequence).unwrap().replied);
+            let Some(Completion::Read(image)) = read.poll().unwrap() else { panic!("missing sealed source"); };
+            assert_eq!(&image[..], exact.as_slice());
+            offer = read.continue_rebalance().unwrap();
+            assert!(host.reserve(Lane::Rebalance).unwrap().is_none());
+            let mut copy = offer.relocate(writer, destinations[i], image,
+                RELOCATE_PAYLOAD_AT..RELOCATE_PAYLOAD_AT + body.len(), &tags).unwrap();
+            SHORT_RELOCATION.set(i == 1);
+            assert!(execute(Lane::Rebalance, peer.as_fd(), read_sequence + 1).unwrap().replied);
+            if i == 1 {
+                assert_eq!(copy.poll().unwrap_err().kind(), io::ErrorKind::WriteZero);
+                assert!(copy.terminal() && !host.lost());
+                assert!(copy.continue_rebalance().is_err());
+                let mut short = vec![0; exact.len()];
+                writer.read_exact_at(&mut short, destinations[i]).unwrap();
+                assert_eq!(&short[..RELOCATE_PAYLOAD_AT], &exact[..RELOCATE_PAYLOAD_AT]);
+                assert!(short[RELOCATE_PAYLOAD_AT..].iter().all(|&b| b == 0));
+                break;
+            }
+            assert!(matches!(copy.poll().unwrap(), Some(Completion::Done)));
+            offer = copy.continue_rebalance().unwrap();
+            assert!(host.reserve(Lane::Rebalance).unwrap().is_none());
+            let mut copied = vec![0; exact.len()];
+            writer.read_exact_at(&mut copied, destinations[i]).unwrap();
+            assert_eq!(copied, exact);
+        }
+        assert!(host.reserve(Lane::Rebalance).unwrap().is_some());
+    }
+
+    #[test]
     fn relocation_seals_shape_short_and_exact_terminal() {
         assert_eq!(contract(1).unwrap()[9 + Lane::Rebalance as usize], 66);
         assert!(!Lane::Rebalance.allows(Op::Install) && !Lane::Write.allows(Op::Relocate));
@@ -869,7 +1434,8 @@ pub(super) mod relocate_tests {
             SHORT_RELOCATION.set(mode == 1);
             let terminal = execute(Lane::Rebalance, peer.as_fd(), sequence).unwrap();
             assert!(terminal.replied);
-            assert_eq!(terminal.bytes, expected.len() as u64);
+            let attempted = match mode { 0 => 0, 1 => RELOCATE_PAYLOAD_AT, _ => expected.len() };
+            assert_eq!(terminal.work.bytes, attempted as u64);
             let status = work.poll();
             assert!(work.terminal() && !host.lost());
             let mut actual = vec![0; expected.len() + 2];
@@ -906,7 +1472,7 @@ mod wide_read_tests {
         let mut ports = std::array::from_fn(|_| Vec::new());
         ports[Lane::Read as usize].push(Port { socket, busy: AtomicBool::new(false),
             next: AtomicU64::new(1), other: AtomicU64::new(0), members: AtomicU64::new(0) });
-        (HostIo::from_registration(Image::empty().unwrap(), 0, ports, WorkerBudget::new(Some(0))), peer)
+        (HostIo::from_registration(Image::empty().unwrap(), 0, ports, WorkerBudget::new(Some(0)), Vec::new()), peer)
     }
 
     #[test]
@@ -917,15 +1483,26 @@ mod wide_read_tests {
         assert!(LANES.iter().all(|&lane| lane.allows(Op::WideRead) == (lane == Lane::Read)));
         let at = (2 * MAX_WIDE_READ_IMAGE) as u64;
         let wide = [(0, MAX_WIDE_READ_IMAGE - 1), (at, 1)];
-        assert_eq!(operation_length(Op::WideRead, wide).unwrap(), MAX_WIDE_READ_IMAGE);
+        assert_eq!(operation_length(Lane::Read, Op::WideRead, wide).unwrap(), MAX_WIDE_READ_IMAGE);
         for op in [Op::Read, Op::Window, Op::Assemble, Op::Prepare, Op::Install] {
-            assert!(operation_length(op, wide).is_err());
-            assert!(operation_length(op, [(0, MAX_IMAGE + 1), (0, 0)]).is_err());
+            assert!(operation_length(Lane::Read, op, wide).is_err());
+            assert!(operation_length(Lane::Read, op, [(0, MAX_IMAGE + 1), (0, 0)]).is_err());
         }
-        assert!(operation_length(Op::WideRead, [(0, MAX_WIDE_READ_IMAGE), (at, 1)]).is_err());
-        assert!(operation_length(Op::WideRead, [(0, MAX_IMAGE + 1), (0, 0)]).is_err());
-        assert!(operation_length(Op::WideRead, [(0, MAX_IMAGE - 1), (at, 1)]).is_err());
-        assert!(operation_length(Op::WideRead, [(0, MAX_IMAGE), (at, MAX_WIDE_RECEIPT_FRAME + 1)]).is_err());
+        assert!(operation_length(Lane::Read, Op::WideRead, [(0, MAX_WIDE_READ_IMAGE), (at, 1)]).is_err());
+        assert!(operation_length(Lane::Read, Op::WideRead, [(0, MAX_IMAGE + 1), (0, 0)]).is_err());
+        assert!(operation_length(Lane::Read, Op::WideRead, [(0, MAX_IMAGE - 1), (at, 1)]).is_err());
+        assert!(operation_length(Lane::Read, Op::WideRead, [(0, MAX_IMAGE), (at, MAX_WIDE_RECEIPT_FRAME + 1)]).is_err());
+    }
+
+    #[test]
+    fn only_a_single_rebalance_source_borrows_the_relocation_bound() {
+        let image = [(0, MAX_RELOCATION), (0, 0)];
+        for lane in LANES {
+            assert_eq!(operation_length(lane, Op::Read, image).is_ok(), lane == Lane::Rebalance);
+        }
+        for bad in [[(0, MAX_RELOCATION + 1), (0, 0)], [(0, MAX_IMAGE), (4096, 1)]] {
+            assert!(operation_length(Lane::Rebalance, Op::Read, bad).is_err());
+        }
     }
 
     #[test]
@@ -948,11 +1525,11 @@ mod wide_read_tests {
         let member = File::open(path).unwrap();
         let ranges = [(0, body.len()), (receipt_at, receipt.len())];
         let mut read = host.reserve(Lane::Read).unwrap().unwrap()
-            .read_framed(&member, ranges, Some(&wide)).unwrap();
+            .read_framed(&member, ranges, Some(&wide), Some(ranges)).unwrap();
         let collect = |read: &mut Pending, seq, len| {
             let terminal = execute(Lane::Read, peer.as_fd(), seq).unwrap();
             assert!(terminal.replied);
-            assert_eq!(terminal.bytes, len as u64);
+            assert_eq!(terminal.work.bytes, len as u64);
             let Some(Completion::Read(image)) = read.poll().unwrap() else { panic!("expected a sealed read image"); };
             assert_eq!(image.len(), len);
             image

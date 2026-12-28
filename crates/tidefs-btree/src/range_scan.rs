@@ -60,6 +60,7 @@ impl<'a, K: Ord + Clone, V: Clone, const MAX_LEAF: usize, const MAX_INTERNAL: us
     fn init_walk(&mut self, mut node: &'a BTreeNode<K, V>) {
         loop {
             match node {
+                BTreeNode::Shared(child) => node = child,
                 BTreeNode::Leaf(entries, _) => {
                     let pos = self.start_idx(entries);
                     self.leaf = Some((entries.as_slice(), pos));
@@ -113,6 +114,7 @@ impl<'a, K: Ord + Clone, V: Clone, const MAX_LEAF: usize, const MAX_INTERNAL: us
     fn walk_left(&mut self, mut node: &'a BTreeNode<K, V>) {
         loop {
             match node {
+                BTreeNode::Shared(child) => node = child,
                 BTreeNode::Leaf(entries, _) => {
                     self.leaf = Some((entries.as_slice(), 0));
                     return;

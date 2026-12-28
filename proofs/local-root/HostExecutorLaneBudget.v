@@ -282,3 +282,47 @@ Theorem alone_keeps_width estimate floor wide :
   choose_wide estimate floor wide None = true.
 Proof. reflexivity. Qed.
 End RunningPrice.
+
+Module RebalanceChain.
+From Stdlib Require Import Arith Bool Lia.
+Definition fits (size : nat) := (0 <? size) && (size <=? 8192).
+Definition complete ready failed (staged required : nat) :=
+  ready && negb failed && Nat.eqb staged required.
+Theorem incomplete a b i j : i < j -> complete a b i j = false.
+Proof.
+  unfold complete. intros H. assert ((i =? j) = false) as E by (apply Nat.eqb_neq; lia).
+  now rewrite E, andb_false_r.
+Qed.
+Theorem terminal a i j : complete a true i j = false.
+Proof. unfold complete. simpl. now rewrite andb_false_r. Qed.
+Theorem bounded n : fits n = true -> n <= 8192.
+Proof. unfold fits. rewrite andb_true_iff, Nat.leb_le. tauto. Qed.
+Print Assumptions incomplete.
+Print Assumptions terminal.
+Print Assumptions bounded.
+End RebalanceChain.
+
+Module InventoryReadback.
+From Stdlib Require Import List Bool.
+Import ListNotations.
+Definition selectable (held synced controls : bool) (frames windows : list bool) :=
+  held && synced && controls && forallb (fun b => b) (frames ++ windows).
+Theorem bad_window h s c fs pre post :
+  selectable h s c fs (pre ++ false :: post) = false.
+Proof.
+  unfold selectable. rewrite !forallb_app. simpl. now rewrite !andb_false_r.
+Qed.
+Theorem bad_copy h s c pre post ws :
+  selectable h s c (pre ++ false :: post) ws = false.
+Proof.
+  unfold selectable. rewrite !forallb_app. simpl. rewrite andb_false_r. simpl. now rewrite andb_false_r.
+Qed.
+Theorem controls_still_required h s fs ws : selectable h s false fs ws = false.
+Proof. unfold selectable. now rewrite andb_false_r. Qed.
+Theorem sync_still_required h c fs ws : selectable h false c fs ws = false.
+Proof. unfold selectable. now rewrite andb_false_r. Qed.
+Print Assumptions bad_window.
+Print Assumptions bad_copy.
+Print Assumptions controls_still_required.
+Print Assumptions sync_still_required.
+End InventoryReadback.

@@ -183,7 +183,13 @@ impl DataQueueWorker {
         }
 
         match op {
-            UBLK_IO_OP_READ => self.dispatch_read(backend, tag, desc, raw_flags, read_buffer),
+            UBLK_IO_OP_READ => self.dispatch_read(backend, tag, desc, None, |payload| {
+                if let Some(buffer) = read_buffer {
+                    let target = buffer.get_mut(..payload.len()).ok_or(DataQueueWorkerError::PayloadBufferTooShort)?;
+                    target.copy_from_slice(payload);
+                }
+                Ok(())
+            }),
             UBLK_IO_OP_WRITE => self.dispatch_write(backend, tag, desc, raw_flags, write_payload),
             UBLK_IO_OP_FLUSH => self.dispatch_flush(backend, tag, desc, raw_flags),
             UBLK_IO_OP_DISCARD => self.dispatch_discard(backend, tag, desc, raw_flags),
@@ -552,19 +558,19 @@ impl DataQueueWorker {
         }
     }
 
-    fn dispatch_read(
+    pub(super) fn dispatch_read(
         &mut self,
-        backend: &mut dyn BlockVolumeStorageBackend,
+        backend: &dyn BlockVolumeStorageBackend,
         tag: u16,
         desc: &UblkSrvIoDesc,
-        raw_flags: u32,
-        read_buffer: Option<&mut [u8]>,
+        kernel_limit: Option<u32>,
+        deliver: impl FnOnce(&[u8]) -> Result<(), DataQueueWorkerError>,
     ) -> Result<DataQueueWorkerResultEntry, DataQueueWorkerError> {
-        // Accept all kernel raw flags; flags are advisory hints.
-        let _ = raw_flags;
+        // READ flags are advisory. Validate the live kernel range before
+        // asking the backend, just as when reserving a queue scratch slice.
         let range = match self.project_range(desc) {
             Ok(range) => range,
-            Err(DataQueueWorkerError::OutOfRange) => {
+            Err(DataQueueWorkerError::OutOfRange) if kernel_limit.is_none() => {
                 return Ok(self.refused_entry(
                     tag,
                     BlockVolumeRequestClass::Read,
@@ -573,6 +579,9 @@ impl DataQueueWorker {
             }
             Err(err) => return Err(err),
         };
+        if kernel_limit.is_some_and(|limit| range.len > u64::from(limit)) {
+            return Err(DataQueueWorkerError::PayloadBufferTooShort);
+        }
         let requested =
             backend_receipt::length(range.len).ok_or(DataQueueWorkerError::RangeOverflow)?;
         let byte_count = requested as usize;
@@ -598,12 +607,11 @@ impl DataQueueWorker {
                             self.error_ops += 1;
                             DataQueueWorkerError::BackingStoreError(-libc::EIO)
                         })?;
-                    if let Some(buffer) = read_buffer {
-                        if buffer.len() < byte_count {
-                            self.error_ops += 1;
-                            return Err(DataQueueWorkerError::PayloadBufferTooShort);
-                        }
-                        buffer[..byte_count].copy_from_slice(&payload);
+                    // The payload owns any hosted debit until this
+                    // synchronous delivery returns, even on a short copy.
+                    if let Err(error) = deliver(&payload) {
+                        self.error_ops += 1;
+                        return Err(error);
                     }
                     self.bytes_read += byte_count as u64;
                     self.read_ops += 1;
@@ -1209,6 +1217,64 @@ mod tests {
     }
 
     const DEMO_BUFFER_ADDR: u64 = 0x1000_0000;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires isolated Linux root and a running production tidefs-io provider"]
+    fn local_volume_delivery_holds_scratch_until_the_worker_transfer_returns() {
+        use crate::storage_backend::{PoolRuntime, PoolVolumeBackend, StandalonePoolRuntime};
+        use rustix::fs::{flock, FlockOperation};
+        use std::sync::Arc;
+        use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+        use tidefs_dataset_lifecycle::{DatasetFlags, DatasetId, SyncGuarantee};
+
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("member.img");
+        std::fs::File::create(&image).unwrap().set_len(64 << 20).unwrap();
+        let mut pool = PoolRuntime::open_block_devices(
+            dir.path(), &[image], "trial", PoolRedundancyPolicy::default(), &StoreOptions::default(),
+        ).unwrap();
+        pool.create_volume("vol", DatasetId::from_bytes([61; 16]), 4 << 20, Vec::new(),
+            DatasetFlags::NONE, SyncGuarantee::Local).unwrap();
+        let claim = std::fs::File::create(dir.path().join("host-claim")).unwrap();
+        flock(&claim, FlockOperation::LockShared).unwrap();
+        pool.pool().admit_fixture_host(claim).unwrap();
+        let runtime = Arc::new(StandalonePoolRuntime::new(pool));
+        let host = runtime.join_host_io(true).unwrap().unwrap();
+        let mut backend = PoolVolumeBackend::open_shared(runtime.clone(), "vol", false).unwrap();
+        let ports = host.activity().find(|&(lane, ..)| lane == "read").unwrap().1 as u64;
+        let scratch = (16 + 4 * ports) << 20;
+        let before = host.read_terminals().0;
+        let mut worker = DataQueueWorker::new(0, test_geometry());
+        let desc = io_desc(UBLK_IO_OP_READ, 0, 0, 8, DEMO_BUFFER_ADDR);
+
+        // Neither the mapless result nor the accepted overwrite needs
+        // another owner turn when supplying the already-private bytes.
+        for (byte, short) in [(0, false), (0x4d, true)] {
+            if byte != 0 { backend.write_blocks(0, &[byte; 4096], 4096).unwrap(); }
+            let guard = runtime.lock().unwrap();
+            let result = worker.dispatch_read(&backend, 0, &desc, Some(4096), |payload| {
+                assert_eq!(payload, &[byte; 4096]);
+                assert!(host.reserve_read_scratch(scratch).is_none(), "the result must still be paid during transfer");
+                if short { Err(DataQueueWorkerError::BackingStoreError(-libc::EIO)) } else { Ok(()) }
+            });
+            if short {
+                assert!(matches!(result, Err(DataQueueWorkerError::BackingStoreError(errno)) if errno == -libc::EIO));
+            } else {
+                let entry = result.unwrap();
+                assert_eq!(entry.io_cmd.result, 4096);
+                assert_eq!(entry.byte_count, 4096);
+            }
+            assert!(host.reserve_read_scratch(scratch).is_some(), "terminal releases the delivery charge");
+            drop(guard);
+        }
+        assert_eq!(worker.completed_ops, 1);
+        assert_eq!(worker.error_ops, 1);
+        assert_eq!(host.read_terminals().0, before);
+        backend.flush().unwrap();
+        drop(backend);
+        runtime.retire_host_io().unwrap();
+    }
 
     #[test]
     fn worker_new_has_zero_counters() {

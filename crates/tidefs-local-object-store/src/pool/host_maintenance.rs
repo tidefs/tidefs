@@ -54,7 +54,8 @@ impl<const N: usize> PreparedMemberMetadata<N> {
     fn maintenance_image(&mut self, host: &HostIo, lane: Lane, ranges: [(u64, usize); 2], deadline: Instant)
         -> Result<Option<Image>>
     {
-        let Some(file) = &self.maintenance_reader else { return Ok(None); };
+        let Some(reader) = &self.maintenance_reader else { return Ok(None); };
+        let file = reader.loan(host)?;
         let path = Path::new("host maintenance read");
         if Instant::now() >= deadline {
             return Err(io_error("maintenance observation expired before post", path, io::ErrorKind::TimedOut.into()));
@@ -80,7 +81,22 @@ impl<const N: usize> PreparedMemberMetadata<N> {
     {
         let record = if receipt { &self.slots[index].copy } else { &self.slots[index].payload };
         let (_, offset, length) = self.lease.positioned_frame(record).ok_or_else(refusal)?;
-        if length > MAX_IMAGE { return Ok(None); }
+        if length > MAX_IMAGE {
+            // A legal inline reclaim envelope can fill MAX_IMAGE before
+            // framing. This exception is only for the Trim payload path.
+            if lane != Lane::Trim { return Ok(None); }
+            if receipt || length > MAX_IMAGE + crate::record_wire::RECORD_OVERHEAD_BYTES as usize { return Err(refusal()); }
+            let mut frame = Vec::with_capacity(length);
+            while frame.len() < length {
+                let at = offset.checked_add(frame.len() as u64).ok_or_else(refusal)?;
+                let len = (length - frame.len()).min(MAX_IMAGE);
+                let Some(image) = self.maintenance_image(host, lane, [(at, len), (0, 0)], deadline)?
+                    else { return Ok(None); };
+                if image.len() != len { return Err(refusal()); }
+                frame.extend_from_slice(&image);
+            }
+            return self.verify_maintenance_frame(&self.slots[index].payload, &frame);
+        }
         let Some(image) = self.maintenance_image(host, lane, [(offset, length), (0, 0)], deadline)?
             else { return Ok(None); };
         let record = if receipt { &self.slots[index].copy } else { &self.slots[index].payload };
@@ -128,6 +144,34 @@ impl<const N: usize> PreparedMemberMetadata<N> {
     }
 }
 
+impl Pool {
+    /// Reclaim envelopes and their pages do not use the foreground
+    /// detached metadata quota. An unavailable hosted position is not
+    /// permission to read it through a different carrier.
+    pub fn prepare_hosted_reclaim_slots<const N: usize>(&self, keys: [ObjectKey; N], wire_limit: usize)
+        -> Result<Option<([RawReceiptIdentity; N], PreparedMemberMetadata<N>)>>
+    {
+        if !(1..=MAX_IMAGE).contains(&wire_limit) { return Err(refusal()); }
+        if self.host_selector_busy() || !self.hosted_reclaim_member_online() { return Ok(None); }
+        // Distinguish an unsupported exact slot from pin contention. Never
+        // infer absence from an offline, parked or unsettled member.
+        let member = self.devices[0].store();
+        for key in keys {
+            let Some(birth) = self.raw_receipt_identity(IoClass::Metadata, key) else {
+                if member.hosted_read_slots_available() { return Err(refusal()); }
+                return Ok(None);
+            };
+            if birth.payload.payload_len > wire_limit as u64 || birth.receipt.payload_len > 4096 {
+                return Err(refusal());
+            }
+        }
+        let Some((births, read)) = self.prepare_maintenance_slots(keys, wire_limit as u64)?
+            else { return Ok(None); };
+        if !read.eligible_for_reclaim() { return Err(refusal()); }
+        Ok(Some((births, read)))
+    }
+}
+
 impl PreparedMemberMetadata<2> {
     /// Two content records under the same shared pin. Keep per-record
     /// authority checks and count only complete observations.
@@ -167,9 +211,22 @@ impl<const N: usize> PreparedMemberMetadata<N> {
         })
     }
 
+    fn eligible_for_reclaim(&self) -> bool {
+        self.maintenance_reader.is_some() && self.slots.iter().all(|slot| {
+            self.lease.positioned_frame(&slot.payload).is_some_and(|(_, _, len)| {
+                len <= MAX_IMAGE + crate::record_wire::RECORD_OVERHEAD_BYTES as usize
+            }) && self.lease.positioned_frame(&slot.copy).is_some_and(|(_, _, len)| len <= MAX_IMAGE)
+        })
+    }
+
 }
 
 impl PreparedMemberMetadata {
+    pub fn read_reclaim_page(mut self, host: &HostIo) -> Result<Option<Vec<u8>>> {
+        Ok(self.maintenance_slot(host, Lane::Trim, 0, Instant::now() + OBSERVATION_TIME)?
+            .map(|(bytes, _)| bytes))
+    }
+
     pub fn scrub_slot(mut self, host: &HostIo) -> Result<Option<(Vec<u8>, PlacementReceipt)>> {
         let observed = self.maintenance_slot(host, Lane::Scrub, 0, Instant::now() + OBSERVATION_TIME)?;
         if observed.is_some() { self.maintenance_budget.observe_host_scrub(); }
@@ -197,11 +254,11 @@ pub struct ReservedIdleRepack {
     plan: crate::store::ReservedRawRepack,
     root: [u8; 32],
     receipt: ([u8; 16], u64, u64),
-    turn: crate::host_io::CheckpointTurn,
+    turn: crate::pool::transactions::CheckpointTurn,
 }
 
 impl ReservedIdleRepack {
-    pub fn turn(&self) -> &crate::host_io::CheckpointTurn { &self.turn }
+    pub fn turn(&self) -> &crate::pool::transactions::CheckpointTurn { &self.turn }
 
     pub fn run(&mut self) {
         if let Some(host) = self.turn.publication_host() { self.plan.run(host); }
@@ -210,7 +267,8 @@ impl ReservedIdleRepack {
 
 impl PreparedIdleRepack {
     pub fn read(self, host: &HostIo) -> Result<ObservedIdleRepack> {
-        let plan = self.plan.observe(|file, offset, len, lease| {
+        let plan = self.plan.observe(|reader, offset, len, lease| {
+            let file = reader.loan(host)?;
             let path = Path::new("host idle repack source");
             let deadline = Instant::now() + OBSERVATION_TIME;
             let offer = host.reserve(Lane::Rebalance)
@@ -244,10 +302,11 @@ impl Pool {
     }
 
     pub fn reserve_hosted_idle_repack(&mut self, expected_root: [u8; 32], observed: ObservedIdleRepack,
-        turn: crate::host_io::CheckpointTurn)
+        turn: crate::pool::transactions::CheckpointTurn)
         -> Result<Option<ReservedIdleRepack>>
     {
-        if !turn.belongs_to(&observed.host) || turn.publication_host().is_none() || observed.root != expected_root
+        self.require_host(&observed.host)?;
+        if !turn.is_maintenance() || !turn.belongs_to(&observed.host) || turn.publication_host().is_none() || observed.root != expected_root
             || !self.raw_idle_consolidation_due(crate::store::RawRepack::Idle)
             || !self.devices[0].store().hosted_idle_repack_current(&observed.plan)
         { return Ok(None); }
@@ -273,8 +332,10 @@ impl Pool {
         {
             return Err(StoreError::InvalidOptions { reason: "idle relocation lost the original Pool root or writer" });
         }
-        // The original turn remains held through both selector barriers.
-        self.devices[0].store_mut().join_hosted_idle_repack(work.plan)
+        // Recheck the same turn after Store's final predecessor reads and
+        // again before adopting the two durable choices.
+        let ReservedIdleRepack { plan, turn, .. } = work;
+        self.devices[0].store_mut().join_hosted_idle_repack(plan, || turn.publication_host().is_some())
     }
 }
 
@@ -288,7 +349,7 @@ pub struct RepairTargetRefresh {
 struct PinnedRepairTarget {
     birth: RawReceiptIdentity,
     location: LeasedRawRecord,
-    reader: Arc<std::fs::File>,
+    reader: Arc<crate::store::HostedReader>,
     lease: RawReadLease,
     accounting: Arc<crate::device::SingleReadAccounting>,
 }
@@ -306,11 +367,12 @@ impl PinnedRepairTarget {
         -> Result<((RawReceiptIdentity, LeasedRawRecord), Option<ReplicatedTargetEvidence>)>
     {
         let (_, start, len) = self.lease.positioned_frame(&self.location).ok_or_else(refusal)?;
+        let file = self.reader.loan(host)?;
         let path = Path::new("host repair target refresh");
         if Instant::now() >= deadline { return Err(refusal()); }
         let offer = host.reserve(Lane::Scrub).map_err(|error| io_error("reserve repair target", path, error))?
             .ok_or_else(|| io_error("busy repair target", path, io::ErrorKind::WouldBlock.into()))?;
-        let pending = offer.read(&self.reader, [(start, len), (0, 0)])
+        let pending = offer.read(file, [(start, len), (0, 0)])
             .map_err(|error| io_error("post repair target", path, error))?;
         let outcome = {
             let mut active = InFlight { pending, lease: &mut self.lease };
@@ -448,11 +510,11 @@ pub struct ReservedRepair {
     write: crate::device::ReservedRepairWrite,
     repair: PreparedRepair,
     births: [RawReceiptIdentity; 2],
-    turn: crate::host_io::CheckpointTurn,
+    turn: crate::pool::transactions::CheckpointTurn,
 }
 
 impl ReservedRepair {
-    pub fn turn(&self) -> &crate::host_io::CheckpointTurn { &self.turn }
+    pub fn turn(&self) -> &crate::pool::transactions::CheckpointTurn { &self.turn }
 
     pub fn run(&mut self) {
         if self.turn.publication_host().is_some() { self.write.run(); }
@@ -464,13 +526,14 @@ impl ReservedRepair {
 }
 
 impl Pool {
-    pub fn reserve_mounted_repair(&mut self, turn: crate::host_io::CheckpointTurn,
+    pub fn reserve_mounted_repair(&mut self, turn: crate::pool::transactions::CheckpointTurn,
         previous: &PlacementReceipt, source: u32, target: u32,
     ) -> std::result::Result<RepairStep<ReservedRepair>, ReplicatedRepairFailure> {
         let lost = || StoreError::InvalidOptions { reason: "mounted repair lost its original publication turn" };
-        if !turn.permits_follower() || turn.publication_host().is_none() {
+        let Some(host) = turn.publication_host().filter(|_| turn.is_maintenance()) else {
             return Err(ReplicatedRepairProgress::new().failure(lost()));
-        }
+        };
+        self.require_host(host).map_err(|error| ReplicatedRepairProgress::new().failure(error))?;
         let key = previous.object_key;
         let repair = self.prepare_replicated_repair(IoClass::Data, key, previous, source, target)?;
         let Some(host) = turn.publication_host() else { return Err(repair.progress.failure(lost())); };

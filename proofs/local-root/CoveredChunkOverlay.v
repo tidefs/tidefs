@@ -27,3 +27,27 @@ Section Overlay.
     rewrite L, R. simpl. now replace (chunk_start + i - patch_start) with (chunk_start - patch_start + i) by lia.
   Qed.
 End Overlay.
+
+(* Project a verified base only onto the unmasked intervals. The unit
+   can be a file byte or a volume block. An explicit zero or discard is
+   represented by Some zero, never by absence. *)
+Section Projection.
+  Context {Value : Type}.
+  Variable dirty sealed : nat -> option Value.
+  Variable committed : nat -> Value.
+  Definition pick i := match dirty i with
+    | Some v => Some v | None => sealed i end.
+  Definition visible i := match pick i with
+    | Some v => v | None => committed i end.
+  Definition miss i := match pick i with Some _ => false | None => true end.
+  Theorem accepted_wins i v : dirty i = Some v -> visible i = v /\ miss i = false.
+  Proof. unfold visible, miss, pick. intros ->. auto. Qed.
+  Theorem exact_gap i : miss i = true <-> dirty i = None /\ sealed i = None.
+  Proof. unfold miss, pick. destruct (dirty i), (sealed i); intuition congruence. Qed.
+  Theorem advance_run (start stop lo hi i : nat) :
+    start <= lo -> lo <= hi -> hi <= stop ->
+    (start <= i < lo \/ hi <= i < stop) <-> (start <= i < stop /\ ~ lo <= i < hi).
+  Proof. lia. Qed.
+End Projection.
+Print Assumptions exact_gap.
+Print Assumptions advance_run.

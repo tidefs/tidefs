@@ -3638,8 +3638,17 @@ impl WriteChunkLimits {
         self.budget.limit(self.pool_limit.min(self.node_limit).min(self.available))
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn assembly_budget(&self) -> (WorkerBudget, usize) {
+        (self.budget.clone(), self.ceiling())
+    }
+
+    pub(super) fn window_width(&self, ready_chunks: usize) -> usize {
+        (ready_chunks.min(WRITE_WORK_ITEMS) / 2).min(self.ceiling())
+    }
+
     fn prepare<T: Send>(&self, ready_chunks: usize, prepare: impl FnOnce() -> T + Send) -> Option<T> {
-        let width = (ready_chunks.min(WRITE_WORK_ITEMS) / 2).min(self.ceiling());
+        let width = self.window_width(ready_chunks);
         tidefs_local_object_store::primitives::encode_windows(&self.budget, width, prepare)
     }
 }
@@ -3848,6 +3857,31 @@ impl PredecessorChunkPayload {
 }
 
 impl PreparedFileChunks {
+    /// Only a complete, single pinned new image may omit zero chunks.
+    /// A sparse patch or a seeded replacement is not interchangeable.
+    pub(super) fn complete_image<'a>(record: &InodeRecord,
+        mut extents: impl Iterator<Item = (u64, &'a [u8])>,
+    ) -> Option<&'a [u8]> {
+        if record.size <= 3 * u64::from(content_chunk_size()) { return None; }
+        let (0, data) = extents.next()? else { return None; };
+        (data.len() as u64 == record.size && extents.next().is_none()).then_some(data)
+    }
+
+    pub(super) fn complete_image_width<'a>(record: &InodeRecord, extents: impl Iterator<Item = (u64, &'a [u8])>,
+        workers: &WriteChunkLimits) -> usize {
+        Self::complete_image(record, extents).map_or(1, |data| {
+            workers.window_width(data.len().div_ceil(content_chunk_size() as usize)).max(1)
+        })
+    }
+
+    pub(super) fn encode_complete(record: &InodeRecord, data: &[u8], policy: &ContentCompressionPolicy)
+        -> Result<Self> {
+        let batch = prepare_complete_sparse_batch(record, data, policy)?;
+        Ok(Self { batch, zero_chunks: Vec::new(), predecessors: None, retained_manifest: None,
+            #[cfg(target_os = "linux")] installed: None,
+        })
+    }
+
     pub(crate) fn encode<'a>(
         record: &InodeRecord,
         extents: impl Iterator<Item = (u64, &'a [u8])> + Clone,
@@ -3857,22 +3891,11 @@ impl PreparedFileChunks {
         workers: &WriteChunkLimits,
     ) -> Result<Option<Self>> {
         let grain = content_chunk_size();
-        // A single, complete pinned new image has the same ordered sparse
-        // encoding as a guarded full-file write. Never submit the seed or
-        // overwrite paths to a batch that can omit allocated zero rows.
-        if !overwrite && tail.is_none() && record.size > 3 * u64::from(grain) {
-            let mut probe = extents.clone();
-            if let Some((0, data)) = probe.next() {
-                if data.len() as u64 == record.size && probe.next().is_none() {
-                    if let Some(batch) = workers.prepare(data.len().div_ceil(grain as usize), || {
-                        prepare_complete_sparse_batch(record, data, policy)
-                    }) {
-                        return Ok(Some(Self { batch: batch?, zero_chunks: Vec::new(),
-                            predecessors: None, retained_manifest: None,
-                            #[cfg(target_os = "linux")] installed: None,
-                        }));
-                    }
-                }
+        if !overwrite && tail.is_none() {
+            if let Some(data) = Self::complete_image(record, extents.clone()) {
+                if let Some(batch) = workers.prepare(data.len().div_ceil(grain as usize), || {
+                    Self::encode_complete(record, data, policy)
+                }) { return batch.map(Some); }
             }
         }
         let chunk_size = u64::from(grain);
@@ -6162,6 +6185,27 @@ mod tests {
         DeviceBacking, DeviceClass, DeviceConfig, DeviceKind, StoreOptions,
     };
     use tidefs_types_vfs_core::{Generation, NodeKind};
+
+    #[test]
+    fn complete_team_matches_the_single_seat_sparse_assembly() {
+        let grain = content_chunk_size() as usize;
+        let mut bytes = vec![0; 3 * grain + 1];
+        bytes[..grain].fill(0x31);
+        bytes[3 * grain] = 0x92;
+        let record = test_record(17, 5, bytes.len() as u64);
+        let policy = ContentCompressionPolicy::default();
+        let workers = WriteChunkLimits::with_budget(WorkerBudget::unlimited());
+        let serial = PreparedFileChunks::encode(&record, std::iter::once((0, bytes.as_slice())),
+            None, &policy, false, &workers).unwrap().unwrap();
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+        let team = pool.install(|| PreparedFileChunks::encode_complete(&record, &bytes, &policy)).unwrap();
+        assert_eq!(team.batch.iter().map(|row| row.index).collect::<Vec<_>>(), vec![0, 3]);
+        assert!(team.zero_chunks.is_empty() && serial.zero_chunks.is_empty());
+        assert!(team.batch.iter().map(|row| (row.key, row.index, row.len, row.encoded.as_slice()))
+            .eq(serial.batch.iter().map(|row| (row.key, row.index, row.len, row.encoded.as_slice()))));
+        let small = test_record(18, 5, grain as u64);
+        assert!(PreparedFileChunks::complete_image(&small, std::iter::once((0, &bytes[..grain]))).is_none());
+    }
 
     #[test]
     #[cfg(not(feature = "policy-observation"))]

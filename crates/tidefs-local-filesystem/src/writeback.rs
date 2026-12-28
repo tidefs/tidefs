@@ -21,6 +21,23 @@ use tidefs_types_vfs_core::InodeId;
 
 use crate::commit_group::DurabilityClass;
 
+/// The charge belongs to the same membership row as the edits. Track
+/// buffered writes separately: a truncate or a namespace operation is
+/// never an independent overwrite just because it has the same price.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct InodeWork {
+    pub bytes: u64,
+    pub buffered: u32,
+    pub metadata: u32,
+    // Captured at admission, never reconstructed from byte totals or a
+    // later inode image. Zero is not an accepted version.
+    pub base_version: u64,
+    pub base_size: u64,
+    pub first_version: u64,
+    pub last_version: u64,
+    pub materialized_version: Option<u64>,
+}
+
 /// Centralised dirty-state index for the writeback layer.
 ///
 /// Every mutation to a filesystem object falls into exactly one of
@@ -46,7 +63,7 @@ pub(crate) struct DirtySet {
 
     /// Inodes with any dirty flags (data_dirty, attr_dirty, xattr_dirty,
     /// or is_new).
-    pub dirty_inodes: BTreeSet<InodeId>,
+    pub dirty_inodes: BTreeMap<InodeId, InodeWork>,
 
     /// Directories with dirty entry mutations (add/remove/rename).
     pub dirty_dirs: BTreeSet<InodeId>,
@@ -57,8 +74,6 @@ pub(crate) struct DirtySet {
     /// Total mutation count since last commit (coarse-grain trigger).
     pub dirty_op_count: u64,
 
-    /// Per-inode cumulative dirty byte counts, keyed by InodeId.
-    pub per_inode_bytes: BTreeMap<InodeId, u64>,
 }
 
 impl DirtySet {
@@ -91,14 +106,33 @@ impl DirtySet {
         self.dirty_dirs.clear();
         self.catalog_dirty = false;
         self.dirty_op_count = 0;
-        self.per_inode_bytes.clear();
     }
 
     pub fn forget_inode(&mut self, inode_id: InodeId) {
-        if let Some(bytes) = self.per_inode_bytes.remove(&inode_id) {
-            self.data_bytes = self.data_bytes.saturating_sub(bytes);
+        if let Some(row) = self.dirty_inodes.remove(&inode_id) {
+            self.data_bytes = self.data_bytes.saturating_sub(row.bytes);
         }
-        self.dirty_inodes.remove(&inode_id);
+    }
+
+    /// Transfer the exact admitted work. The caller has verified the
+    /// complete decomposition and keeps exclusive access through return.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn detach_buffered(&mut self, id: InodeId) -> InodeWork {
+        let row = self.dirty_inodes.remove(&id).expect("validated dirty inode");
+        self.data_bytes -= row.bytes;
+        self.metadata_ops -= u64::from(row.metadata);
+        self.dirty_op_count -= u64::from(row.buffered) + u64::from(row.metadata);
+        row
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn attach_buffered(&mut self, id: InodeId, row: InodeWork) -> bool {
+        let std::collections::btree_map::Entry::Vacant(slot) = self.dirty_inodes.entry(id) else { return false; };
+        slot.insert(row);
+        self.data_bytes += row.bytes;
+        self.metadata_ops += u64::from(row.metadata);
+        self.dirty_op_count += u64::from(row.buffered) + u64::from(row.metadata);
+        true
     }
 
     #[allow(dead_code)] // INTENT: writeback/dirty-set types for planned writeback daemon integration
@@ -124,17 +158,42 @@ impl DirtySet {
     /// SegmentStore.
     pub fn record_data_write(&mut self, inode_id: InodeId, bytes: u64) {
         self.data_bytes = self.data_bytes.saturating_add(bytes);
-        self.dirty_inodes.insert(inode_id);
         self.dirty_op_count = self.dirty_op_count.saturating_add(1);
-        let entry = self.per_inode_bytes.entry(inode_id).or_insert(0);
-        *entry = entry.saturating_add(bytes);
+        let row = self.dirty_inodes.entry(inode_id).or_default();
+        row.bytes = row.bytes.saturating_add(bytes);
     }
+
+    pub fn record_buffered_write(&mut self, inode: InodeId, bytes: u64, version: u64, prior: u64, size: u64) {
+        self.data_bytes = self.data_bytes.saturating_add(bytes);
+        self.dirty_op_count = self.dirty_op_count.saturating_add(1);
+        let row = self.dirty_inodes.entry(inode).or_default();
+        row.bytes = row.bytes.saturating_add(bytes);
+        if row.buffered == 0 {
+            row.base_version = prior;
+            row.base_size = size;
+            row.first_version = version;
+        } else if row.last_version != prior || row.base_size != size || version <= prior {
+            // A replacement or a size transition breaks this accepted
+            // lineage even if a later overwrite restores the old length.
+            row.first_version = 0;
+        }
+        row.last_version = version;
+        row.buffered = row.buffered.saturating_add(1);
+    }
+    /// Keep a close-materialization witness until the owning group retires.
+    pub fn record_materialized(&mut self, inode: InodeId) {
+        if let Some(row) = self.dirty_inodes.get_mut(&inode) {
+            if row.buffered != 0 { row.materialized_version = Some(row.last_version); }
+        }
+    }
+
     #[allow(dead_code)] // INTENT: writeback/dirty-set types for planned writeback daemon integration
     /// Record a metadata mutation (chmod, chown, utimes, setxattr,
     /// snapshot create, etc.) on `inode_id`.
     pub fn record_metadata_op(&mut self, inode_id: InodeId) {
         self.metadata_ops = self.metadata_ops.saturating_add(1);
-        self.dirty_inodes.insert(inode_id);
+        let row = self.dirty_inodes.entry(inode_id).or_default();
+        row.metadata = row.metadata.saturating_add(1);
         self.dirty_op_count = self.dirty_op_count.saturating_add(1);
     }
     #[allow(dead_code)] // INTENT: writeback/dirty-set types for planned writeback daemon integration
@@ -149,7 +208,7 @@ impl DirtySet {
     /// Record a content mutation (truncate that frees extents,
     /// punch_hole) without byte count change.
     pub fn record_content_mutation(&mut self, inode_id: InodeId) {
-        self.dirty_inodes.insert(inode_id);
+        self.dirty_inodes.entry(inode_id).or_default();
         self.dirty_op_count = self.dirty_op_count.saturating_add(1);
     }
     #[allow(dead_code)] // INTENT: writeback/dirty-set types for planned writeback daemon integration
@@ -181,9 +240,9 @@ mod tests {
         ds.record_data_write(id(1), 4096);
         assert!(!ds.is_clean());
         assert_eq!(ds.data_bytes, 4096);
-        assert!(ds.dirty_inodes.contains(&id(1)));
+        assert!(ds.dirty_inodes.contains_key(&id(1)));
         assert_eq!(ds.dirty_op_count, 1);
-        assert_eq!(ds.per_inode_bytes[&id(1)], 4096);
+        assert_eq!(ds.dirty_inodes[&id(1)].bytes, 4096);
     }
 
     #[test]
@@ -197,7 +256,7 @@ mod tests {
     fn metadata_only_yields_metadata_only_class() {
         let mut ds = DirtySet::default();
         ds.record_metadata_op(id(2));
-        assert!(ds.dirty_inodes.contains(&id(2)));
+        assert!(ds.dirty_inodes.contains_key(&id(2)));
         assert_eq!(ds.metadata_ops, 1);
         assert_eq!(ds.durability_class(), DurabilityClass::MetadataOnly);
     }
@@ -235,7 +294,6 @@ mod tests {
         assert!(ds.dirty_dirs.is_empty());
         assert!(!ds.catalog_dirty);
         assert_eq!(ds.dirty_op_count, 0);
-        assert!(ds.per_inode_bytes.is_empty());
     }
 
     #[test]
@@ -247,9 +305,8 @@ mod tests {
         ds.forget_inode(id(1));
 
         assert_eq!(ds.data_bytes, 1024);
-        assert!(!ds.dirty_inodes.contains(&id(1)));
-        assert_eq!(ds.per_inode_bytes.get(&id(1)), None);
-        assert!(ds.dirty_inodes.contains(&id(2)));
+        assert!(!ds.dirty_inodes.contains_key(&id(1)));
+        assert!(ds.dirty_inodes.contains_key(&id(2)));
     }
 
     #[test]

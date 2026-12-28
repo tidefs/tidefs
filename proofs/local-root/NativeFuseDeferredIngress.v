@@ -73,6 +73,23 @@ Definition file_sync older := match older with FileSync _ => true | _ => false e
 Definition file_read_exception (r : option footprint) (older : list predecessor) :=
   match r with Some p => existsb file_sync older && forallb (crosses p) older | None => false end.
 
+(* A parked READ does not acquire a new ordering dependency merely
+   because the receiver saw it before a READ seat was available. *)
+Definition replay_read (r : option footprint) (older : list predecessor) :=
+  match r with Some p => forallb (crosses p) older | None => false end.
+Theorem replay_preserves_file_fence r older : existsb file_sync older = true ->
+  replay_read r older = file_read_exception r older.
+Proof. destruct r; simpl; intros; auto. now rewrite H. Qed.
+Theorem replay_requires_every_older r older prior :
+  replay_read (Some r) older = true -> In prior older -> crosses r prior = true.
+Proof. simpl. rewrite forallb_forall. auto. Qed.
+Theorem replay_after_disjoint_write r w : disjoint r w = true ->
+  replay_read (Some r) [Local w] = true.
+Proof. simpl. intro H. now rewrite H. Qed.
+Theorem lookahead_not_another_allocation queued receiver :
+  queued <= 2 * receiver -> queued + receiver <= 3 * receiver.
+Proof. lia. Qed.
+
 Theorem no_edit_bypasses_a_file_sync older : file_read_exception None older = false.
 Proof. reflexivity. Qed.
 Theorem file_read_requires_every_older r older prior :
@@ -205,3 +222,36 @@ Theorem synchronous_exit_releases id :
   maintain (finish false (Dispatch id)) = Inventory.
 Proof. reflexivity. Qed.
 End MutationTurn.
+
+Module PaidReadReplay.
+From Coq Require Import Bool.
+Definition may_dispatch (seen paid ready opaque conflict : bool) :=
+  seen && paid && ready && negb opaque && negb conflict.
+Theorem no_unseen_lookahead p r o c : may_dispatch false p r o c = false.
+Proof. reflexivity. Qed.
+Theorem paid_but_conflicting_never_bypasses s p r o : may_dispatch s p r o true = false.
+Proof. destruct s,p,r,o; reflexivity. Qed.
+Theorem paid_but_opaque_never_bypasses s p r c : may_dispatch s p r true c = false.
+Proof. destruct s,p,r; reflexivity. Qed.
+End PaidReadReplay.
+
+(* Reconsidering a paid frame is not a reservation. The same deadline
+   that arms the receiver also gates a handoff, even after an early wake. *)
+Module ReplayDeadline.
+Definition replay (now due : nat) (reserved : bool) (pending : option nat) :=
+  if (due <=? now) && reserved then (None, pending) else (pending, None).
+
+Theorem early_wake_preserves_frame now due reserved id :
+  now < due -> replay now due reserved (Some id) = (Some id, None).
+Proof. intro H. apply Nat.leb_gt in H. unfold replay. now rewrite H. Qed.
+
+Theorem refused_turn_preserves_frame now due id :
+  replay now due false (Some id) = (Some id, None).
+Proof. unfold replay. now destruct (due <=? now). Qed.
+
+Theorem due_grant_dispatches_exactly_once now due id :
+  due <= now ->
+  replay now due true (Some id) = (None, Some id) /\
+  replay now due true (fst (replay now due true (Some id))) = (None, None).
+Proof. intro H. apply Nat.leb_le in H. unfold replay. now rewrite H. Qed.
+End ReplayDeadline.

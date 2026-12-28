@@ -12,7 +12,9 @@ use std::ops::Range;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, TryLockError, Weak};
+use std::time::{Duration, Instant};
 use tidefs_cache_core::BudgetCategory;
+use tidefs_local_object_store::worker_budget::{Computation, ComputeOutcome, DecodeReturn};
 use tidefs_local_object_store::host_io::{Completion, HostIo, Image, Lane, MAX_IMAGE, Pending as HostPending};
 use tidefs_local_object_store::pool::{HostedMemberPost, HostedMemberRead, HostedMemberRecord, HostedReadStamp};
 use tidefs_local_object_store::{IntegrityDigest64, ObjectKey, StoreError};
@@ -63,7 +65,29 @@ pub enum HostedReadPoll {
 pub struct HostedReadData {
     backing: Data,
     size: u64,
-    cacheable: bool,
+    cache: Option<CacheWitness>,
+}
+
+// The caller's bytes linearized at verified acceptance. Cache publication is
+// a separate decision and can be refused after timestamp admission parks.
+struct CacheWitness {
+    view: ViewBinding,
+    manifest: Option<HostedReadStamp>,
+    rows: RangeRows,
+}
+
+impl CacheWitness {
+    fn current(&self) -> Result<bool, Errno> {
+        if !self.view.current()? { return Ok(false); }
+        if let Some(stamp) = &self.manifest {
+            if !self.view.matches(stamp)? { return Ok(false); }
+        }
+        for row in self.rows.iter() {
+            let Some(stamp) = &row.stamp else { return Ok(false); };
+            if !self.view.matches(stamp)? { return Ok(false); }
+        }
+        Ok(true)
+    }
 }
 
 enum Data {
@@ -89,7 +113,9 @@ impl HostedReadData {
 
     /// False for a snapshot of accepted, still-mutable file state. Do not
     /// put these bytes into a clean page cache, even with an old fill ticket.
-    pub fn cacheable(&self) -> bool { self.cacheable }
+    pub fn cacheable(&self) -> bool {
+        self.cache.as_ref().is_some_and(|cache| cache.current().unwrap_or(false))
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -219,7 +245,9 @@ struct Flight {
 
 #[derive(Default)]
 struct FlightState {
+    draining: bool,
     wake: Option<Arc<std::fs::File>>,
+    subscribers: Vec<Weak<Mutex<Instant>>>,
     result: Option<Result<Arc<VerifiedRecord>, Errno>>,
 }
 
@@ -244,8 +272,35 @@ impl Flight {
         }
     }
 
-    fn join(self: &Arc<Self>) -> Result<Phase, Errno> {
+    fn latest_subscriber(state: &mut FlightState, now: Instant) -> Option<Instant> {
+        let mut latest = None::<Instant>;
+        state.subscribers.retain(|subscriber| {
+            let Some(subscriber) = subscriber.upgrade() else { return false; };
+            let deadline = *subscriber.lock().unwrap();
+            if deadline <= now { return false; }
+            latest = Some(latest.map_or(deadline, |old| old.max(deadline)));
+            true
+        });
+        latest
+    }
+
+    fn subscriber_deadline(&self, now: Instant) -> Option<Instant> {
+        Self::latest_subscriber(&mut self.state.lock().unwrap(), now)
+    }
+
+    /// Close admission and test reply interest under the same lock.
+    fn cancel_if_alone(&self) -> bool {
         let mut state = self.state.lock().unwrap();
+        if Self::latest_subscriber(&mut state, Instant::now()).is_some() { return false; }
+        state.draining = true;
+        true
+    }
+
+    fn join(self: &Arc<Self>, deadline: Instant) -> Result<Phase, Errno> {
+        let mut state = self.state.lock().unwrap();
+        let now = Instant::now();
+        Self::latest_subscriber(&mut state, now);
+        if state.draining || deadline <= now || state.subscribers.len() >= 32 { return Err(Errno::EAGAIN); }
         let wake = if let Some(wake) = &state.wake {
             Arc::clone(wake)
         } else {
@@ -256,11 +311,24 @@ impl Flight {
             state.wake = Some(Arc::clone(&wake));
             wake
         };
-        Ok(Phase::Join { flight: Arc::clone(self), wake })
+        let subscriber = Arc::new(Mutex::new(deadline));
+        state.subscribers.push(Arc::downgrade(&subscriber));
+        Ok(Phase::Join { flight: Arc::clone(self), wake, subscriber })
     }
 }
 
+type Decoded = Result<Arc<VerifiedRecord>, Errno>;
+
+// A compressed return may need both resources while the verified frame
+// is still alive. The same flight owns them from before the member post.
+struct CodecCredit {
+    output: ReadScratch,
+    completion: DecodeReturn,
+}
+
 struct Driver {
+    codec: Option<CodecCredit>,
+    decoding: Option<Computation<Decoded>>,
     flight: Arc<Flight>,
     space: Option<ReadResultSpace>,
     member: HostedMemberRead,
@@ -274,6 +342,7 @@ impl Drop for Driver {
 
 enum Phase {
     Drive(Driver),
+    Rejoin(Driver, Arc<VerifiedRecord>),
     RetryRecord(ReadKey),
     RetryAccept(Arc<VerifiedRecord>),
     Deliver(Data),
@@ -284,11 +353,12 @@ enum Phase {
         comparison: Option<(Arc<VerifiedRecord>, Range<usize>)>,
         space: ReadResultSpace,
     },
-    Join { flight: Arc<Flight>, wake: Arc<std::fs::File> },
+    Join { flight: Arc<Flight>, wake: Arc<std::fs::File>, subscriber: Arc<Mutex<Instant>> },
 }
 
 // The VFS validates handle generation independently. The cache binds only
 // the inode view; any validated handle for that view can share it.
+#[derive(Clone)]
 struct ViewBinding {
     registry: Arc<Mutex<OpenReadViews>>,
     slot: Option<usize>,
@@ -335,6 +405,7 @@ pub struct HostedRead {
     dirty_owner: Option<SharedPoolDatasetOwner>,
     size: u64,
     cancelled: bool,
+    deadline: Instant,
 }
 
 struct Assembly {
@@ -472,7 +543,12 @@ impl SharedPoolDatasetOwner {
         -> Result<Option<(FileContentIdentity, tidefs_local_object_store::pool::DetachedMemberSource)>, Errno>
     {
         let Some(file) = Self::resident_identity(owner, inode) else { return Ok(None); };
-        let Some(source) = owner.store.pool().hosted_member_source().map_err(store_errno)? else { return Ok(None); };
+        let pool = owner.store.pool();
+        let Some(source) = pool.hosted_member_source().map_err(store_errno)? else {
+            // A temporarily hidden predecessor is not a request for a
+            // second synchronous read under the publication turn.
+            return if pool.host_selector_busy() { Err(Errno::EAGAIN) } else { Ok(None) };
+        };
         Ok(Some((file, source)))
     }
 
@@ -581,13 +657,13 @@ impl SharedPoolDatasetOwner {
                 slot, dataset: self.dataset, binding, view };
             if !binding.current()? { return Ok(Busy); }
             if len == 0 {
-                return Ok(Ready(HostedReadData { backing: Data::Empty, size: binding.view.file.size, cacheable: slot.is_some() }));
+                return Ok(Ready(HostedReadData { backing: Data::Empty, size: binding.view.file.size, cache: None }));
             }
             let size = binding.view.file.size;
             let mut read = HostedRead {
                 phase: None, view: binding, host: host.clone(), stats: Arc::clone(&self.direct_manifest_stats),
                 offset, len, next: 0, manifest_stamp: None, rows: RangeRows::default(), output: None, composite: None, dirty_owner: slot.is_none().then(|| self.clone()),
-                size, cancelled: false,
+                size, cancelled: false, deadline: Instant::now() + Duration::from_secs(30),
             };
             let first = read.start()?;
             match read.advance(first)? {
@@ -630,7 +706,7 @@ impl SharedPoolDatasetOwner {
         let len = size.saturating_sub(offset).min(len as u64) as usize;
         let buffer = &owner.filesystem.write_buffers[&inode];
         if len == 0 {
-            return Ok(Ready(HostedReadData { backing: Data::Empty, size, cacheable: false }));
+            return Ok(Ready(HostedReadData { backing: Data::Empty, size, cache: None }));
         }
         if let Some((image, begin)) = buffer.shared_cover(offset, len) {
             if image.backing::<tidefs_local_object_store::host_io::RetainedInput>().is_some() {
@@ -657,19 +733,22 @@ impl SharedPoolDatasetOwner {
         let plan = buffer.capture_dirty(offset, &mut bytes);
         let view = if plan.needs_clean(0..base_len) {
             let Some(file) = base else { return Ok(Unsupported); };
-            let Some(source) = owner.store.pool().hosted_member_source().map_err(store_errno)? else { return Ok(Unsupported); };
+            let pool = owner.store.pool();
+            let Some(source) = pool.hosted_member_source().map_err(store_errno)? else {
+                return if pool.host_selector_busy() { Ok(Busy) } else { Ok(Unsupported) };
+            };
             let view = self.fund_open_read(file, source, |n| Self::transient_read(n, host)).ok_or(Errno::EAGAIN)?;
             Some(ViewBinding { registry: Arc::clone(&self.open_file_reads), slot: None,
                 dataset: self.dataset, binding, view })
         } else { None };
         let composite = Composite { plan, base_len, bytes, charge: credit, _work_charge: work };
         let Some(view) = view else {
-            return Ok(Ready(HostedReadData { backing: composite.finish(), size, cacheable: false }));
+            return Ok(Ready(HostedReadData { backing: composite.finish(), size, cache: None }));
         };
         let mut read = HostedRead {
             phase: None, view, host: host.clone(), stats: Arc::clone(&self.direct_manifest_stats),
             offset, len, next: 0, manifest_stamp: None, rows: RangeRows::default(), output: None, composite: Some(composite),
-            dirty_owner: Some(self.clone()), size, cancelled: false,
+            dirty_owner: Some(self.clone()), size, cancelled: false, deadline: Instant::now() + Duration::from_secs(30),
         };
         let first = read.start()?;
         match read.advance(first)? {
@@ -694,22 +773,51 @@ impl HostedRead {
     /// `None` while pending means retry admission, not provider readiness.
     pub fn readiness(&self) -> Option<BorrowedFd<'_>> {
         match self.phase.as_ref()? {
-            Phase::Drive(driver) => Some(driver.member.readiness()),
+            Phase::Drive(driver) => match &driver.decoding {
+                Some(task) => Some(task.readiness()),
+                None => driver.member.readiness(),
+            },
             Phase::Projection { pending, .. } => Some(pending.readiness()),
             Phase::Join { wake, .. } => Some(wake.as_ref().as_fd()),
-            Phase::RetryRecord(_) | Phase::RetryAccept(_) | Phase::Deliver(_) => None,
+            Phase::RetryRecord(_) | Phase::RetryAccept(_) | Phase::Deliver(_) | Phase::Rejoin(..) => None,
         }
     }
 
-    /// Suppress delivery. A cancelled driver still services the exact host
-    /// completion for live joiners; joiner cancellation is reply-local.
-    pub fn cancel(&mut self) { self.cancelled = true; }
+    /// Bind admission and every later join to the carrier's original cut.
+    pub fn set_deadline(&mut self, deadline: Instant) {
+        self.deadline = deadline;
+        if let Some(Phase::Join { subscriber, .. }) = &self.phase {
+            *subscriber.lock().unwrap() = deadline;
+        }
+    }
+
+    /// The original carrier may still drive a flight after its own reply
+    /// expires, but never past every live subscriber's original deadline.
+    pub fn shared_deadline(&self, now: Instant) -> Option<Instant> {
+        match &self.phase {
+            Some(Phase::Drive(driver) | Phase::Rejoin(driver, _)) => driver.flight.subscriber_deadline(now),
+            _ => None,
+        }
+    }
+
+    /// Detach a join subscription immediately; never wait for the shared
+    /// eventfd to become readable to withdraw this reply's interest.
+    pub fn cancel(&mut self) {
+        self.cancelled = true;
+        if matches!(&self.phase, Some(Phase::Join { .. })) { self.phase = None; }
+    }
 
     /// Expiry is custody-only: consume one already-returned terminal,
     /// never advance the plan, accept bytes, or take an owner turn.
     pub fn expire(mut self) {
         let Some(phase) = self.phase.take() else { return; };
         match phase {
+            Phase::Rejoin(driver, _) => driver.flight.finish(Err(Errno::EAGAIN)),
+            Phase::Drive(driver) if driver.decoding.is_some() => {
+                // The input has returned. Dropping this receiver cannot
+                // release the worker's input or output before it finishes.
+                driver.flight.finish(Err(Errno::EAGAIN));
+            }
             Phase::Drive(mut driver) => {
                 let error = match driver.member.drain_returned() {
                     // This flight has no verified result. An unexpired
@@ -743,7 +851,10 @@ impl HostedRead {
     }
 
     fn collect_inner(&mut self, current_binding: Option<(u64, u64)>) -> Result<HostedReadPoll, Errno> {
-        if current_binding != Some(self.view.binding) { self.cancel(); }
+        if current_binding != Some(self.view.binding) || Instant::now() >= self.deadline {
+            self.cancel();
+        }
+        if self.cancelled && self.phase.is_none() { return Ok(HostedReadPoll::Cancelled); }
         let phase = self.phase.take().ok_or(Errno::EIO)?;
         let record = match phase {
             Phase::RetryRecord(key) => {
@@ -768,36 +879,52 @@ impl HostedRead {
                 }
                 return self.deliver(Data::Window { image, _space: space });
             }
+            Phase::Rejoin(driver, record) => return self.finish_flight(driver, record),
+            Phase::Drive(mut driver) if self.cancelled && driver.flight.cancel_if_alone() => {
+                if driver.decoding.is_none() && !driver.member.drain_returned().map_err(store_errno)? {
+                    self.phase = Some(Phase::Drive(driver));
+                    return Ok(HostedReadPoll::Pending);
+                }
+                driver.flight.finish(Err(Errno::EAGAIN));
+                return Ok(HostedReadPoll::Cancelled);
+            }
             Phase::Drive(mut driver) => {
-                match driver.member.collect().map_err(|error| {
-                    // A terminal WouldBlock is not a refusal to post.
-                    if matches!(&error, StoreError::Io { operation: "collect hosted read", source, .. }
-                        if source.kind() == io::ErrorKind::WouldBlock)
-                    {
-                        Errno::EIO
-                    } else { store_errno(error) }
-                }) {
-                    Ok(None) => {
-                        self.phase = Some(Phase::Drive(driver));
-                        return Ok(HostedReadPoll::Pending);
+                let result = if let Some(task) = &mut driver.decoding {
+                    match task.poll() {
+                        Ok(None) => { self.phase = Some(Phase::Drive(driver)); return Ok(HostedReadPoll::Pending); }
+                        Ok(Some(decoded)) => decoded,
+                        Err(_) => Err(Errno::EIO),
                     }
-                    Ok(Some(record)) => {
-                        let result = self.share(&driver.member, driver.flight.key, record,
-                            driver.space.take().expect("funded frame result"));
-                        driver.flight.finish(result.clone());
-                        result?
+                } else {
+                    match driver.member.collect_paid(&mut driver.space).map_err(store_errno) {
+                        Ok(None) => { self.phase = Some(Phase::Drive(driver)); return Ok(HostedReadPoll::Pending); }
+                        Ok(Some(record)) => {
+                            self.cancelled |= Instant::now() >= self.deadline;
+                            if self.cancelled && driver.flight.cancel_if_alone() {
+                                driver.flight.finish(Err(Errno::EAGAIN));
+                                return Ok(HostedReadPoll::Cancelled);
+                            }
+                            let space = driver.space.take().expect("funded frame result");
+                            match self.share(&driver.member, driver.flight.key, record, space,
+                                driver.codec.take(), &mut driver.decoding) {
+                                Ok(Some(record)) => Ok(record),
+                                Ok(None) => { self.phase = Some(Phase::Drive(driver)); return Ok(HostedReadPoll::Pending); }
+                                Err(error) => Err(error),
+                            }
+                        }
+                        Err(error) => Err(error),
                     }
-                    Err(error) => {
-                        driver.flight.finish(Err(error));
-                        return Err(error);
-                    }
+                };
+                match result {
+                    Ok(record) => return self.finish_flight(driver, record),
+                    Err(error) => { driver.flight.finish(Err(error)); return Err(error); }
                 }
             }
-            Phase::Join { flight, wake } => {
+            Phase::Join { flight, wake, subscriber } => {
                 if self.cancelled { return Ok(HostedReadPoll::Cancelled); }
                 let result = flight.state.lock().unwrap().result.clone();
                 let Some(result) = result else {
-                    self.phase = Some(Phase::Join { flight, wake });
+                    self.phase = Some(Phase::Join { flight, wake, subscriber });
                     return Ok(HostedReadPoll::Pending);
                 };
                 result?
@@ -818,8 +945,9 @@ impl HostedRead {
     }
 
     fn deliver(&mut self, data: Data) -> Result<HostedReadPoll, Errno> {
-        if self.cancelled { return Ok(HostedReadPoll::Cancelled); }
+        if self.cancelled || Instant::now() >= self.deadline { return Ok(HostedReadPoll::Cancelled); }
         match self.validate_reply(&data) {
+            Ok(()) if Instant::now() >= self.deadline => Ok(HostedReadPoll::Cancelled),
             Ok(()) => Ok(HostedReadPoll::Ready(self.make_reply(data))),
             Err(Errno::EAGAIN) => {
                 self.phase = Some(Phase::Deliver(data));
@@ -929,15 +1057,29 @@ impl HostedRead {
         if let Some(flight) = cache.flights.iter().filter_map(Weak::upgrade)
             .find(|flight| flight.key == key && !flight.finished())
         {
-            self.phase = Some(flight.join()?);
+            self.phase = Some(flight.join(self.deadline)?);
             return Ok(Progress::Waiting);
         }
         let Some(slot) = cache.flights.iter_mut().find(|slot| slot.upgrade().is_none_or(|flight| flight.finished())) else {
             return Ok(Progress::Busy);
         };
         let Some(space) = self.host.reserve_read_result() else { return Ok(Progress::Busy); };
-        let Some(mut member) = self.view.view.source.pin_hosted() else { return Ok(Progress::Busy); };
+        // The authenticated row fixes the decoded size, but does not
+        // distinguish plain from LZ4. Reserve the possible decode before
+        // sending either leg. A plain terminal simply returns this credit.
         let chunk = key.expected.is_some() && cfg!(feature = "data-policy");
+        let codec = if chunk {
+            let len = self.current_chunk(key)?.len();
+            let bytes = len + std::mem::size_of::<VerifiedRecord>();
+            let Some(output) = self.host.reserve_read_scratch(bytes as u64) else { return Ok(Progress::Busy); };
+            let completion = match self.view.view.source.hosted_worker_budget().prepare_decode_return(len) {
+                Ok(completion) => completion,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(Progress::Busy),
+                Err(_) => return Err(Errno::EIO),
+            };
+            Some(CodecCredit { output, completion })
+        } else { None };
+        let Some(mut member) = self.view.view.source.pin_hosted() else { return Ok(Progress::Busy); };
         let leaf = if key.expected.is_none() && self.composite.is_none() && self.view.slot.is_some() {
             hosted_read::leaf_hint(self.keyspace(), self.view.view.file)
         } else { None };
@@ -950,7 +1092,7 @@ impl HostedRead {
             HostedMemberPost::Posted => {
                 let flight = Arc::new(Flight { key, state: Mutex::default() });
                 *slot = Arc::downgrade(&flight);
-                self.phase = Some(Phase::Drive(Driver { flight, member, space: Some(space) }));
+                self.phase = Some(Phase::Drive(Driver { flight, member, space: Some(space), codec, decoding: None }));
                 Ok(Progress::Waiting)
             }
             HostedMemberPost::Busy => Ok(Progress::Busy),
@@ -958,8 +1100,19 @@ impl HostedRead {
         }
     }
 
-    fn share(&self, member: &HostedMemberRead, key: ReadKey, mut record: HostedMemberRecord, space: ReadResultSpace)
-        -> Result<Arc<VerifiedRecord>, Errno>
+    fn current_chunk(&self, key: ReadKey) -> Result<&Chunk, Errno> {
+        let row = if self.next < self.rows.head.len() {
+            self.rows.head[self.next].as_ref()
+        } else {
+            self.rows.rest.get(self.next - self.rows.head.len())
+        }.ok_or(Errno::EIO)?;
+        let chunk = &row.chunk;
+        if key != ReadKey::chunk(chunk) { return Err(Errno::EIO); }
+        Ok(chunk)
+    }
+
+    fn share(&self, member: &HostedMemberRead, key: ReadKey, mut record: HostedMemberRecord, space: ReadResultSpace,
+        codec: Option<CodecCredit>, decoding: &mut Option<Computation<Decoded>>) -> Result<Option<Arc<VerifiedRecord>>, Errno>
     {
         let returning = |record, space, whole_file| Arc::new(VerifiedRecord {
             key, body: RecordBody::Raw(record), whole_file,
@@ -971,11 +1124,11 @@ impl HostedRead {
                 // An ordinary manifest keeps its own cache and range plan.
                 // For the single contiguous leaf, all joiners instead get
                 // one checked image. Each projects its own requested range.
-                let Some(leaf) = record.leaf_hint() else { return Ok(returning(record, space, None)); };
+                let Some(leaf) = record.leaf_hint() else { return Ok(Some(returning(record, space, None))); };
                 let errno = |error| super::vfs_engine_impl::map_errno(&error);
                 let Some(chunk) = hosted_read::whole_leaf(file, self.keyspace(), leaf, record.bytes()).map_err(errno)?
-                else { return Ok(returning(record, space, None)); };
-                member.select_leaf(&mut record, leaf, chunk.expected).map_err(store_errno)?;
+                else { return Ok(Some(returning(record, space, None))); };
+                member.select_returned_leaf(&mut record, leaf, chunk.expected).map_err(store_errno)?;
                 match chunk.inspect(file.inode, &record).map_err(errno)? {
                     hosted_read::InspectedChunk::Plain(payload) if payload.len() as u64 == file.size => Some(payload),
                     _ => return Err(Errno::EIO),
@@ -984,28 +1137,19 @@ impl HostedRead {
                 Some(hosted_read::inline_payload(file, record.bytes())
                     .map_err(|error| super::vfs_engine_impl::map_errno(&error))?)
             };
-            if self.view.slot.is_none() { return Ok(returning(record, space, whole_file)); }
-            if !self.view.current()? || !self.view.matches(record.stamp())? { return Err(Errno::EAGAIN); }
+            if self.view.slot.is_none() { return Ok(Some(returning(record, space, whole_file))); }
             let bytes = (record.image_len() + std::mem::size_of::<VerifiedRecord>()) as u64;
             let Some(charge) = self.resident_frame_space(bytes) else {
-                return Ok(returning(record, space, whole_file));
+                return Ok(Some(returning(record, space, whole_file)));
             };
             record.release_wide_for_resident();
             let record = Arc::new(VerifiedRecord { key, body: RecordBody::Raw(record), whole_file, _charge: charge });
             drop(space);
-            self.remember_record(&record);
-            return Ok(record);
+            return Ok(Some(record));
         }
-        let row = if self.next < self.rows.head.len() {
-            self.rows.head[self.next].as_ref()
-        } else {
-            self.rows.rest.get(self.next - self.rows.head.len())
-        }.ok_or(Errno::EIO)?;
-        let chunk = &row.chunk;
-        if key != ReadKey::chunk(chunk) { return Err(Errno::EIO); }
+        let chunk = self.current_chunk(key)?;
         let inspected = chunk.inspect(self.view.view.file.inode, &record)
             .map_err(|error| super::vfs_engine_impl::map_errno(&error))?;
-        if !self.view.current()? || !self.view.matches(record.stamp())? { return Err(Errno::EAGAIN); }
 
         // Unlink the older resident before buying another descriptor. An
         // outstanding reply still owns the old bytes and descriptor credit.
@@ -1019,34 +1163,69 @@ impl HostedRead {
             hosted_read::InspectedChunk::Plain(_) => {
                 let bytes = (record.image_len() + std::mem::size_of::<VerifiedRecord>()) as u64;
                 let Some(charge) = self.resident_frame_space(bytes) else {
-                    return Ok(returning(record, space, None));
+                    return Ok(Some(returning(record, space, None)));
                 };
                 record.release_wide_for_resident();
                 drop(space);
                 Arc::new(VerifiedRecord { key, body: RecordBody::Raw(record), whole_file: None, _charge: charge })
             }
             hosted_read::InspectedChunk::Lz4(payload) => {
-                let bytes = (chunk.len() + std::mem::size_of::<VerifiedRecord>()) as u64;
-                let charge = if let Some(resident) = self.resident_frame_space(bytes) {
-                    resident
+                let len = chunk.len();
+                let bytes = (len + std::mem::size_of::<VerifiedRecord>()) as u64;
+                let CodecCredit { output, completion } = codec.ok_or(Errno::EIO)?;
+                let (charge, input) = if let Some(resident) = self.resident_frame_space(bytes) {
+                    // Move the unallocated output to resident credit. The
+                    // compressed source keeps its separate debit until use.
+                    drop(output);
+                    (resident, Some(space))
                 } else {
-                    let decoded = self.host.reserve_read_scratch(bytes).ok_or(Errno::EAGAIN)?;
-                    RecordSpace::Returning { _space: space, _decoded: Some(decoded) }
+                    (RecordSpace::Returning { _space: space, _decoded: Some(output) }, None)
                 };
-                // The original READ result remains funded during decode.
-                // Refusal to retain uses the same bounded return slot,
-                // never a heap copy or an unaccounted cached descriptor.
-                let image = chunk.decode(self.view.view.source.hosted_worker_budget(), payload)
-                    .map_err(|_| Errno::EIO)?;
-                if image.len() != chunk.len() { return Err(Errno::EIO); }
-                if !self.view.current()? || !self.view.matches(record.stamp())? { return Err(Errno::EAGAIN); }
-                let stamp = record.stamp().clone();
-                drop(record);
-                Arc::new(VerifiedRecord { key, body: RecordBody::Decoded { stamp, image }, whole_file: None, _charge: charge })
+                let job = move || {
+                    let _input = input;
+                    let image = Chunk::decode(len, &record.bytes()[payload]).map_err(|_| Errno::EIO)?;
+                    if image.len() != len { return Err(Errno::EIO); }
+                    let stamp = record.stamp().clone();
+                    Ok(Arc::new(VerifiedRecord { key, body: RecordBody::Decoded { stamp, image },
+                        whole_file: None, _charge: charge }))
+                };
+                return match self.view.view.source.hosted_worker_budget()
+                    .decode_return(completion, job).map_err(|_| Errno::EIO)? {
+                    ComputeOutcome::Pending(task) => { *decoding = Some(task); Ok(None) }
+                    ComputeOutcome::Inline(result) => result.map(Some),
+                };
             }
         };
+        Ok(Some(record))
+    }
+
+    /// One validation and retention decision for inline bytes, leaf
+    /// projections and both synchronous and deferred codec returns.
+    fn finish_flight(&mut self, driver: Driver, record: Arc<VerifiedRecord>) -> Result<HostedReadPoll, Errno> {
+        self.cancelled |= Instant::now() >= self.deadline;
+        if self.cancelled && driver.flight.cancel_if_alone() {
+            driver.flight.finish(Err(Errno::EAGAIN));
+            return Ok(HostedReadPoll::Cancelled);
+        }
+        let current = self.view.current().and_then(|current| {
+            if current { self.view.matches(record.stamp()) } else { Ok(false) }
+        });
+        match current {
+            Err(Errno::EAGAIN) => {
+                self.phase = Some(Phase::Rejoin(driver, record));
+                return Ok(HostedReadPoll::Pending);
+            }
+            Err(error) => { driver.flight.finish(Err(error)); return Err(error); }
+            Ok(false) => {
+                driver.flight.finish(Err(Errno::ESTALE));
+                return Ok(HostedReadPoll::Stale);
+            }
+            Ok(true) => {}
+        }
         self.remember_record(&record);
-        Ok(record)
+        driver.flight.finish(Ok(Arc::clone(&record)));
+        if self.cancelled || Instant::now() >= self.deadline { return Ok(HostedReadPoll::Cancelled); }
+        self.finish_progress(Progress::Record(record))
     }
 
     fn resident_frame_space(&self, bytes: u64) -> Option<RecordSpace> {
@@ -1181,13 +1360,18 @@ impl HostedRead {
         }
     }
 
-    fn reply(&self, backing: Data) -> Result<HostedReadData, Errno> {
+    fn reply(&mut self, backing: Data) -> Result<HostedReadData, Errno> {
         self.validate_reply(&backing)?;
         Ok(self.make_reply(backing))
     }
 
-    fn make_reply(&self, backing: Data) -> HostedReadData {
-        HostedReadData { backing, size: self.size, cacheable: self.view.slot.is_some() }
+    fn make_reply(&mut self, backing: Data) -> HostedReadData {
+        let cache = self.view.slot.is_some().then(|| CacheWitness {
+            view: self.view.clone(),
+            manifest: self.manifest_stamp.take(),
+            rows: std::mem::take(&mut self.rows),
+        });
+        HostedReadData { backing, size: self.size, cache }
     }
 
     fn validate_reply(&self, backing: &Data) -> Result<(), Errno> {
@@ -1242,6 +1426,135 @@ mod identity_tests {
     use tidefs_local_object_store::StoreOptions;
     use tidefs_types_vfs_core::RequestCtx;
     use tidefs_vfs_engine::VfsEngine;
+
+    #[test]
+    fn flight_interest_is_independent_of_the_shared_wake() {
+        let flight = Arc::new(Flight {
+            key: ReadKey { key: ObjectKey::from_bytes([7; 32]), expected: None, checksum: None },
+            state: Mutex::default(),
+        });
+        let now = Instant::now();
+        let origin_cut = now + Duration::from_secs(10);
+        let survivor_cut = origin_cut + Duration::from_secs(10);
+        let Phase::Join { subscriber: early, .. } = flight.join(origin_cut).ok().unwrap() else { panic!("expected a subscription"); };
+        let Phase::Join { subscriber: survivor, wake, .. } = flight.join(survivor_cut).ok().unwrap() else { panic!("expected a sibling"); };
+        assert_eq!(flight.subscriber_deadline(origin_cut), Some(survivor_cut));
+        assert!(!flight.cancel_if_alone());
+        drop((early, survivor));
+        assert!(Arc::strong_count(&wake) > 1, "the shared fd still has an observer");
+        assert!(flight.cancel_if_alone(), "fd ownership is not reply interest");
+        assert!(matches!(flight.join(survivor_cut), Err(Errno::EAGAIN)));
+    }
+
+    #[test]
+    fn guarded_mask_reads_only_the_uncovered_chunk() {
+        let root = tempfile::tempdir().unwrap();
+        let mut fs = PoolDatasetOwner::open_with_block_devices(
+            root.path(), &{
+                let file = root.path().join("member.img");
+                std::fs::File::create(&file).unwrap().set_len(64 << 20).unwrap();
+                [file]
+            }, StoreOptions::default(), RootAuthenticationKey::demo_key(),
+        ).unwrap();
+        fs.stop_background_scheduler();
+        let inode = fs.create_file("/file", 0o644).unwrap().inode_id;
+        let grain = super::super::content_chunk_size() as usize;
+        let mut original = vec![0x31; grain * 2];
+        original[grain..].fill(0x32);
+        fs.write_file_by_inode(inode, 0, &original).unwrap();
+        fs.flush_write_buffer(inode).unwrap();
+        let record = fs.committed_record_for_buffered_read(inode, &fs.inode(inode).unwrap());
+        let super::super::ContentLayout::Chunked(manifest) = fs.read_committed_content_layout(inode, &record).unwrap()
+            else { panic!("expected a two-chunk predecessor"); };
+        let row = &manifest.chunks[0];
+        let key = fs.object_keyspace().content_chunk(inode, row.data_version, row.chunk_index);
+        fs.store.pool_mut().delete(super::super::DeviceIoClass::Data, key).unwrap();
+        let mut edits = super::super::WriteBuffer::new(Default::default());
+        edits.ingest(&vec![0x55; grain], 0);
+        let mut output = vec![0; original.len()];
+        fs.read_masked_predecessor(inode, &record, 0, &mut output, &edits).unwrap();
+        edits.overlay_range(0, &mut output);
+        assert_eq!(&output[..grain], &vec![0x55; grain]);
+        assert_eq!(&output[grain..], &original[grain..]);
+        let no_edits = super::super::WriteBuffer::new(Default::default());
+        assert!(fs.read_masked_predecessor(inode, &record, 0, &mut output, &no_edits).is_err());
+    }
+
+    #[cfg(feature = "data-policy")]
+    #[test]
+    #[ignore = "requires isolated Linux root and a running production tidefs-io provider"]
+    fn posted_compressed_file_read_keeps_its_output_when_scratch_fills() {
+        use rustix::fs::{flock, FlockOperation};
+        let root = tempfile::tempdir().unwrap();
+        let members = [root.path().join("member.img")];
+        std::fs::File::create(&members[0]).unwrap().set_len(64 << 20).unwrap();
+        let mut fs = PoolDatasetOwner::open_with_block_devices(
+            root.path(), &members, StoreOptions::default(), RootAuthenticationKey::demo_key(),
+        ).unwrap();
+        fs.stop_background_scheduler();
+        fs.filesystem.content_compression_policy = crate::ContentCompressionPolicy::lz4_default();
+        let inode = fs.create_file("/file", 0o644).unwrap().inode_id;
+        let grain = crate::content_chunk_size() as usize;
+        let contents = vec![0x6a; grain];
+        fs.write_file_by_inode(inode, 0, &contents).unwrap();
+        fs.sync_all().unwrap();
+        let committed = fs.committed_record_for_buffered_read(inode, &fs.inode(inode).unwrap());
+        let crate::ContentLayout::Chunked(manifest) = fs.read_committed_content_layout(inode, &committed).unwrap()
+            else { panic!("expected a cold manifest-backed read"); };
+        let row = &manifest.chunks[0];
+        let key = fs.object_keyspace().content_chunk(inode, row.data_version, row.chunk_index);
+        let wire = fs.store.pool().get(crate::DeviceIoClass::Data, key).unwrap().unwrap();
+        assert!(wire.len() < grain, "fixture must store a compressed frame");
+
+        let claim = std::fs::File::create(root.path().join("provider-claim")).unwrap();
+        flock(&claim, FlockOperation::LockShared).unwrap();
+        fs.store.pool().admit_fixture_host(claim).unwrap();
+        let shared = SharedPoolDatasetOwner::new(fs);
+        shared.join_host_io(Some(1), true).unwrap();
+        let host = shared.host_io().unwrap();
+        let engine = VfsLocalFileSystem::from_shared_filesystem(shared.clone());
+        let ctx = RequestCtx { uid: 0, gid: 0, pid: 1, umask: 0o022, groups: vec![0] };
+        let handle = engine.open(inode, 0, &ctx).unwrap();
+        let binding = (handle.fh_id.0, engine.handle_incarnation(&handle).unwrap());
+        let baseline = host.read_terminals().0;
+        let HostedReadPost::Pending(mut read) = shared.post_hosted_read(host, inode, binding, 0, grain).unwrap()
+            else { panic!("fixture must enter the carrier's actual hosted reader"); };
+        let until = Instant::now() + Duration::from_secs(5);
+        read.set_deadline(until);
+        while !matches!(&read.phase, Some(Phase::Drive(driver)) if driver.flight.key.expected.is_some()) {
+            assert!(matches!(read.collect(Some(binding)).unwrap(), HostedReadPoll::Pending));
+            assert!(Instant::now() < until, "compressed frame was not posted");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+
+        // The FUSE file can no longer become resident either. Saturate all
+        // remaining import scratch after the checked row has posted.
+        read.view.slot = None;
+        let mut held = Vec::new();
+        let mut step = 1 << 20;
+        while step > 0 {
+            while let Some(debit) = host.reserve_read_scratch(step) { held.push(debit); }
+            step /= 2;
+        }
+        assert!(host.reserve_read_scratch(1).is_none());
+        loop {
+            match read.collect(Some(binding)).unwrap() {
+                HostedReadPoll::Pending => (),
+                HostedReadPoll::Ready(data) => {
+                    assert_eq!(data.bytes(), contents.as_slice());
+                    break;
+                }
+                _ => panic!("decode pressure must not cause another plan"),
+            }
+            assert!(Instant::now() < until, "paid decode did not return");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(host.read_terminals().0 - baseline, 2, "exactly the manifest and one compressed frame");
+        drop((held, read));
+        engine.release(&handle).unwrap();
+        shared.close_joined_pool(Duration::from_secs(1), false).unwrap();
+        shared.retire_host_io().unwrap();
+    }
 
     #[test]
     fn open_read_recaptures_selected_identity_after_arc_eviction() {

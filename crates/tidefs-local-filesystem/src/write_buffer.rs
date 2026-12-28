@@ -57,22 +57,18 @@ pub(crate) struct DirtyReadPlan {
 impl DirtyReadPlan {
     /// Clean rows and the captured dirty intervals are each ordered. Jump
     /// over earlier intervals when projecting a fragmented file.
-    pub(crate) fn gaps(&self, range: std::ops::Range<usize>, mut visit: impl FnMut(std::ops::Range<usize>)) {
-        let mut at = range.start;
-        let tail = self.rest.partition_point(|dirty| dirty.end <= at);
-        for dirty in self.first.iter().flatten().chain(&self.rest[tail..]) {
-            if at >= range.end || dirty.start >= range.end { break; }
-            if dirty.end <= at { continue; }
-            if at < dirty.start { visit(at..dirty.start); }
-            at = dirty.end;
-        }
-        if at < range.end { visit(at..range.end); }
+    fn missing(&self, range: std::ops::Range<usize>) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+        let tail = self.rest.partition_point(|dirty| dirty.end <= range.start);
+        let edits = self.first.iter().flatten().chain(&self.rest[tail..]).cloned();
+        tidefs_pool_runtime::read_view::uncovered(range, edits)
+    }
+
+    pub(crate) fn gaps(&self, range: std::ops::Range<usize>, visit: impl FnMut(std::ops::Range<usize>)) {
+        self.missing(range).for_each(visit);
     }
 
     pub(crate) fn needs_clean(&self, range: std::ops::Range<usize>) -> bool {
-        let mut needed = false;
-        self.gaps(range, |_| needed = true);
-        needed
+        self.missing(range).next().is_some()
     }
 }
 

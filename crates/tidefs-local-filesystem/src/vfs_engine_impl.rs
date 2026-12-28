@@ -474,6 +474,12 @@ impl VfsLocalFileSystem {
             .register(inode, open_flags, enforce_access_mode)
             .map_err(|e| e.to_errno())?;
         #[cfg(target_os = "linux")]
+        if !self.read_only {
+            // A new handle on this carrier supersedes a prior last-handle
+            // observation; its own RELEASE will hand the obligation back.
+            self.fs.departing_orphans.lock().unwrap().remove(&inode);
+        }
+        #[cfg(target_os = "linux")]
         if self.fs.host_io().is_some() && open_flags_allow_read(open_flags) {
             if let Ok(live) = self.validate_file_handle(&fh) {
                 self.fs.register_hosted_read(inode, (fh.fh_id.0, live.generation));
@@ -5628,7 +5634,7 @@ impl PoolDatasetOwner {
                 let root = self.republish_filesystem_root_for_device_reconciliation()?;
                 if slot + 1 < crate::constants::FILESYSTEM_ROOT_SLOT_COUNT {
                     if let Some(prior_namespace) = namespace {
-                        if let Some(reference) = self.store.dataset_root(self.state.dataset_id()).copied() {
+                        if let Some(reference) = self.store.dataset_root(self.state.dataset_id()) {
                             last_publication = Some(FallbackReadPublication { root, reference, prior_namespace });
                         }
                     }
@@ -7745,24 +7751,48 @@ impl VfsLocalFileSystem {
             .map_err(|_| Errno::EFBIG)
     }
 
+    /// Access and watermark checks do not claim the entire group. The
+    /// actual writer still needs its exact live authority under the owner.
+    fn check_image_access(&self, bytes: u64) -> Result<(), Errno> {
+        let owner = self.fs.borrow();
+        owner.ensure_write_fence("admit mounted write image").map_err(|error| map_errno(&error))?;
+        if self.read_only { return Err(Errno::EROFS); }
+        owner.check_write_admission(bytes).map_err(|error| map_errno(&FileSystemError::from(error)))
+    }
+
+    fn write_bytes(
+        &self,
+        fh: &EngineFileHandle,
+        offset: u64,
+        bytes: &[u8],
+        append_override: Option<bool>,
+    ) -> Result<u32, Errno> {
+        self.write_impl(fh, offset, tidefs_vfs_engine::WriteInput::Borrowed(bytes), append_override)?
+            .ok_or(Errno::EAGAIN)
+    }
+
     fn write_impl(
         &self,
         fh: &EngineFileHandle,
         mut offset: u64,
         input: tidefs_vfs_engine::WriteInput<'_>,
         append_override: Option<bool>,
-    ) -> Result<u32, Errno> {
+    ) -> Result<Option<u32>, Errno> {
         let data = input.bytes();
-        self.ensure_data_writable()?;
+        match input {
+            tidefs_vfs_engine::WriteInput::Shared(_) => self.check_image_access(0)?,
+            tidefs_vfs_engine::WriteInput::Borrowed(_) => self.ensure_data_writable()?,
+        }
         let live = self.validate_file_handle(fh)?;
         if live.enforce_access_mode && !open_flags_allow_write(live.open_flags) {
             return Err(Errno::EBADF);
         }
         let append = append_override.unwrap_or(live.enforce_access_mode && live.open_flags & O_APPEND != 0);
-        if let Err(err) = self.fs.write_handle_input(
+        let applied = self.fs.write_handle_input(
             fh.inode_id, &mut offset, append, input, self.timestamp_policy,
-        ) {
-            let errno = map_errno(&err);
+        );
+        if let Err(err) = &applied {
+            let errno = map_errno(err);
             if errno == Errno::EIO && vfs_op_diagnostics_enabled() {
                 let operation = if append { "append write" } else { "write" };
                 eprintln!(
@@ -7772,7 +7802,7 @@ impl VfsLocalFileSystem {
             }
             return Err(errno);
         }
-        Ok(data.len() as u32)
+        Ok(applied.expect("error handled").then_some(data.len() as u32))
     }
 
     fn read_impl(
@@ -8853,7 +8883,16 @@ impl VfsEngine for VfsLocalFileSystem {
     }
 
     fn abandon_release(&self, fh: &EngineFileHandle) -> Result<(), Errno> {
-        self.retire_session_handle(fh).map(|_| ())
+        let inode = self.retire_session_handle(fh)?;
+        #[cfg(target_os = "linux")]
+        if !self.read_only && !self.file_handle_table.borrow().contains_inode(inode) {
+            // No Pool borrow here. A stalled sibling must not keep the
+            // receiver from returning its last-handle obligation.
+            self.fs.departing_orphans.lock().unwrap().insert(inode);
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = inode;
+        Ok(())
     }
 
     fn release(&self, fh: &EngineFileHandle) -> std::result::Result<(), Errno> {
@@ -8880,7 +8919,11 @@ impl VfsEngine for VfsLocalFileSystem {
 
         let mut owner = self.fs.borrow_mut();
         if owner.get_inode_by_id(released).is_some_and(|record| record.nlink == 0) {
-            owner.finalize_orphan_inode(released).map_err(|error| map_errno(&error))?;
+            if let Err(error) = owner.finalize_orphan_inode(released) {
+                #[cfg(target_os = "linux")]
+                self.fs.departing_orphans.lock().unwrap().insert(released);
+                return Err(map_errno(&error));
+            }
         }
         Ok(())
     }
@@ -8937,7 +8980,7 @@ impl VfsEngine for VfsLocalFileSystem {
         data: &[u8],
         _ctx: &RequestCtx,
     ) -> std::result::Result<u32, Errno> {
-        self.write_impl(fh, offset, tidefs_vfs_engine::WriteInput::Borrowed(data), None)
+        self.write_bytes(fh, offset, data, None)
     }
 
     fn handle_incarnation(&self, fh: &EngineFileHandle) -> Result<u64, Errno> {
@@ -8978,7 +9021,7 @@ impl VfsEngine for VfsLocalFileSystem {
     }
 
     fn write_image(&self, fh: &EngineFileHandle, offset: u64, image: &tidefs_vfs_engine::WriteImage,
-        append: Option<bool>, _ctx: &RequestCtx) -> Result<u32, Errno>
+        append: Option<bool>, _ctx: &RequestCtx) -> Result<Option<u32>, Errno>
     {
         self.write_impl(fh, offset, tidefs_vfs_engine::WriteInput::Shared(image), append)
     }
@@ -8991,7 +9034,7 @@ impl VfsEngine for VfsLocalFileSystem {
         append: bool,
         _ctx: &RequestCtx,
     ) -> Result<u32, Errno> {
-        self.write_impl(fh, offset, tidefs_vfs_engine::WriteInput::Borrowed(data), Some(append))
+        self.write_bytes(fh, offset, data, Some(append))
     }
 
     fn flush(&self, fh: &EngineFileHandle, ctx: &RequestCtx) -> std::result::Result<(), Errno> {
@@ -9256,7 +9299,7 @@ impl VfsEngine for VfsLocalFileSystem {
                     }
                 }
             } else {
-                match self.write_impl(dest_fh, offset_out + accepted, tidefs_vfs_engine::WriteInput::Borrowed(&chunk), Some(false)) {
+                match self.write_bytes(dest_fh, offset_out + accepted, &chunk, Some(false)) {
                     Ok(n) => {
                         accepted += u64::from(n);
                         if (n as usize) < chunk.len() {
@@ -9691,11 +9734,7 @@ impl VfsEngine for VfsLocalFileSystem {
     }
 
     fn check_write_admission(&self, byte_count: u64) -> std::result::Result<(), Errno> {
-        self.ensure_data_writable()?;
-        self.fs
-            .borrow()
-            .check_write_admission(byte_count)
-            .map_err(|error| map_errno(&FileSystemError::from(error)))
+        self.check_image_access(byte_count)
     }
 
     fn defrag_file(
@@ -9888,7 +9927,7 @@ mod tests {
         let scope = FilesystemObjectKeyspace::new(id);
         let (predecessor, previous_queue, old_version) = {
             let fs = engine.fs.borrow();
-            (*fs.store.dataset_root(id).unwrap(), fs.store.filesystem_reclaim_index_reference(id),
+            (fs.store.dataset_root(id).unwrap(), fs.store.filesystem_reclaim_index_reference(id),
                 fs.stat("/file").unwrap().data_version)
         };
         assert!(previous_queue.is_some(), "exercise the selected paged reclaim authority");
@@ -9916,7 +9955,7 @@ mod tests {
         assert_eq!(engine.fsync(&handle, false, &ctx()), Err(Errno::EIO));
         let subjects = {
             let fs = engine.fs.borrow();
-            assert_eq!(fs.store.dataset_root(id), Some(&predecessor));
+            assert_eq!(fs.store.dataset_root(id), Some(predecessor));
             assert_eq!(fs.store.filesystem_reclaim_index_reference(id), previous_queue);
             let mut attempted = original.clone();
             attempted[offset..offset + patch.len()].copy_from_slice(&patch);
@@ -9934,7 +9973,7 @@ mod tests {
         let child = cold.attach_filesystem("child", true).unwrap();
         let fs = child.borrow();
         assert_eq!(fs.read_file("/file").unwrap(), original);
-        assert_eq!(fs.store.dataset_root(id), Some(&predecessor));
+        assert_eq!(fs.store.dataset_root(id), Some(predecessor));
         assert_eq!(fs.store.filesystem_reclaim_index_reference(id), previous_queue);
         let pool = fs.store.pool();
         let raw = pool.raw_primary_store();
@@ -11161,7 +11200,7 @@ mod tests {
         let (engine, td) = temp_fs();
         let check_volume = |fs: &PoolDatasetOwner, name: &str| {
             let id = fs.dataset_catalog().lookup(name).expect("cataloged named volume");
-            let reference = *fs.store.dataset_root(id).expect("typed volume root");
+            let reference = fs.store.dataset_root(id).expect("typed volume root");
             assert_eq!(reference.dataset_id, id);
             assert_eq!(reference.kind, tidefs_pool_runtime::DatasetRootKind::Volume);
             let volume = fs.store.open_volume(name).expect("open named volume");
@@ -11587,8 +11626,10 @@ mod tests {
         // Change just the mounted record, leaving the published authority intact.
         let set_generation = |update: fn(u64) -> u64| {
             let mut owner = engine.fs.borrow_mut();
-            let record = owner.filesystem.state.snapshots.get_mut(b"saved".as_slice()).unwrap();
+            let snapshots = &mut owner.filesystem.state.snapshots;
+            let mut record = snapshots.get(b"saved".as_slice()).unwrap().clone();
             record.created_at_generation = update(record.created_at_generation);
+            snapshots.insert(record.name.clone(), record);
         };
         set_generation(|generation| generation + 1);
         let responses = [prune(1), prune(0)];
@@ -16529,6 +16570,25 @@ mod tests {
             Errno::ENOENT
         );
         assert_eq!(engine.release(&fh).unwrap_err(), Errno::EBADF);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn abandoned_last_release_is_settled_by_the_departing_owner() {
+        let (engine, _td) = temp_fs();
+        engine.fs.borrow_mut().stop_background_scheduler();
+        let root = engine.get_root_inode(&ctx()).unwrap();
+        let (attr, first) = engine.create(root, b"closing", 0o644, 0, &ctx()).unwrap();
+        let second = engine.open(attr.inode_id, 0, &ctx()).unwrap();
+        engine.unlink(root, b"closing", &ctx()).unwrap();
+        engine.abandon_release(&first).unwrap();
+        assert!(!engine.fs.departing_orphans.lock().unwrap().contains(&attr.inode_id));
+        assert_eq!(engine.getattr(attr.inode_id, Some(&second), &ctx()).unwrap().posix.nlink, 0);
+        engine.abandon_release(&second).unwrap();
+        assert!(engine.fs.departing_orphans.lock().unwrap().contains(&attr.inode_id));
+        engine.fs.close_joined_pool(std::time::Duration::from_secs(1), false).unwrap();
+        assert!(engine.fs.borrow().get_inode_by_id(attr.inode_id).is_none());
+        assert!(engine.fs.departing_orphans.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -23574,7 +23634,7 @@ mod tests {
             let mut fs = engine.fs.borrow_mut();
             fs.stop_background_scheduler();
             fs.sync_all().unwrap();
-            *fs.store.dataset_root(dataset_id).unwrap()
+            fs.store.dataset_root(dataset_id).unwrap()
         };
         assert_eq!(
             engine.setxattr(inode, ACCESS, &oversized, 0, &ctx),
@@ -23584,7 +23644,7 @@ mod tests {
         {
             let mut fs = engine.fs.borrow_mut();
             fs.sync_all().unwrap();
-            assert_eq!(fs.store.dataset_root(dataset_id), Some(&selected));
+            assert_eq!(fs.store.dataset_root(dataset_id), Some(selected));
             fs.recovery_policy = crate::RecoveryPolicy::ReadOnly;
         }
         drop(engine);
@@ -23592,7 +23652,7 @@ mod tests {
         let reopened = VfsLocalFileSystem::new(PoolDatasetOwner::open(dir.path()).unwrap());
         assert_eq!(
             reopened.fs.borrow().store.dataset_root(dataset_id),
-            Some(&selected)
+            Some(selected)
         );
         assert_eq!(reopened.getxattr(inode, ACCESS, &ctx).unwrap(), at_limit);
         for count in [16, 17] {

@@ -27,7 +27,7 @@ tidefs-space-accounting = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
-tidefs-local-object-store = { workspace = true, features = ["ingest-test-fixture"] }
+tidefs-local-object-store = { workspace = true, features = ["ingest-test-fixture", "host-claim-fixture"] }
 
 [lints]
 workspace = true

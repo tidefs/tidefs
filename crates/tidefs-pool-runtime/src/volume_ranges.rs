@@ -93,6 +93,70 @@ pub(super) struct DirtyLeaf {
     pub edits: std::collections::BTreeMap<u16, Option<Box<[u8]>>>,
 }
 
+/// Requested edits only; reads wholly outside a dirty interval stay clean.
+pub(super) fn read_edits(dirty: Option<&DirtyLeaf>, within: usize, len: usize)
+    -> impl Iterator<Item = u16> + '_
+{
+    let blocks = (within / BLOCK) as u16..((within + len) / BLOCK) as u16;
+    dirty.into_iter().flat_map(move |leaf| leaf.edits.range(blocks.clone()).map(|(&block, _)| block))
+}
+
+/// A leaf's admitted base, if present, outranks a newly resolved mapping.
+/// The same borrowed edit set masks ordinary and detached payload reads.
+#[derive(Clone, Copy)]
+pub(super) struct LeafView<'a> {
+    base: &'a [Span],
+    dirty: Option<&'a DirtyLeaf>,
+}
+
+impl<'a> LeafView<'a> {
+    pub fn new(base: &'a [Span], dirty: Option<&'a DirtyLeaf>) -> Self {
+        Self { base: dirty.map_or(base, |leaf| leaf.base.as_slice()), dirty }
+    }
+
+    pub fn clean(self, within: usize, len: usize) -> impl Iterator<Item = Span> + Clone + 'a {
+        let end = within + len;
+        let lo = within / BLOCK;
+        let hi = end / BLOCK;
+        super::overlapping_volume_spans(self.base, within, end).iter().flat_map(move |&span| {
+            let left = lo.max(usize::from(span.start));
+            let right = hi.min(usize::from(span.end()));
+            let edits = self.dirty.into_iter().flat_map(move |leaf| {
+                leaf.edits.range(left as u16..right as u16).map(|(&block, _)| {
+                    let block = usize::from(block);
+                    block..block + 1
+                })
+            });
+            super::read_view::uncovered(left..right, edits)
+                .map(move |gap| span.slice(gap.start as u16, gap.end as u16))
+        })
+    }
+
+    /// The output was zeroed and only the clean slices could have been
+    /// populated. An unmapped edit therefore needs no payload or copy.
+    pub fn supply(self, within: usize, output: &mut [u8]) {
+        let Some(leaf) = self.dirty else { return; };
+        let start = (within / BLOCK) as u16;
+        let end = start + (output.len() / BLOCK) as u16;
+        for (&block, edit) in leaf.edits.range(start..end) {
+            if let Some(bytes) = edit {
+                let at = usize::from(block - start) * BLOCK;
+                output[at..at + BLOCK].copy_from_slice(bytes);
+            }
+        }
+    }
+}
+
+/// Both hosted and immutable reads select the same requested, uncovered
+/// pieces. The caller owns its envelope and any format-specific admission.
+pub(super) fn clean_read_spans<'a>([left, right]: [LeafView<'a>; 2], within: usize, len: usize)
+    -> impl Iterator<Item = (Span, usize)> + 'a
+{
+    let first = len.min(super::VOLUME_CHUNK_SIZE - within);
+    left.clean(within, first).map(|span| (span, 0))
+        .chain(right.clean(0, len - first).map(|span| (span, super::VOLUME_CHUNK_SIZE)))
+}
+
 impl DirtyLeaf {
     pub fn contains_base(&self, block: u16) -> bool {
         self.base

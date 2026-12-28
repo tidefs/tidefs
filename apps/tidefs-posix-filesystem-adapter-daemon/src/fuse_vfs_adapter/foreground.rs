@@ -2,10 +2,12 @@
 //! Native session reply custody. This table is not an executor. Only the
 //! FUSE session mutates it; member and CPU work use the import's host slots.
 use super::*;
+use tidefs_local_filesystem::file_order::{Dispatch, FileIntent, NamespaceIntent, SyncStage};
 use std::time::Instant;
 use std::os::fd::BorrowedFd;
-use tidefs_local_filesystem::{HostedClose, HostedClosePoll, HostedClosePost, HostedStep, HostedSync};
-use tidefs_local_object_store::host_io::{CheckpointTurn, Image, ParkedImage, MAX_IMAGE};
+use tidefs_local_filesystem::{FileBoundary, FileRequirement, HostedClose, HostedClosePoll, HostedClosePost, HostedStep, HostedSync};
+use tidefs_local_object_store::pool::transactions::CheckpointTurn;
+use tidefs_local_object_store::host_io::{Image, ParkedImage, MAX_IMAGE};
 use tidefs_vfs_engine::FlushEffect;
 use tidefs_local_filesystem::{HostedRead, HostedReadPoll, HostedReadPost, SharedPoolDatasetOwner};
 use tidefs_local_object_store::host_io::{Completion, HostIo, Lane, Pending, ReadResultSpace};
@@ -327,7 +329,19 @@ impl Read {
     fn cancel(&mut self, errno: Errno) {
         if let Some(ReadWork::Posted(work)) = &mut self.work { work.cancel(); }
         self.fill = None;
-        if let Some(reply) = self.reply.take() { reply.reply_errno(errno); }
+        if let Some(reply) = self.reply.take() {
+            // Withdrawal can remove the join fd. Drive custody once even
+            // if no completion arrived for that reply.
+            self.retry = Some(Instant::now());
+            reply.reply_errno(errno);
+        }
+    }
+
+    fn shared_deadline(&self, now: Instant) -> Option<Instant> {
+        match &self.work {
+            Some(ReadWork::Posted(work)) => work.shared_deadline(now),
+            _ => None,
+        }
     }
 
     fn expire(&mut self) {
@@ -431,7 +445,8 @@ impl Read {
             Ok(HostedReadPoll::Ready(data))
         } else {
             match owner.post_hosted_read(host, b.handle.inode_id, key, self.plan.offset, self.plan.size as usize) {
-                Ok(HostedReadPost::Pending(posted)) => {
+                Ok(HostedReadPost::Pending(mut posted)) => {
+                    posted.set_deadline(self.started + DEADLINE);
                     if posted.readiness().is_none() { self.retry = Some(Instant::now() + RETRY); }
                     self.work = Some(ReadWork::Posted(posted));
                     return false;
@@ -470,7 +485,7 @@ impl Read {
                 self.guarded = true;
                 // A sampled idle bit cannot exclude a sibling's new cut.
                 // Compatibility reads keep the same turn through fallback.
-                let Some(_turn) = host.try_checkpoint() else {
+                let Some(_turn) = host.transactions().try_checkpoint() else {
                     self.retry = Some(Instant::now() + RETRY);
                     return false;
                 };
@@ -490,19 +505,23 @@ impl Read {
             }
             Ok(HostedReadPoll::Ready(data)) => {
                 if self.reply.is_none() { return true; }
-                if !data.cacheable() { self.fill = None; }
-                if !data.bytes().is_empty() {
-                    match Access::begin(owner, adapter, b.ino, self.atime) {
-                        Ok(Some(access)) => access.finish(adapter, b.ino),
-                        Ok(None) => (),
-                        Err(Errno::EBUSY) => {
-                            self.work = Some(ReadWork::Deliver(data));
-                            self.retry = Some(Instant::now() + RETRY);
-                            return false;
-                        }
-                        Err(errno) => { self.cancel(errno); return true; }
+                let access = Access::begin(owner, adapter, b.ino, self.atime && !data.bytes().is_empty())
+                    .and_then(|access| {
+                        if access.is_none() { owner.check_hosted_reply()?; }
+                        Ok(access)
+                    });
+                match access {
+                    Ok(Some(access)) => access.finish(adapter, b.ino),
+                    Ok(None) => (),
+                    Err(Errno::EBUSY) => {
+                        self.work = Some(ReadWork::Deliver(data));
+                        self.retry = Some(Instant::now() + RETRY);
+                        return false;
                     }
-                    if let Some((ticket, plan, window)) = self.fill.take() {
+                    Err(errno) => { self.cancel(errno); return true; }
+                }
+                if let Some((ticket, plan, window)) = self.fill.take() {
+                    if !data.bytes().is_empty() && data.cacheable() {
                         FuseVfsAdapter::install_read_fill(ticket, plan, window, Some(data.visible_size()), data.bytes());
                     }
                 }
@@ -615,7 +634,7 @@ impl Seal {
             Self::Start | Self::Blocked => {
                 live?;
                 if matches!(self, Self::Blocked) && owner.host_io().is_some_and(|host| {
-                    !host.lost() && (host.installing() || host.checkpoint_active() || host.refill_requested() || host.commit_requested())
+                    !host.lost() && host.transactions().quiescing()
                 }) {
                     // Do not repeatedly encode and drop the same paid image
                     // while waiting for an earlier selector on another mount.
@@ -689,8 +708,7 @@ impl SyncReply {
 /// Keep the same captured cache boundary and final reply across both
 /// seals, including a synchronous write that already changed the inode.
 struct FileBarrier {
-    datasync: bool,
-    sibling_declined: bool,
+    requirement: FileRequirement,
     seal: Seal,
     dirty: Option<FileSyncDirtyBoundary>,
     checkpoint: Option<HostedSync>,
@@ -699,63 +717,49 @@ struct FileBarrier {
 
 impl FileBarrier {
     fn new(datasync: bool, reply: SyncReply) -> Self {
-        Self { datasync, sibling_declined: false, seal: Seal::Start, dirty: None,
+        Self { requirement: FileRequirement::new(datasync), seal: Seal::Start, dirty: None,
             checkpoint: None, reply: Some(reply) }
     }
 
-    fn post(&mut self, owner: &SharedPoolDatasetOwner, host: &HostIo, adapter: &FuseVfsAdapter,
-        b: Binding, ctx: &RequestCtx) -> Result<HostedStep<HostedSync>, Errno>
+    fn post(&mut self, owner: &SharedPoolDatasetOwner, adapter: &FuseVfsAdapter,
+        b: Binding, ctx: &RequestCtx, held: Option<InodeId>) -> Result<HostedStep<HostedSync>, Errno>
     {
-        // A read-only carrier on a writable import still has to validate
-        // the handle and session fence, but owns no dirty projection.
+        let datasync = self.requirement.datasync();
         if adapter.read_only {
-            adapter.dispatch_fsync_file(ctx, b.ino, b.fh, self.datasync)?;
+            if held.is_some() { return Ok(HostedStep::Busy); }
+            adapter.dispatch_fsync_file(ctx, b.ino, b.fh, datasync)?;
             return Ok(HostedStep::Complete);
         }
-        let Some(turn) = host.try_checkpoint() else {
-            if self.sibling_declined || self.datasync || self.dirty.is_none()
-                || !matches!(self.seal, Seal::Joined(_)) || !host.installing() || host.checkpoint_active()
-            { return Ok(HostedStep::Busy); }
-            // No general flush under a sibling cut: this route requires a
-            // local, already materialized handle with no block mirror.
-            let _guard = adapter.write_cache_reconciliation.lock(b.ino);
-            let local = adapter.engine.lock().unwrap().local_file_barrier(&b.handle)?;
-            if local && adapter.block_volume.lock().is_ok_and(|volume| volume.is_none()) {
-                if let Some(step) = owner.post_sibling_file_sync(b.handle.inode_id)? { return Ok(step); }
+        if held.is_some() {
+            match b.current(adapter) {
+                Err(Errno::EAGAIN) => return Ok(HostedStep::Busy),
+                result => result?,
             }
-            self.sibling_declined = true;
-            return Ok(HostedStep::Busy);
-        };
-        let snapshot = self.dirty.as_ref().ok_or(Errno::EIO)?;
+        }
         let _guard = adapter.write_cache_reconciliation.lock(b.ino);
         let local = adapter.engine.lock().unwrap().local_file_barrier(&b.handle)?;
-        if !local {
-            adapter.sync_file_boundary(ctx, &b.handle, self.datasync,
-                self.dirty.take().expect("captured file projection"))?;
-            return Ok(HostedStep::Complete);
-        }
-        adapter.prepare_file_sync_barrier(ctx, &b.handle, snapshot)?;
-        owner.post_file_sync(b.handle.inode_id, self.datasync, turn)
-    }
-
-    // Only propose a checkpoint. Do not enter the ordinary seal path,
-    // even on refusal: the earlier FLUSH still owns its member transfer.
-    fn before_install(&mut self, owner: &SharedPoolDatasetOwner, adapter: &FuseVfsAdapter,
-        b: Binding, held: InodeId) -> Result<Option<HostedStep<HostedSync>>, Errno>
-    {
-        if adapter.read_only { return Ok(None); }
-        match b.current(adapter) {
-            Err(Errno::EAGAIN) => return Ok(Some(HostedStep::Busy)),
-            result => result?,
-        }
-        let _guard = adapter.write_cache_reconciliation.lock(b.ino);
-        if !adapter.engine.lock().unwrap().local_file_barrier(&b.handle)?
-            || adapter.block_volume.lock().map_err(|_| Errno::EIO)?.is_some()
-        { return Ok(None); }
-        // The guard covers both issue and capture. Issuing cannot join or
-        // reply. Do not start adapter writeback on a clean refusal or Busy.
-        let step = owner.post_before_file_close(b.handle.inode_id, held);
-        if matches!(step, Ok(Some(HostedStep::Pending(_))) | Err(_)) {
+        let mirror = adapter.block_volume.lock().map_err(|_| Errno::EIO)?.is_some();
+        let independent = local && !mirror && matches!(&self.reply, Some(SyncReply::File(_)));
+        let state = match held {
+            Some(earlier) => FileBoundary::BeforeClose(earlier),
+            None if matches!(self.seal, Seal::Joined(_)) => FileBoundary::Materialized,
+            None => FileBoundary::Guarded,
+        };
+        let step = self.requirement.post(owner, b.handle.inode_id, state, independent, || {
+            let snapshot = self.dirty.as_ref().ok_or(Errno::EIO)?;
+            if local {
+                // A plain local sync has no adapter prerequisite. The
+                // mounted owner chooses how to materialize its dependencies.
+                if mirror { adapter.prepare_file_sync_barrier(ctx, &b.handle, snapshot)?; }
+            } else {
+                adapter.sync_file_boundary(ctx, &b.handle, datasync,
+                    self.dirty.take().expect("captured file projection"))?;
+            }
+            Ok(local)
+        });
+        // Keep the receiver's cache fence through both issue and capture.
+        // A pre-effect refusal has not consumed a dirty boundary.
+        if held.is_some() && matches!(step, Ok(HostedStep::Pending(_)) | Err(_)) {
             self.dirty = Some(adapter.capture_file_sync_dirty(b.handle.inode_id));
         }
         step
@@ -771,14 +775,15 @@ impl FileBarrier {
         self.seal.advance(owner, adapter, b, expired, retry).map_err(crate::fuse_flush_fsync::flush_errno)
     }
 
-    fn advance(&mut self, owner: &SharedPoolDatasetOwner, host: &HostIo, adapter: &FuseVfsAdapter,
+    fn advance(&mut self, owner: &SharedPoolDatasetOwner, adapter: &FuseVfsAdapter,
         b: Binding, ctx: &RequestCtx, expired: bool, retry: &mut Option<Instant>) -> Result<bool, Errno>
     {
+        if expired {
+            self.checkpoint.take();
+            self.seal = Seal::Failed(Errno::EIO);
+            return Err(Errno::EIO);
+        }
         if let Some(work) = &mut self.checkpoint {
-            if expired {
-                self.checkpoint.take();
-                return Err(Errno::EIO);
-            }
             match work.collect()? {
                 HostedStep::Pending(()) => return Ok(false),
                 HostedStep::Complete => return b.current(adapter).map(|()| true),
@@ -788,7 +793,7 @@ impl FileBarrier {
             if !self.seal_file(owner, adapter, b, expired, retry)? {
                 return Ok(false);
             }
-            match self.post(owner, host, adapter, b, ctx)? {
+            match self.post(owner, adapter, b, ctx, None)? {
                 HostedStep::Complete => return Ok(true),
                 HostedStep::Pending(work) => { self.checkpoint = Some(work); return Ok(false); }
                 HostedStep::Busy => (),
@@ -798,15 +803,22 @@ impl FileBarrier {
         Ok(false)
     }
 
-    fn finish(&mut self, adapter: &FuseVfsAdapter, ino: u64, elapsed: Duration, result: Result<(), Errno>) {
+    fn finish(&mut self, adapter: &FuseVfsAdapter, ino: u64, elapsed: Duration, result: Result<(), Errno>) -> Result<(), Errno> {
         let result = if let Some(snapshot) = self.dirty.take() {
             let _guard = adapter.write_cache_reconciliation.lock(ino);
-            adapter.finish_file_sync_dirty(snapshot, self.datasync, result)
+            adapter.finish_file_sync_dirty(snapshot, self.requirement.datasync(), result)
         } else { result };
-        if self.datasync { crate::observability::HIST_FDATASYNC.record(elapsed); }
+        if self.requirement.datasync() { crate::observability::HIST_FDATASYNC.record(elapsed); }
         else { crate::observability::HIST_FSYNC.record(elapsed); }
         self.reply.take().expect("owned barrier reply").complete(adapter, ino, elapsed, result);
+        result
     }
+}
+
+// A stop owns the terminal outcomes collected while returning custody.
+// A previously rejected request (e.g. CREATE/EEXIST) is not teardown debt.
+fn report_stop_error(stop: &mut Option<Result<(), Errno>>, result: Result<(), Errno>) {
+    if matches!(stop, Some(Ok(()))) && result.is_err() { *stop = Some(result); }
 }
 
 enum EditKind {
@@ -826,11 +838,28 @@ struct Edit {
     kind: EditKind,
     // Queue age is measured from `started`. A returned immutable body
     // still owes a distinct, bounded turn to publish it.
-    reaped_at: Option<Instant>,
 }
 
 impl Edit {
-    fn deadline(&self) -> Instant { self.reaped_at.unwrap_or(self.started) + DEADLINE }
+    fn intent(&self) -> FileIntent<'_> {
+        match &self.kind {
+            EditKind::Write(write) if !write.requires_cut => FileIntent::Buffered,
+            EditKind::Flush { seal, .. } => FileIntent::Close(match seal {
+                Seal::Posted(job) => Some(job), _ => None,
+            }),
+            EditKind::Sync(barrier) => FileIntent::Sync(match &barrier.checkpoint {
+                Some(job) => SyncStage::Pending(job),
+                None if !matches!(&barrier.reply, Some(SyncReply::File(_))) => SyncStage::Ordered,
+                None if matches!(barrier.seal, Seal::Start) && barrier.requirement.may_propose()
+                    && barrier.dirty.is_none() => SyncStage::Fresh,
+                None if matches!(barrier.seal, Seal::Start | Seal::Posted(_)) => SyncStage::Prepare,
+                None => SyncStage::Ordered,
+            }),
+            _ => FileIntent::Exclusive,
+        }
+    }
+
+    fn deadline(&self) -> Instant { self.started + DEADLINE }
 
     fn install_readiness(&self) -> Option<BorrowedFd<'_>> {
         match &self.kind {
@@ -853,7 +882,6 @@ impl Edit {
         if job.install_readiness().is_none() { return; }
         match job.reap_install() {
             Ok(true) => {
-                self.reaped_at.get_or_insert(now);
                 self.retry = None;
             }
             Ok(false) if !expired => (),
@@ -892,7 +920,9 @@ impl Edit {
     }
 
     fn advance(&mut self, owner: &SharedPoolDatasetOwner, host: &HostIo,
-        adapter: &mut FuseVfsAdapter, shutdown: bool, ordered: bool) -> bool
+        adapter: &mut FuseVfsAdapter, shutdown: bool, ordered: bool,
+        stop: &mut Option<Result<(), Errno>>,
+    ) -> bool
     {
         let target = self.target;
         self.retry = None;
@@ -907,7 +937,14 @@ impl Edit {
                     if let Some(Input::Posted(mut work)) = write.input.take() {
                         let _ = work.poll();
                     }
-                    write.cancel(Errno::EIO);
+                    let errno = if host.lost() || write.prior.is_some() {
+                        Errno::EIO
+                    } else {
+                        // This WRITE never entered semantic admission.
+                        Errno::EAGAIN
+                    };
+                    if errno != Errno::EAGAIN { report_stop_error(stop, Err(errno)); }
+                    write.cancel(errno);
                     return true;
                 }
                 match write.prepare(host) {
@@ -922,7 +959,7 @@ impl Edit {
                 }
                 // Never re-enter the semantic WRITE while driving an
                 // earlier pressure cut, or drop that cut on INTERRUPT.
-                if write.prior.is_some() || (ordered && write.reply.is_some() && !host.commit_requested()) {
+                if write.prior.is_some() || (ordered && write.reply.is_some()) {
                     match owner.drive_unattended_close(&mut write.prior) {
                         Ok(HostedStep::Complete) => (),
                         Ok(HostedStep::Busy) => {
@@ -930,7 +967,7 @@ impl Edit {
                             return false;
                         }
                         Ok(HostedStep::Pending(())) => return false,
-                        Err(errno) => { write.cancel(errno); return true; }
+                        Err(errno) => { report_stop_error(stop, Err(errno)); write.cancel(errno); return true; }
                     }
                 }
                 if write.reply.is_none() { return true; }
@@ -943,30 +980,23 @@ impl Edit {
                     }
                     Err(errno) => { write.cancel(errno); return true; }
                 }
-                if host.commit_requested() {
-                    self.retry = Some(Instant::now() + RETRY);
-                    return false;
-                }
-                if (host.installing() || host.checkpoint_active()) && !write.requires_cut {
-                    let append = write.flags.write & FUSE_WRITE_CACHE == 0
-                        && (write.flags.request_open | target.flags()) & libc::O_APPEND as u32 != 0;
-                    match owner.hosted_growth_ready(InodeId::new(target.ino()), write.offset.max(0) as u64, append, write.length) {
-                        Ok(true) => {}
-                        Ok(false) => {
-                            self.retry = Some(Instant::now() + RETRY);
-                            return false;
-                        }
-                        Err(errno) => { write.cancel(errno); return true; }
-                    }
-                }
-                let _turn = if write.requires_cut && write.reply.is_some() {
-                    let Some(turn) = host.try_checkpoint() else {
+                let append = write.flags.write & FUSE_WRITE_CACHE == 0
+                    && (write.flags.request_open | target.flags()) & libc::O_APPEND as u32 != 0;
+                let applied = match owner.apply_hosted_write(InodeId::new(target.ino()),
+                    write.offset.max(0) as u64, append, write.length, write.requires_cut,
+                    || write.apply(adapter, target, &self.ctx)) {
+                    Ok(Some(result)) => result,
+                    Ok(None) => {
                         self.retry = Some(Instant::now() + RETRY);
                         return false;
-                    };
-                    Some(turn)
-                } else { None };
-                match write.apply(adapter, target, &self.ctx) {
+                    }
+                    Err(errno) => { write.cancel(errno); return true; }
+                };
+                match applied {
+                    Ok(WriteCompletion::Unconsumed) => {
+                        self.retry = Some(Instant::now() + RETRY);
+                        return false;
+                    }
                     Ok(WriteCompletion::Written(n)) => if let Some(reply) = write.reply.take() { reply.written(n); },
                     Ok(WriteCompletion::Barrier { written, datasync }) => {
                         let reply = write.reply.take().expect("accepted synchronous write");
@@ -984,7 +1014,7 @@ impl Edit {
             }
             EditKind::TemporaryFlush { lock_owner, reply } => {
                 let result = if expired { Err(Errno::EIO) } else {
-                    let Some(_turn) = host.try_checkpoint() else {
+                    let Some(_turn) = host.transactions().try_checkpoint() else {
                         self.retry = Some(Instant::now() + RETRY);
                         return false;
                     };
@@ -995,6 +1025,7 @@ impl Edit {
                         adapter.dispatch_flush(&self.ctx, target.ino(), target.fh(), *lock_owner)
                     })
                 };
+                report_stop_error(stop, result);
                 reply_empty_ok_or_errno(reply.take().expect("owned writeback FLUSH"), result);
             }
             EditKind::Flush { seal, reply } => {
@@ -1006,7 +1037,7 @@ impl Edit {
                         Seal::Joined(effect) => Self::settle_close(adapter, b, &self.ctx, Ok(*effect)),
                         Seal::Guarded if adapter.read_only => adapter.dispatch_flush(&self.ctx, b.ino, b.fh, b.lock_owner),
                         Seal::Guarded => {
-                            let Some(_turn) = host.try_checkpoint() else {
+                            let Some(_turn) = host.transactions().try_checkpoint() else {
                                 self.retry = Some(Instant::now() + RETRY);
                                 return false;
                             };
@@ -1017,6 +1048,7 @@ impl Edit {
                 };
                 crate::observability::HIST_FLUSH.record(self.started.elapsed());
                 if let Err(errno) = result { crate::observability::FuseErrorCode::from_errno(errno, "flush", b.ino).emit(); }
+                report_stop_error(stop, result);
                 reply_empty_ok_or_errno(reply.take().expect("owned FLUSH"), result);
             }
             EditKind::Sync(barrier) => {
@@ -1030,12 +1062,12 @@ impl Edit {
                     }
                     return false;
                 }
-                let result = match barrier.advance(owner, host, adapter, b, &self.ctx, expired, &mut self.retry) {
+                let result = match barrier.advance(owner, adapter, b, &self.ctx, expired, &mut self.retry) {
                     Ok(false) => return false,
                     Ok(true) => Ok(()),
                     Err(errno) => Err(errno),
                 };
-                barrier.finish(adapter, b.ino, self.started.elapsed(), result);
+                report_stop_error(stop, barrier.finish(adapter, b.ino, self.started.elapsed(), result));
             }
             EditKind::Release { flags, lock_owner, flush, reply } => {
                 // Validate before consuming either table entry. A failed
@@ -1046,6 +1078,7 @@ impl Edit {
                 ) {
                     Ok(linked) => linked,
                     Err(errno) => {
+                        report_stop_error(stop, Err(errno));
                         reply_empty_ok_or_errno(reply.take().expect("owned RELEASE"), Err(errno));
                         return true;
                     }
@@ -1058,7 +1091,7 @@ impl Edit {
                 } else if adapter.read_only {
                     ReleaseDuty::ReadOnly
                 } else {
-                    turn = host.try_checkpoint();
+                    turn = host.transactions().try_checkpoint();
                     if turn.is_none() {
                         self.retry = Some(Instant::now() + RETRY);
                         return false;
@@ -1071,6 +1104,7 @@ impl Edit {
                 };
                 let result = adapter.release_with_duty(target.ino(), target.fh(), *flags, *lock_owner, *flush, duty);
                 drop(turn);
+                report_stop_error(stop, result);
                 reply_empty_ok_or_errno(reply.take().expect("owned RELEASE"), result);
             }
         }
@@ -1086,6 +1120,16 @@ enum Boundary {
     Directory { ino: u64, fh: u64, datasync: bool, ctx: RequestCtx },
     ReleaseDirectory { fh: u64 },
     Filesystem(RequestCtx),
+}
+
+impl Boundary {
+    fn intent(&self) -> NamespaceIntent<'_> {
+        match self {
+            Self::Rename(edit) => NamespaceIntent::Rename(edit),
+            Self::Metadata(edit) => NamespaceIntent::Metadata(edit),
+            _ => NamespaceIntent::Barrier,
+        }
+    }
 }
 
 // Keep only the front cut's projection. A directory cannot be released
@@ -1157,7 +1201,7 @@ impl CutProgress {
         host: &HostIo, adapter: &mut FuseVfsAdapter, expired: bool, reserved: Option<CheckpointTurn>,
     ) -> Result<HostedStep, Errno> {
         if let Boundary::ReleaseDirectory { fh } = boundary {
-            let _turn = if adapter.read_only { None } else { host.try_checkpoint() };
+            let _turn = if adapter.read_only { None } else { host.transactions().try_checkpoint() };
             if !adapter.read_only && !expired && _turn.is_none() { return Ok(HostedStep::Busy); }
             return adapter.dispatch_releasedir(*fh).map(|()| HostedStep::Complete);
         }
@@ -1173,7 +1217,7 @@ impl CutProgress {
         }
         // The first attempt inherits preflight custody. A drain or an
         // owner-lock miss may yield it; later attempts must buy a new turn.
-        let Some(turn) = reserved.or_else(|| host.try_checkpoint()) else { return Ok(HostedStep::Busy); };
+        let Some(turn) = reserved.or_else(|| host.transactions().try_checkpoint()) else { return Ok(HostedStep::Busy); };
         if matches!(boundary, Boundary::Rename(_) | Boundary::Metadata(_)) {
             let post = match boundary {
                 Boundary::Rename(edit) => owner.post_rename(Arc::clone(edit), turn)?,
@@ -1247,12 +1291,14 @@ pub(super) struct Requests {
     cuts: std::collections::VecDeque<Cut>,
     progress: CutProgress,
     incoming: Option<Incoming>,
+    stop_result: Option<Result<(), Errno>>,
 }
 
 impl Requests {
     pub(super) fn for_owner(owner: &SharedPoolDatasetOwner) -> Option<Self> {
         Some(Self { owner: owner.clone(), host: owner.host_io()?.clone(),
-            reads: Vec::new(), edits: Vec::new(), cuts: Default::default(), progress: CutProgress::default(), incoming: None })
+            reads: Vec::new(), edits: Vec::new(), cuts: Default::default(), progress: CutProgress::default(),
+            incoming: None, stop_result: None })
     }
 
     pub(super) fn ready(&self, queue: fuser::NativeQueue) -> bool {
@@ -1269,7 +1315,7 @@ impl Requests {
         debug_assert!(self.incoming.is_none());
         self.incoming = match queue {
             NativeQueue::Write => self.host.park_image().map(Incoming::Write),
-            NativeQueue::Mutation if writable => self.host.try_checkpoint().map(Incoming::Mutation),
+            NativeQueue::Mutation if writable => self.host.transactions().try_checkpoint().map(Incoming::Mutation),
             _ => return true,
         };
         // A fenced import must still deliver its error and permit teardown.
@@ -1280,121 +1326,65 @@ impl Requests {
 
     pub(super) fn defer_mutations(&self, read_only: bool) -> bool {
         !self.host.lost() && (!self.edits.is_empty() || !self.cuts.is_empty() || (!read_only
-            && (self.host.checkpoint_active() || self.host.installing() || self.host.refill_requested() || self.host.commit_requested())))
+            && self.host.transactions().quiescing()))
     }
 
     pub(super) fn reading(&self, fh: u64) -> bool {
         self.reads.iter().any(|read| read.binding.fh == fh)
     }
 
-    fn ordered(&self, index: usize) -> bool {
+    fn dispatch(&self, index: usize) -> Dispatch {
         let job = &self.edits[index];
-        if self.edits[..index].iter().any(|prior| prior.target.ino() == job.target.ino()) { return false; }
-        if self.cuts.iter().any(|cut| index >= cut.before && match &cut.boundary {
-            Boundary::Rename(edit) => edit.source.inode_id.get() == job.target.ino()
-                || edit.target.is_some_and(|row| row.inode_id.get() == job.target.ino()),
-            Boundary::Metadata(edit) => edit.affects(job.target.ino()),
-            _ => false,
-        }) { return false; }
-        if matches!(job.kind, EditKind::Write(Write { requires_cut: false, .. })) {
-            let inode = InodeId::new(job.target.ino());
-            return !self.progress.projection.as_ref().is_some_and(|cut| cut.covers(job.target.ino()))
-                && !self.progress.checkpoint.as_ref().is_some_and(|work| work.draining(inode))
-                // A disjoint file sync may already be draining this
-                // inode's *older* dirty bytes, even from a later slot.
-                && !self.edits.iter().any(|edit| {
-                    matches!(&edit.kind, EditKind::Sync(FileBarrier { checkpoint: Some(work), .. }) if work.draining(inode))
-                });
+        if matches!(job.kind, EditKind::Release { .. }) && self.reading(job.target.fh()) {
+            return Dispatch::Wait;
         }
-        // A successor close can transfer a disjoint immutable body while
-        // the first selector owns the barrier. Never let a younger close
-        // get ahead of an unsealed cut or its own inode. Only the owner
-        // can authorize this transfer; dependent and guarded paths park.
-        if matches!(job.kind, EditKind::Flush { .. }) && self.host.checkpoint_active() {
-            let behind = self.cuts.iter().filter(|cut| index >= cut.before).count();
-            if behind > 1 || (behind == 1 && !self.progress.checkpoint.as_ref().is_some_and(HostedSync::selecting)) {
-                return false;
-            }
-            return self.edits[..index].iter().all(|prior| match &prior.kind {
-                EditKind::Sync(FileBarrier { checkpoint, .. }) => checkpoint.as_ref().is_some_and(HostedSync::selecting),
-                _ => true,
-            });
-        }
-        if self.cuts.front().is_some_and(|cut| index >= cut.before) { return false; }
-        if matches!(job.kind, EditKind::Sync(_)) {
-            // Only the owner can issue a cut before a posted FLUSH. Once
-            // issued, its collector must keep running even if the earlier
-            // WRITE completes and can no longer be polled for readiness.
-            if matches!(&job.kind, EditKind::Sync(FileBarrier { checkpoint: Some(_), .. })) { return true; }
-            // These writes have not been accepted by the filesystem.
-            // Synchronous/direct/writeback requests do not qualify. The
-            // inode and namespace guards above also apply to this cut.
-            // Accepted bytes are still ordered by the owner's dependency
-            // set, not by whether their FUSE reply has been consumed.
-            return self.edits[..index].iter().all(|edit| {
-                matches!(edit.kind, EditKind::Write(Write { requires_cut: false, .. }))
-            });
-        }
-        if self.edits[..index].iter().any(|prior| matches!(prior.kind, EditKind::Sync(_))) { return false; }
-        !matches!(job.kind, EditKind::Release { .. }) || !self.reading(job.target.fh())
-    }
-
-    fn prior_install(&self, index: usize) -> Option<InodeId> {
-        let [first] = &self.edits[..index] else { return None; };
-        let job = &self.edits[index];
-        if first.target.ino() == job.target.ino() || self.cuts.front().is_some_and(|cut| index >= cut.before)
-            || !matches!(first.kind, EditKind::Flush { .. }) || first.install_readiness().is_none()
-            || !matches!(&job.kind, EditKind::Sync(FileBarrier {
-                datasync: false, sibling_declined: false, checkpoint: None, dirty: None,
-                reply: Some(SyncReply::File(_)), seal: Seal::Start,
-            })) { return None; }
-        Some(InodeId::new(first.target.ino()))
+        let inode = InodeId::new(job.target.ino());
+        self.owner.order_file(inode, job.intent(),
+            self.edits[..index].iter().map(|edit| (InodeId::new(edit.target.ino()), edit.intent())),
+            self.cuts.iter().take_while(|cut| index >= cut.before).map(|cut| cut.boundary.intent()),
+            self.progress.checkpoint.as_ref(),
+            self.progress.projection.as_ref().is_some_and(|projection| projection.covers(inode.get())))
     }
 
     fn advance_edit(&mut self, adapter: &mut FuseVfsAdapter, index: usize, collecting: bool) -> bool {
-        let ordered = self.ordered(index);
-        if ordered || (collecting && self.edits[index].preparing()) || self.can_preseal(index) {
-            return self.edits[index].advance(&self.owner, &self.host, adapter, false, ordered);
+        let job = &self.edits[index];
+        if self.host.lost() || Instant::now() >= job.deadline() {
+            // Failure must not run a mutation. RELEASE still owns binding
+            // cleanup, but may not remove an older job's live handle.
+            if self.release_has_live_predecessor(index) { return false; }
+            return self.edits[index].advance(&self.owner, &self.host, adapter, true, true, &mut self.stop_result);
         }
-        let Some(held) = self.prior_install(index) else { return false; };
+        let dispatch = self.dispatch(index);
+        let held = match dispatch {
+            Dispatch::ProposeBefore(held) => held,
+            Dispatch::Wait if !collecting || !self.edits[index].preparing() => return false,
+            _ => return self.edits[index].advance(&self.owner, &self.host, adapter, false,
+                dispatch == Dispatch::Apply, &mut self.stop_result),
+        };
         let job = &mut self.edits[index];
         let expired = self.host.lost() || Instant::now() >= job.deadline();
         let EditKind::Sync(barrier) = &mut job.kind else { unreachable!() };
         job.retry = None;
         let step = if expired { Err(Errno::EIO) } else {
-            barrier.before_install(&self.owner, adapter, job.target.handle(), held)
+            barrier.post(&self.owner, adapter, job.target.handle(), &job.ctx, Some(held))
         };
         match step {
-            Ok(Some(HostedStep::Pending(work))) => barrier.checkpoint = Some(work),
-            Ok(Some(HostedStep::Busy)) => job.retry = Some(Instant::now() + RETRY),
-            Ok(None) => barrier.sibling_declined = true,
-            Ok(Some(HostedStep::Complete)) => unreachable!("ready prefix requires both barriers"),
+            Ok(HostedStep::Pending(work)) => barrier.checkpoint = Some(work),
+            Ok(HostedStep::Busy) => job.retry = Some(Instant::now() + RETRY),
+            Ok(HostedStep::Complete) => unreachable!("ready prefix requires both barriers"),
             Err(errno) => {
-                barrier.finish(adapter, job.target.ino(), job.started.elapsed(), Err(errno));
+                let result = barrier.finish(adapter, job.target.ino(), job.started.elapsed(), Err(errno));
+                report_stop_error(&mut self.stop_result, result);
                 return true;
             }
         }
         false
     }
 
-    // A direct FSYNC/FDATASYNC can fund the same install as FLUSH, but
-    // only across a *single* already-frozen local predecessor. Removing
-    // that predecessor makes this request ordered even if the global
-    // checkpoint bit changes. Never stack speculative file barriers.
-    fn can_preseal(&self, index: usize) -> bool {
+    fn release_has_live_predecessor(&self, index: usize) -> bool {
         let job = &self.edits[index];
-        if !matches!(&job.kind, EditKind::Sync(FileBarrier {
-            seal: Seal::Start | Seal::Posted(_), checkpoint: None, reply: Some(SyncReply::File(_)), ..
-        })) || !self.host.checkpoint_active() { return false; }
-        let mut earlier = self.cuts.iter().take_while(|cut| index >= cut.before);
-        if let Some(cut) = earlier.next() {
-            return index == 0 && earlier.next().is_none()
-                && !matches!(&cut.boundary, Boundary::Rename(_) | Boundary::Metadata(_))
-                && self.progress.checkpoint.as_ref().is_some_and(HostedSync::selecting);
-        }
-        let [prior] = &self.edits[..index] else { return false; };
-        prior.target.ino() != job.target.ino() && matches!(&prior.kind,
-            EditKind::Sync(FileBarrier { checkpoint: Some(work), .. }) if work.selecting())
+        matches!(&job.kind, EditKind::Release { .. }) && (self.reading(job.target.fh())
+            || self.edits[..index].iter().any(|older| older.target.fh() == job.target.fh()))
     }
 
     fn cut(&mut self, unique: u64, boundary: Boundary, reply: ReplyEmpty) {
@@ -1406,13 +1396,7 @@ impl Requests {
     // killpriv and on every inode whose rename is still provisional.
     pub(super) fn editing_attributes(&self, ino: u64) -> bool {
         self.edits.iter().any(|edit| edit.target.ino() == ino)
-            || self.cuts.iter().any(|cut| match &cut.boundary {
-                Boundary::Rename(edit) => edit.source.inode_id.get() == ino
-                    || edit.target.is_some_and(|binding| binding.inode_id.get() == ino)
-                    || edit.old_parent.get() == ino || edit.new_parent.get() == ino,
-                Boundary::Metadata(edit) => edit.affects(ino),
-                _ => false,
-            })
+            || self.cuts.iter().any(|cut| cut.boundary.intent().touches(InodeId::new(ino)))
     }
 
     pub(super) fn provisional_metadata(&self) -> bool {
@@ -1467,6 +1451,8 @@ impl Requests {
             Some(Incoming::Write(_)) => unreachable!("WRITE uses the file edit queue"),
             None => None,
         };
+        let owed_barrier = self.progress.checkpoint.is_some() || self.progress.projection.is_some()
+            || matches!(&next.boundary, Boundary::Directory { .. } | Boundary::Filesystem(_) | Boundary::ReleaseDirectory { .. });
         let result = match self.progress.advance(&next.boundary, &self.owner, &self.host, adapter, expired, reserved) {
             Ok(HostedStep::Pending(())) => return,
             Ok(HostedStep::Busy) => {
@@ -1481,6 +1467,7 @@ impl Requests {
             Some(dirty) => dirty.finish(adapter, result),
             None => result,
         };
+        if owed_barrier { report_stop_error(&mut self.stop_result, result); }
         let cut = self.cuts.pop_front().expect("settled checkpoint cut");
         match (cut.boundary, cut.reply) {
             (Boundary::Rename(edit), CutReply::Empty(reply)) => adapter.finish_hosted_rename(&edit, result, reply),
@@ -1545,21 +1532,27 @@ impl Requests {
                 else { wake_at(Instant::now()); }
             } else { wake_at(Instant::now()); }
         }
+        let now = Instant::now();
         for (slot, job) in sources.read.iter_mut().zip(&self.reads) {
-            wake_at(job.started + DEADLINE);
+            let original = job.started + DEADLINE;
+            if job.reply.is_none() && now >= original {
+                wake_at(job.shared_deadline(now).unwrap_or(now));
+            } else {
+                wake_at(original);
+            }
             if let Some(when) = job.retry { wake_at(when); }
             else if let Some(window) = &job.window {
                 *slot = window.pending.as_ref().map(Pending::readiness);
             } else { *slot = job.work.as_ref().and_then(ReadWork::readiness); }
         }
         for (i, job) in self.edits.iter().enumerate() {
+            if Instant::now() >= job.deadline() && self.release_has_live_predecessor(i) { continue; }
+            wake_at(job.deadline());
             if let Some(fd) = job.install_readiness() {
                 sources.write[i] = Some(fd);
-                wake_at(job.deadline());
                 continue;
             }
-            if !job.preparing() && !self.ordered(i) && !self.can_preseal(i) && self.prior_install(i).is_none() { continue; }
-            wake_at(job.deadline());
+            if !job.preparing() && self.dispatch(i) == Dispatch::Wait { continue; }
             if let Some(when) = job.retry { wake_at(when); }
             else if let Some(fd) = job.source() { sources.write[i] = Some(fd); }
             else { wake_at(Instant::now()); }
@@ -1589,7 +1582,8 @@ impl Requests {
         false
     }
 
-    pub(super) fn stop(mut self, adapter: &mut FuseVfsAdapter) -> SharedPoolDatasetOwner {
+    pub(super) fn stop(mut self, adapter: &mut FuseVfsAdapter) -> (SharedPoolDatasetOwner, Result<(), Errno>) {
+        self.stop_result = Some(Ok(()));
         for job in &mut self.reads { job.cancel(Errno::EINTR); }
         // No more borrowed frames. Quiesce requests which already passed
         // to the provider, preserving same-handle and checkpoint ordering.
@@ -1602,13 +1596,24 @@ impl Requests {
                 // Dropping outstanding provider custody fences the import.
                 // Still retire lock owners and terminal reply obligations.
                 self.reads.clear();
-                for job in &mut self.edits { job.advance(&self.owner, &self.host, adapter, true, true); }
-                while !self.cuts.is_empty() { self.finish_cut(adapter, true); }
+                // Drop each older terminal before retiring a later handle.
+                // No posted body can outlive the RELEASE that returns it.
+                while !self.edits.is_empty() || !self.cuts.is_empty() {
+                    if self.cuts.front().is_some_and(|cut| cut.before == 0) || self.edits.is_empty() {
+                        self.finish_cut(adapter, true);
+                        continue;
+                    }
+                    let mut job = self.edits.remove(0);
+                    if !job.advance(&self.owner, &self.host, adapter, true, true, &mut self.stop_result) {
+                        report_stop_error(&mut self.stop_result, Err(Errno::EIO));
+                    }
+                    for cut in &mut self.cuts { cut.before = cut.before.saturating_sub(1); }
+                }
                 break;
             }
             std::thread::sleep(RETRY);
         }
-        self.owner
+        (self.owner, self.stop_result.expect("stop initialized terminal result"))
     }
 
     pub(super) fn collect(&mut self, adapter: &mut FuseVfsAdapter, ready: fuser::CompletionReady) {
@@ -1618,15 +1623,20 @@ impl Requests {
         self.reads.retain_mut(|job| {
             let signalled = read & 1 != 0;
             read >>= 1;
-            if now.duration_since(job.started) >= DEADLINE {
-                job.expire();
-                return false;
-            }
             if self.host.lost() {
                 job.cancel(Errno::EIO);
                 return false;
             }
-            let due = job.retry.is_some_and(|at| now >= at);
+            let mut detach = false;
+            if now.duration_since(job.started) >= DEADLINE {
+                if job.shared_deadline(now).is_none() {
+                    job.expire();
+                    return false;
+                }
+                detach = job.reply.is_some();
+                if detach { job.cancel(Errno::EIO); }
+            }
+            let due = detach || job.retry.is_some_and(|at| now >= at);
             !(signalled || due) || !job.collect(&self.owner, &self.host, adapter)
         });
         // Keep readiness indices stable even when earlier jobs complete.
@@ -1722,17 +1732,21 @@ impl Requests {
                     _activity: PendingFixedRead::start(Arc::clone(&adapter.page_cache), false),
                     _timer: timer.take().expect("FUSE read timer") });
             }
-            HostedReadPost::Ready(data) if data.bytes().is_empty() || !atime => {
-                if data.cacheable() && !data.bytes().is_empty() {
+            HostedReadPost::Ready(data) if (data.bytes().is_empty() || !atime)
+                && self.owner.check_hosted_reply().is_ok() => {
+                if !data.bytes().is_empty() {
                     if let Some(ticket) = fill.take() {
-                        FuseVfsAdapter::install_read_fill(ticket, plan, window, Some(data.visible_size()), data.bytes());
+                        if data.cacheable() {
+                            FuseVfsAdapter::install_read_fill(ticket, plan, window, Some(data.visible_size()), data.bytes());
+                        }
                     }
                 }
                 reply.take().expect("owned FUSE read").data(data.bytes());
             }
             post => {
                 let (work, retry) = match post {
-                    HostedReadPost::Pending(work) => {
+                    HostedReadPost::Pending(mut work) => {
+                        work.set_deadline(started + DEADLINE);
                         let retry = work.readiness().is_none().then_some(started + RETRY);
                         (Some(ReadWork::Posted(work)), retry)
                     }
@@ -1783,7 +1797,7 @@ impl Requests {
             Ok((target, input, requires_cut, charge))
         })();
         match result {
-            Ok((target, input, requires_cut, charge)) => self.edits.push(Edit { unique, reaped_at: None, target, ctx, started, retry: None,
+            Ok((target, input, requires_cut, charge)) => self.edits.push(Edit { unique, target, ctx, started, retry: None,
                 kind: EditKind::Write(Write { offset, flags, requires_cut, length: data.len() as u64, reply: Some(reply),
                     expected: *blake3::hash(data).as_bytes(), input: Some(input), prior: None, _charge: charge }) }),
             Err(errno) => {
@@ -1805,7 +1819,7 @@ impl Requests {
             Target::Handle(_) => EditKind::Flush { seal: Seal::Start, reply: Some(reply) },
             Target::Writeback { .. } => EditKind::TemporaryFlush { lock_owner, reply: Some(reply) },
         };
-        self.start_edit(adapter, Edit { unique, reaped_at: None, target, ctx, started, retry: None, kind });
+        self.start_edit(adapter, Edit { unique, target, ctx, started, retry: None, kind });
     }
 
     pub(super) fn start_sync(&mut self, adapter: &mut FuseVfsAdapter, unique: u64,
@@ -1815,7 +1829,7 @@ impl Requests {
             Ok(binding) => binding,
             Err(errno) => return reply.reply_errno(errno),
         };
-        self.start_edit(adapter, Edit { unique, reaped_at: None, target: Target::Handle(binding), ctx, started, retry: None,
+        self.start_edit(adapter, Edit { unique, target: Target::Handle(binding), ctx, started, retry: None,
             kind: EditKind::Sync(FileBarrier::new(datasync, SyncReply::File(reply))) });
     }
 
@@ -1843,7 +1857,7 @@ impl Requests {
             }
         }
         match Target::close(adapter, ino, fh, lock_owner.unwrap_or(0), &ctx) {
-            Ok(target) => self.start_edit(adapter, Edit { unique, reaped_at: None, target, ctx, started: Instant::now(), retry: None,
+            Ok(target) => self.start_edit(adapter, Edit { unique, target, ctx, started: Instant::now(), retry: None,
                 kind: EditKind::Release { flags, lock_owner, flush, reply: Some(reply) } }),
             Err(errno) => reply.reply_errno(errno),
         }

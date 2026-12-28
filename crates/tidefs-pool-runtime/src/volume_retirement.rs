@@ -56,7 +56,7 @@ fn release_protection(runtime: &PoolRuntime, key_limit: usize) -> Result<Option<
         protected.add_roots(&runtime.pool, &runtime.root, false)?;
         protected.nominate(canonical_pool_root_key())?;
         let mut removable_plans = BTreeSet::new();
-        for cursor in &runtime.root.volume_reclaim_cursors {
+        for cursor in runtime.root.volume_reclaim_cursors.iter() {
             // The same scan can support successive cursor publications.
             // Root/reader protection stays fixed, but a cursor can finish
             // between turns. Check completion at the point of retirement.
@@ -99,10 +99,29 @@ pub(super) fn resume_bounded_release(runtime: &mut PoolRuntime, limit: usize) ->
 pub(super) fn resume_protected_release(
     runtime: &mut PoolRuntime, limit: usize, protection: &ReleaseProtection,
 ) -> Result<usize> {
+    if !runtime.has_mounted_volume_reclaim_work() { return Ok(0); }
+    let floor = runtime.held_administrative_payload_bytes()?;
+    select_release_step(runtime, limit, protection, floor, CursorCut::Quiet(std::marker::PhantomData))
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn resume_private_release(runtime: &mut PoolRuntime, turn: &tidefs_local_object_store::pool::transactions::CheckpointTurn,
+    limit: usize, floor: u64) -> Result<usize> {
+    if limit == 0 { return Ok(0); }
+    let Some(protection) = release_protection(runtime, MOUNTED_RELEASE_SCAN_LIMIT)? else { return Ok(0); };
+    select_release_step(runtime, limit, &protection, floor, CursorCut::Private(turn))
+}
+
+enum CursorCut<'a> {
+    Quiet(std::marker::PhantomData<&'a ()>),
+    #[cfg(target_os = "linux")]
+    Private(&'a tidefs_local_object_store::pool::transactions::CheckpointTurn),
+}
+
+fn select_release_step(runtime: &mut PoolRuntime, limit: usize, protection: &ReleaseProtection,
+    credit: u64, cut: CursorCut<'_>) -> Result<usize> {
     let limit = limit.min(16);
-    if limit == 0 || !runtime.has_mounted_volume_reclaim_work() {
-        return Ok(0);
-    }
+    if limit == 0 { return Ok(0); }
     // The selected root bounds the cursor list. Charge each full plan read,
     // even if its first key parks. Finish at most one publication per turn.
     let mut budget = MOUNTED_RELEASE_SCAN_LIMIT as u64;
@@ -145,18 +164,30 @@ pub(super) fn resume_protected_release(
         };
         let mut next = runtime.root.clone();
         if complete {
-            next.volume_reclaim_cursors.remove(index);
+            std::sync::Arc::make_mut(&mut next.volume_reclaim_cursors).remove(index);
         } else {
-            next.volume_reclaim_cursors[index].next_index += advanced as u64;
+            std::sync::Arc::make_mut(&mut next.volume_reclaim_cursors)[index].next_index += advanced as u64;
         }
         next.generation = next_generation(next.generation)?;
         runtime.validate_root_publication(&next)?;
-        let credit = runtime.held_administrative_payload_bytes()?;
         next.member_next_records = runtime.pool.raw_member_next_records();
-        let root_len = encode_pool_root(&next).len();
+        let root_len = next.encoded_len();
         let checkpoint_floor = runtime.protect_root_growth(credit, root_len)?;
         let plan_matches = |bytes: &[u8]| !complete || blake3::hash(bytes).as_bytes() == &cursor.plan.digest;
-        if !keys.is_empty()
+        #[cfg(target_os = "linux")]
+        let _read_exclusion = if let CursorCut::Private(turn) = &cut {
+            let Some(exclusion) = runtime.pool.hold_private_cursor_reads(turn)? else { return Ok(0); };
+            if !runtime.pool.try_retire_private_cursor(&exclusion, &keys, plan_matches, root_len, checkpoint_floor)? {
+                return Ok(0);
+            }
+            if turn.publication_host().is_none() {
+                if keys.is_empty() { return Ok(0); }
+                runtime.publication_requires_reopen = true;
+                return Err(PoolRuntimeError::PublicationRequiresReopen);
+            }
+            Some(exclusion)
+        } else { None };
+        if matches!(cut, CursorCut::Quiet(_)) && !keys.is_empty()
             && !runtime.pool.try_retire_before_checkpoint(&keys, plan_matches, &[], root_len, checkpoint_floor)?
         {
             if runtime.pool.has_complete_raw_retirement_erasure() {
@@ -173,7 +204,7 @@ pub(super) fn resume_protected_release(
                 // dependency; an interrupted removal can retry from absence.
                 keys.clone()
             };
-            let expected = *blake3::hash(&encode_pool_root(&runtime.root)).as_bytes();
+            let expected = runtime.selected_canonical_predecessor_digest()?;
             let demand = checkpoint_floor.checked_add(runtime.pool.data_object_append_cost(root_len as u64)?)
                 .ok_or(StoreError::NoSpace)?;
             if !runtime.pool.checkpoint_released_volume_pairs(&candidates, expected, demand, plan_matches)?
@@ -244,10 +275,11 @@ pub(super) fn checkpoint(
     if !runtime.pool.has_single_raw_checkpoint_inventory() && !named_mirror {
         return runtime.pool.checkpoint_one_raw_member_online_with_retirement(latest, files, permits_file_payload).map_err(Into::into);
     }
+    if runtime.root.generation == 0 { return Ok((0, Vec::new())); }
     // Named history gets one semantic scan at a frontier; later bounded
     // file batches can advance without consuming the named nominations.
     if !ordinary_due {
-        let expected = *blake3::hash(&encode_pool_root(&runtime.root)).as_bytes();
+        let expected = runtime.selected_canonical_predecessor_digest()?;
         return runtime.pool.checkpoint_raw_preserving_named_history(expected, latest, files, permits_file_payload).map_err(Into::into);
     }
     let root_birth_limit = if caller == CheckpointCaller::OfflineRollback {
@@ -274,7 +306,7 @@ pub(super) fn checkpoint(
         Ok(Some(report)) => Ok(report),
         Ok(None) | Err(VolumeRetirementScanError::Deferred) if named_mirror => Ok((0, Vec::new())),
         Ok(None) | Err(VolumeRetirementScanError::Deferred) => {
-            let expected = *blake3::hash(&encode_pool_root(&runtime.root)).as_bytes();
+            let expected = runtime.selected_canonical_predecessor_digest()?;
             runtime.pool.checkpoint_raw_preserving_named_history(expected, latest, files, permits_file_payload).map_err(Into::into)
         }
         Err(VolumeRetirementScanError::Untrusted(error)) => Err(error),
@@ -309,7 +341,7 @@ pub(super) fn retire_exported_named_history_overflow(runtime: &mut PoolRuntime) 
 pub(super) fn retire_named_on_writable_reopen(runtime: &mut PoolRuntime) -> Result<()> {
     if runtime.pool.has_complete_raw_protection_mirror() {
         let file_floor = runtime.volume_write_file_floor()?;
-        let root = *blake3::hash(&encode_pool_root(&runtime.root)).as_bytes();
+        let root = runtime.selected_canonical_predecessor_digest()?;
         if runtime.pool.resume_raw_mirror_reopen_tail(root, file_floor)? {
             return Ok(());
         }
@@ -337,7 +369,7 @@ pub(super) fn retire_named_on_writable_reopen(runtime: &mut PoolRuntime) -> Resu
     if runtime.pool.raw_idle_consolidation_due(RawRepack::Idle) {
         let floor = runtime.volume_write_file_floor()?;
         if runtime.pool.raw_data_append_credit()?.is_some_and(|credit| credit >= floor) {
-            let expected = *blake3::hash(&encode_pool_root(&runtime.root)).as_bytes();
+            let expected = runtime.selected_canonical_predecessor_digest()?;
             runtime.pool.consolidate_idle_raw_window(expected, RawRepack::Idle)?;
         }
     }
@@ -387,7 +419,7 @@ pub(super) fn verify_omissions_unreachable(
         }
         drop(pins);
         let mut remaining = MAX_GRAPH_KEYS as u64;
-        for cursor in &runtime.root.volume_reclaim_cursors {
+        for cursor in runtime.root.volume_reclaim_cursors.iter() {
             if cursor.next_index < cursor.candidate_count {
                 remaining = remaining.checked_sub(cursor.candidate_count)
                     .ok_or(VolumeRetirementScanError::Deferred)?;
@@ -419,6 +451,7 @@ fn select(
     files: &[ObjectKey],
     permits_file_payload: &mut impl FnMut(ObjectKey, &[u8]) -> bool,
 ) -> RetirementScanResult<Option<(u64, Vec<ObjectKey>)>> {
+    if runtime.root.generation == 0 { return Ok(None); }
     let mut protected = DatasetRetirementGraph::new(MAX_GRAPH_KEYS);
     protected.add_roots(&runtime.pool, &runtime.root, false)?;
     // The owner serializes pin creation and advancement. Concurrent drops
@@ -459,7 +492,7 @@ fn select(
     // retaining a key. The detached keys have no such future root.
     let mut unowned: BTreeSet<_> = held.keys.difference(&protected.keys).copied().collect();
     let mut remaining_plan_keys = MAX_GRAPH_KEYS as u64;
-    for cursor in &runtime.root.volume_reclaim_cursors {
+    for cursor in runtime.root.volume_reclaim_cursors.iter() {
         protected.nominate(cursor.plan.object_key)?;
         // A separate durable lifecycle still owns this plan. Charge the
         // whole plan before reading it, including already handed-off rows.
@@ -509,7 +542,7 @@ fn select(
     let mut historical = DatasetRetirementGraph::new(MAX_GRAPH_KEYS);
     historical.reclaim_digests = mirror.then(BTreeMap::new);
     let held = if mirror { runtime.held_administrative_payload_bytes()? } else { 0 };
-    let expected = *blake3::hash(&encode_pool_root(&runtime.root)).as_bytes();
+    let expected = runtime.selected_canonical_predecessor_digest()?;
     let generation = runtime.root.generation;
     let selection = runtime.pool.begin_raw_named_retirement_with_pressure(
         root_birth_limit,
@@ -634,7 +667,7 @@ impl DatasetRetirementGraph {
     }
 
     fn add_roots(&mut self, pool: &Pool, root: &CanonicalPoolRoot, historical: bool) -> RetirementScanResult<()> {
-        for (&id, &digest) in &root.filesystem_reclaim_indexes {
+        for (&id, &digest) in root.filesystem_reclaim_indexes.iter() {
             let key = filesystem_reclaim_index_key(id, &digest);
             let Some(index) = self.metadata(pool, key, digest, historical)? else {
                 continue;
@@ -648,7 +681,7 @@ impl DatasetRetirementGraph {
                 if let Some(digests) = &mut self.reclaim_digests { digests.insert(key, *digest); }
             }
         }
-        for r in root.dataset_roots.values().copied() {
+        for r in root.dataset_roots.values() {
             match r.kind {
                 DatasetRootKind::Filesystem => {
                     // Neither file objects nor their lifecycle belong to this scan.

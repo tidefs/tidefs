@@ -87,7 +87,7 @@ pub(crate) fn initial_state_for_dataset(dataset_id: DatasetId) -> FileSystemStat
         generation: 1,
         inodes: Arc::new(inodes),
         directories: Arc::new(directories),
-        snapshots: BTreeMap::new(),
+        snapshots: Default::default(),
         dirty_content: BTreeSet::new(),
         dirty_inodes: BTreeSet::new(),
         dirty_dirs: BTreeSet::new(),
@@ -385,7 +385,7 @@ pub(crate) fn load_latest_committed_state_pool(
                 check_crash_hook(CrashInjectionPoint::RecoveryAfterReplay);
                 if count > 0 {
                     let transaction_id =
-                        next_mounted_commit_transaction_id(state.generation, selected_root)?;
+                        next_mounted_commit_transaction_id(state.snapshots.transaction_floor(state.generation)?, selected_root)?;
                     persist_state_with_pool_at_transaction(
                         pool,
                         &state,
@@ -545,7 +545,7 @@ pub(crate) fn recover_canonical_committed_state_for_dataset(
         check_crash_hook(CrashInjectionPoint::RecoveryAfterReplay);
         if count > 0 {
             let transaction_id =
-                next_mounted_commit_transaction_id(state.generation, &summary)?;
+                next_mounted_commit_transaction_id(state.snapshots.transaction_floor(state.generation)?, &summary)?;
             let publication = if let Some(folded) = folded {
                 crate::persistence::persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
                     runtime,
@@ -1913,6 +1913,15 @@ pub(crate) enum ReclaimEdge {
     Visited,
 }
 
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ReclaimPage {
+    transaction: u64,
+    index: usize,
+    authenticating: bool,
+    pub(crate) key: ObjectKey,
+}
+
 impl CanonicalReclaimWalk {
     pub(crate) fn begin(
         pool: &Pool,
@@ -1946,42 +1955,65 @@ impl CanonicalReclaimWalk {
         {
             return Self::begin(pool, keyspace, summary, key, keys);
         }
-        let root = root_commit_from_summary(summary);
-        let (authentication, _, marker) =
-            read_transaction_envelope_head(&root, key, keyspace, |part, key| {
-                read_pool_transaction_envelope_part(pool, part, key)
-            })?;
-        let Some((len, pages)) = manifest_page_keys(
-            keyspace, root.transaction_id, &marker, Some(root.manifest_entry_count),
-        )? else {
-            return Err(FileSystemError::CorruptState {
-                reason: "paged reclaim requires a manifest page marker",
-            });
-        };
-        let paged = Box::new(PagedReclaimManifest::new(len, pages, authentication.manifest_digest));
-        let walk = Self { root, keyspace, entries: Vec::new().into_iter(), paged: Some(paged) };
+        let walk = Self::open_head(summary, keyspace, key, |part, key| {
+            read_pool_transaction_envelope_part(pool, part, key)
+        })?;
         walk.protect_envelope(keys);
         Ok(walk)
     }
 
-    pub(crate) fn from_inline_envelope(
+    fn open_head(summary: &CommittedRootSummary, keyspace: FilesystemObjectKeyspace,
+        key: RootAuthenticationKey,
+        read: impl FnMut(TransactionEnvelopePart, ObjectKey) -> Result<Option<Vec<u8>>>,
+    ) -> Result<Self> {
+        let root = root_commit_from_summary(summary);
+        let (authentication, _, bytes) = read_transaction_envelope_head(&root, key, keyspace, read)?;
+        if manifest_requires_pages(root.manifest_entry_count) {
+            let Some((len, pages)) = manifest_page_keys(
+                keyspace, root.transaction_id, &bytes, Some(root.manifest_entry_count),
+            )? else {
+                return Err(FileSystemError::CorruptState { reason: "paged reclaim requires a manifest page marker" });
+            };
+            let paged = Box::new(PagedReclaimManifest::new(len, pages, authentication.manifest_digest));
+            return Ok(Self { root, keyspace, entries: Vec::new().into_iter(), paged: Some(paged) });
+        }
+        if !bytes.starts_with(&TRANSACTION_MANIFEST_MAGIC) {
+            return Err(FileSystemError::CorruptState { reason: "invalid inline reclaim manifest" });
+        }
+        let manifest = validate_root_transaction_manifest_bytes(&root, &authentication, &bytes)?;
+        Ok(Self { root, keyspace, entries: manifest.entries.into_iter(), paged: None })
+    }
+
+    pub(crate) fn from_envelope(
         summary: &CommittedRootSummary, keyspace: FilesystemObjectKeyspace,
         key: RootAuthenticationKey, [superblock, manifest]: [Vec<u8>; 2],
-    ) -> Option<Self> {
-        if !manifest.starts_with(&TRANSACTION_MANIFEST_MAGIC) {
-            return None;
-        }
-        let root = root_commit_from_summary(summary);
+    ) -> Result<Self> {
         let mut superblock = Some(superblock);
         let mut manifest = Some(manifest);
-        let (_, manifest, _) = read_authenticated_transaction_envelope(&root, key, keyspace, |part, _| {
+        Self::open_head(summary, keyspace, key, |part, _| {
             Ok(match part {
                 TransactionEnvelopePart::Superblock => superblock.take(),
                 TransactionEnvelopePart::Manifest => manifest.take(),
                 TransactionEnvelopePart::Page => None,
             })
-        }).ok()?;
-        Some(Self { root, keyspace, entries: manifest.entries.into_iter(), paged: None })
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn request_page(&self) -> Option<ReclaimPage> {
+        let (index, authenticating, key) = self.paged.as_ref()?.request()?;
+        Some(ReclaimPage { transaction: self.root.transaction_id, index, authenticating, key })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn observe_page(&mut self, request: ReclaimPage, bytes: Vec<u8>,
+        keys: &mut HashSet<ObjectKey>) -> Result<()> {
+        if self.request_page() != Some(request) { return Ok(()); }
+        let paged = self.paged.as_mut().expect("matched paged reclaim");
+        if let Some(key) = paged.read_next(&self.root, |key| Ok((key == request.key).then_some(bytes)))? {
+            keys.insert(key);
+        }
+        Ok(())
     }
 
     pub(crate) fn protect_envelope(&self, keys: &mut HashSet<ObjectKey>) {
@@ -5501,11 +5533,37 @@ fn manifest_namespace_rows(
     Ok((inode_rows, directory_keys))
 }
 
+pub(crate) fn checkpoint_snapshot_rows_match(
+    expected: &crate::snapshot_table::Snapshots,
+    manifest: &TransactionManifestRecord,
+    keyspace: FilesystemObjectKeyspace,
+    mut read: impl FnMut(ObjectKey) -> Result<Option<Vec<u8>>>,
+) -> Result<bool> {
+    let mut matched = std::collections::BTreeSet::new();
+    for row in &manifest.entries {
+        if row.role != TransactionManifestObjectRole::TransactionSnapshotCatalogEntry { continue; }
+        let bytes = read(row.object_key)?.ok_or(FileSystemError::CorruptState {
+            reason: "authenticated checkpoint is missing a snapshot record",
+        })?;
+        if checksum64(&bytes) != row.checksum {
+            return Err(FileSystemError::CorruptState { reason: "authenticated checkpoint snapshot checksum differs" });
+        }
+        let record = decode_snapshot_record(&bytes)?;
+        if row.object_key != keyspace.transaction_snapshot(manifest.transaction_id, &record.name)
+            || !matched.insert(record.name.clone())
+        {
+            return Err(FileSystemError::CorruptState { reason: "authenticated checkpoint has an invalid snapshot row" });
+        }
+        if expected.get(&record.name) != Some(&record) { return Ok(false); }
+    }
+    Ok(matched.len() == expected.len())
+}
+
 fn manifest_snapshot_records(
     metadata: MetadataSource<'_>,
     entries: &[TransactionManifestEntry],
-) -> Result<BTreeMap<Vec<u8>, SnapshotRecord>> {
-    let mut snapshots = BTreeMap::new();
+) -> Result<crate::snapshot_table::Snapshots> {
+    let mut snapshots = crate::snapshot_table::Snapshots::default();
     for entry in entries {
         if entry.role != TransactionManifestObjectRole::TransactionSnapshotCatalogEntry {
             continue;
@@ -5684,7 +5742,7 @@ fn load_state_from_superblock_with_content_validation(
     let dirty_extent_maps = BTreeSet::new();
     let mut snapshots = match manifest_entries {
         Some(entries) => manifest_snapshot_records(metadata, entries)?,
-        None => BTreeMap::new(),
+        None => Default::default(),
     };
     if manifest_entries.is_none() {
         if let Some(cg_id) = transaction_id {
@@ -6742,7 +6800,7 @@ mod mounted_pool_audit_retention_tests {
             let runtime = fs.pool_runtime();
             let snapshot_id = runtime.dataset_catalog().lookup("root@retain-older-root").unwrap();
             let snapshot = runtime.load_snapshot_root(snapshot_id).unwrap().source_reference;
-            let selected = *runtime.dataset_root(dataset_id).unwrap();
+            let selected = runtime.dataset_root(dataset_id).unwrap();
             assert_ne!(snapshot, selected);
             (snapshot, snapshot_id, old_content, selected, new_content)
         };
@@ -6769,7 +6827,7 @@ mod mounted_pool_audit_retention_tests {
             None, None, &options, RecoveryPolicy::ReadOnly,
         ).expect("inspect the original Pool selection after refusal");
         let runtime = PoolRuntime::open(pool).unwrap();
-        assert_eq!(runtime.dataset_root(dataset_id), Some(&selected));
+        assert_eq!(runtime.dataset_root(dataset_id), Some(selected));
         assert_eq!(runtime.load_snapshot_root(snapshot_id).unwrap().source_reference, snapshot);
         assert!(runtime.pool().get_with_current_receipt(DeviceIoClass::Data, old_content).unwrap().is_some());
     }
@@ -6959,13 +7017,13 @@ mod cross_device_quorum_tests {
         let (expected, root) = {
             let mut fs = open(RecoveryPolicy::default());
             assert!(fs.pool_runtime().pool().has_complete_raw_protection_mirror());
-            let before = *fs.pool_runtime().dataset_root(dataset_id).unwrap();
+            let before = fs.pool_runtime().dataset_root(dataset_id).unwrap();
             fs.create_file(file_path, 0o644).expect("create file");
             fs.write_file(file_path, 0, file_data).expect("write file");
             fs.sync_all().expect("persist both members");
             assert_eq!(fs.read_file(file_path).unwrap(), file_data);
             let runtime = fs.pool_runtime();
-            let selected = *runtime.dataset_root(dataset_id).expect("committed typed root");
+            let selected = runtime.dataset_root(dataset_id).expect("committed typed root");
             assert_ne!(selected, before);
             let (_, root) = load_canonical_committed_state_for_dataset(runtime, dataset_id, root_key)
                 .expect("authenticate selected live root");
@@ -6978,7 +7036,7 @@ mod cross_device_quorum_tests {
         assert!(runtime.pool().has_complete_raw_protection_mirror());
         runtime.pool().verify_live_canonical_receipt_selectors()
             .expect("verify persisted selectors on both raw members");
-        assert_eq!(runtime.dataset_root(dataset_id), Some(&expected));
+        assert_eq!(runtime.dataset_root(dataset_id), Some(expected));
         assert_eq!(
             runtime.pool().read_verified_mirror_payload(expected.object_key, expected.digest)
                 .expect("both member copies of the typed root are readable"),

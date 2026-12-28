@@ -15,6 +15,7 @@ use rustix::net::{recvmsg, sendmsg, RecvAncillaryBuffer, RecvAncillaryMessage, R
     ReturnFlags, SendAncillaryBuffer, SendAncillaryMessage, SendFlags, Shutdown, shutdown};
 pub use tidefs_linux_fsverity::host_buffer::Image;
 
+mod capacity;
 mod service;
 mod barrier;
 pub(crate) use barrier::Barrier;
@@ -22,14 +23,19 @@ pub use service::serve;
 pub(crate) use service::worker_directory;
 #[cfg(test)]
 pub(crate) use service::relocate_tests::fixture as relocation_test_host;
+#[cfg(test)]
+pub(crate) use service::prefix_refusal_fixture;
 
 // HostExecutorWideAdmission: back the widest legal operation per port.
 // A port never holds a second request or a second retained completion.
 pub const MAX_IMAGE: usize = 512 * 1024;
+// One outstanding record per import, inside the existing whole-plan
+// bound. Only the single Rebalance port may transfer these larger images.
+pub(crate) const MAX_RELOCATION: usize = 8 * 1024 * 1024;
 // TIO4 READ-lane operation bit 7 fixes this independent wire bound.
 pub(crate) const MAX_WIDE_READ_IMAGE: usize = 0x102000;
 const MAX_WIDE_RECEIPT_FRAME: usize = 4096 + crate::RECORD_OVERHEAD_BYTES as usize;
-const MAX_PORTS: usize = 8;
+pub(crate) const MAX_PORTS: usize = 8;
 const REQUEST: usize = 40;
 const REPLY: usize = 48;
 // Full singleton selection and mirrored handoff must be understood
@@ -160,37 +166,36 @@ struct Import {
     read_results: AtomicU64,
     read_scratch: AtomicU64,
     wide_read: AtomicBool,
-    file_assemblies: AtomicU64,
-    forced: AtomicU64,
-    final_drains: AtomicU64,
     retained_inputs: AtomicU64,
-    publication: AtomicU64,
-    refill: std::sync::OnceLock<Refill>,
+    transactions: crate::pool::transactions::Gate,
     budget: WorkerBudget,
+    _capacity: Vec<File>,
+}
+
+// Use only before exposing a registration or at idle retirement, with
+// admission excluded. Even a non-Barrier endpoint can fail separately.
+fn endpoints_open(ports: &[Vec<Port>; LANES.len()]) -> io::Result<bool> {
+    for port in ports.iter().flatten() {
+        if !idle_endpoint_open(port)? { return Ok(false); }
+    }
+    Ok(true)
+}
+
+fn idle_endpoint_open(port: &Port) -> io::Result<bool> {
+    let timeout = Timespec { tv_sec: 0, tv_nsec: 0 };
+    // Nothing has been submitted on this sequence. A readable or failed
+    // endpoint cannot back a new publication, even one that would decline.
+    let mut probe = [PollFd::new(&port.socket, PollFlags::IN)];
+    loop {
+        match poll(&mut probe, Some(&timeout)) {
+            Ok(n) => return Ok(n == 0),
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
 }
 
 impl Import {
-    // Called only during retirement while the exclusive fence lock is
-    // held. A headless owner may never have polled the liveness sentinel;
-    // a non-Barrier endpoint can also fail while the sentinel stays open.
-    fn endpoints_open(&self) -> io::Result<bool> {
-        let timeout = Timespec { tv_sec: 0, tv_nsec: 0 };
-        for port in self.ports.iter().flatten() {
-            // No offer is outstanding now. Readability (including EOF)
-            // or an error means this is not an idle live endpoint.
-            let mut probe = [PollFd::new(&port.socket, PollFlags::IN)];
-            loop {
-                match poll(&mut probe, Some(&timeout)) {
-                    Ok(0) => break,
-                    Ok(_) => return Ok(false),
-                    Err(rustix::io::Errno::INTR) => continue,
-                    Err(error) => return Err(error.into()),
-                }
-            }
-        }
-        Ok(true)
-    }
-
     // The caller holds fence.write(), excluding all sends and new grants.
     // Shutdown is a wakeup, not a drain acknowledgement. Keep the claim
     // and all per-request custody on an uncertain path.
@@ -214,6 +219,9 @@ pub struct HostIo(Arc<Import>);
 pub(crate) struct ImportKey(std::sync::Weak<Import>);
 
 impl HostIo {
+    /// A returned frame must not activate a private executor or new budget.
+    pub(crate) fn execution_budget(&self) -> &WorkerBudget { &self.0.budget }
+
     /// Primitive policy inputs: ordinary Pool debits and posted READ,
     /// WRITE and WRITE_INPUT work; counts are pressure deferrals, cold
     /// multi-window dispatches and warm multi-window dispatches.
@@ -299,14 +307,39 @@ impl Drop for Offer {
 }
 
 impl HostIo {
-    pub fn join(fence: File, cap: Option<u8>, budget: WorkerBudget) -> io::Result<Self> {
+    /// Return the original claim only for a complete pre-lend refusal.
+    pub(crate) fn join(fence: File, cap: Option<u8>, budget: WorkerBudget)
+        -> io::Result<std::ops::ControlFlow<File, Self>>
+    {
         let count = budget.limit(usize::from(cap.unwrap_or(4))).clamp(1, MAX_PORTS);
-        let (provider, ports) = service::register(count)?;
-        Ok(Self::from_registration(fence, provider, ports, budget))
+        let Some((provider, ports, capacity)) = service::register(count)? else {
+            return Ok(std::ops::ControlFlow::Break(fence));
+        };
+        Ok(std::ops::ControlFlow::Continue(Self::from_registration(fence, provider, ports, budget, capacity)))
     }
 
-    fn from_registration(fence: File, provider: i32, ports: [Vec<Port>; LANES.len()], budget: WorkerBudget) -> Self {
-        Self(Arc::new(Import { fence: RwLock::new(Some(fence)), provider, ports, lost: AtomicBool::new(false), parked: AtomicU64::new(0), read_results: AtomicU64::new(0), read_scratch: AtomicU64::new(0), wide_read: AtomicBool::new(false), file_assemblies: AtomicU64::new(0), forced: AtomicU64::new(0), final_drains: AtomicU64::new(0), retained_inputs: AtomicU64::new(0), publication: AtomicU64::new(0), refill: Default::default(), budget }))
+    fn from_registration(fence: File, provider: i32, ports: [Vec<Port>; LANES.len()], budget: WorkerBudget, capacity: Vec<File>) -> Self {
+        Self(Arc::new(Import {
+            fence: RwLock::new(Some(fence)), provider, ports, lost: AtomicBool::new(false),
+            parked: AtomicU64::new(0), read_results: AtomicU64::new(0),
+            read_scratch: AtomicU64::new(0), wide_read: AtomicBool::new(false),
+            retained_inputs: AtomicU64::new(0), transactions: Default::default(), budget, _capacity: capacity,
+        }))
+    }
+
+    /// The Pool gate lives exactly as long as this registration. A clone
+    /// for a sibling dataset or another frontend cannot create a new gate.
+    pub fn transactions(&self) -> crate::pool::transactions::Transactions<'_> {
+        crate::pool::transactions::Transactions::for_import(self)
+    }
+
+    pub(crate) fn gate(&self) -> &crate::pool::transactions::Gate { &self.0.transactions }
+    pub(crate) fn same_import(&self, other: &Self) -> bool { Arc::ptr_eq(&self.0, &other.0) }
+    pub(crate) fn write_capacity(&self) -> u64 { self.0.ports[Lane::Write as usize].len() as u64 }
+    pub(crate) fn hold_registration(&self) -> Option<impl Drop + '_> {
+        let open = self.0.fence.try_read().ok()?;
+        if self.lost() || open.is_none() { return None; }
+        Some(open)
     }
 
     /// PID from SO_PEERCRED at registration. This is diagnostic only:
@@ -370,21 +403,32 @@ impl HostIo {
     /// Only after every carrier has joined and the Pool has closed. Leave
     /// the claim locked on failure. Export needs its own exclusive flock.
     pub fn retire(&self) -> io::Result<()> {
-        let mut fence = self.0.fence.write().unwrap();
-        let drained = !self.lost()
-            && self.0.parked.load(Ordering::Acquire) == 0
-            && self.0.read_results.load(Ordering::Acquire) == 0
-            && self.0.read_scratch.load(Ordering::Acquire) == 0
-            && self.0.file_assemblies.load(Ordering::Acquire) == 0
-            && self.0.publication.load(Ordering::Acquire) & PUBLICATION_BUSY == 0
-            && !self.0.ports.iter().flatten().any(|port| port.busy.load(Ordering::Acquire));
-        let open = if drained { self.0.endpoints_open() } else { Ok(false) };
+        // Don't take the registration write lock from an existing flight.
+        // A continuation must not mistake a failed drain probe for loss.
+        // Keep admission exclusive across both samples: new file
+        // assemblies, cuts and edits must not enter this gap.
+        let _idle = self.gate().try_retire().ok_or(io::ErrorKind::WouldBlock)?;
+        if !self.transfers_idle() { return Err(io::ErrorKind::WouldBlock.into()); }
+        let mut fence = self.0.fence.try_write().map_err(|error| match error {
+            std::sync::TryLockError::WouldBlock => io::Error::from(io::ErrorKind::WouldBlock),
+            std::sync::TryLockError::Poisoned(_) => io::Error::other("host I/O claim poisoned"),
+        })?;
+        if self.lost() { return Err(io::Error::other("lost host I/O custody")); }
+        if !self.transfers_idle() { return Err(io::ErrorKind::WouldBlock.into()); }
+        let open = endpoints_open(&self.0.ports);
         self.0.revoke_ports();
         if !open? {
             return Err(io::Error::other("host I/O did not drain before export"));
         }
         fence.take();
         Ok(())
+    }
+
+    fn transfers_idle(&self) -> bool {
+        self.0.parked.load(Ordering::Acquire) == 0
+            && self.0.read_results.load(Ordering::Acquire) == 0
+            && self.0.read_scratch.load(Ordering::Acquire) == 0
+            && !self.0.ports.iter().flatten().any(|port| port.busy.load(Ordering::Acquire))
     }
 
     pub fn retain_input(&self, prepared: PreparedInput) -> Result<RetainedInput, MappedInput> {
@@ -417,19 +461,6 @@ impl HostIo {
             (n < self.input_limit()).then_some(n + 1)
         }).ok()?;
         Some(ParkedImage(self.clone()))
-    }
-
-    /// One bounded file graph per WRITE port plus the protected prefix.
-    /// A frame brought in to reconstruct a partial overwrite belongs to
-    /// this working set, not to the unrelated reader's return space.
-    pub fn reserve_file_assembly(&self) -> Option<FileAssembly> {
-        let _open = self.0.fence.try_read().ok()?;
-        if self.lost() { return None; }
-        let limit = 1 + self.0.ports[Lane::Write as usize].len() as u64;
-        self.0.file_assemblies.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-            (n < limit).then_some(n + 1)
-        }).ok()?;
-        Some(FileAssembly { host: self.clone(), waiting: false })
     }
 
     /// Temporary memory is not cache residency. Allow one fragmented 1 MiB
@@ -503,327 +534,6 @@ impl HostIo {
     }
 }
 
-// Shared between sibling datasets and block devices. A selector counts
-// even while it changes executor slots. A checkpoint cannot take a cut
-// through this gap and republish the same funded keys synchronously.
-#[must_use]
-pub struct CheckpointTurn(HostIo, u64);
-
-impl CheckpointTurn {
-    pub fn permits_follower(&self) -> bool { self.1 & PRIOR_WRITE == 0 }
-
-    pub fn belongs_to(&self, host: &HostIo) -> bool {
-        self.permits_follower() && Arc::ptr_eq(&self.0.0, &host.0)
-    }
-
-    /// Check the exact original pre-post ticket. Loss never changes its
-    /// class: callers decide fallback policy from the ticket, not liveness.
-    pub fn publication_host(&self) -> Option<&HostIo> {
-        let expected = self.1 | u64::from(!self.permits_follower());
-        (!self.0.lost() && self.0.0.publication.load(Ordering::Acquire) == expected).then_some(&self.0)
-    }
-}
-
-pub(crate) struct InstallTurn(HostIo);
-// WORK keeps ordinary installs excluded even if the caller drops HELD
-// too early. At most one unselectable range may coexist, either charged
-// before the cut or issued from its sealed successor's residual credit.
-// A volume cut across a prior file WRITE never takes a second follower.
-pub(crate) struct CheckpointCustody(HostIo, u64);
-
-const CHECKPOINT_HELD: u64 = 1 << 63;
-const CHECKPOINT_WORK: u64 = 1 << 62;
-const CHECKPOINT_FLAGS: u64 = CHECKPOINT_HELD | CHECKPOINT_WORK;
-const INSTALL_MASK: u64 = 0xff;
-const FOLLOWER_UNIT: u64 = INSTALL_MASK + 1;
-const FOLLOWER_MASK: u64 = 3 * FOLLOWER_UNIT;
-const PRIOR_WRITE: u64 = 4 * FOLLOWER_UNIT;
-const CHECKPOINT_INCREMENT: u64 = 2 * PRIOR_WRITE;
-const ACTIVITY: u64 = INSTALL_MASK | FOLLOWER_MASK;
-const PUBLICATION_BUSY: u64 = CHECKPOINT_FLAGS | PRIOR_WRITE | ACTIVITY;
-
-// A pressure notice reserves one opportunity for the existing management
-// loop. It is not a new job queue or permission to write a member. The
-// guard is owned only by that loop; shutdown disarms it before draining.
-pub type RefillWake = Arc<(std::sync::Mutex<()>, std::sync::Condvar)>;
-#[derive(Debug)]
-struct Refill {
-    // Absolute end of the short drain preference, relative to this
-    // registration. Never freeze admission behind a stopped manager.
-    state: AtomicU64,
-    start: std::time::Instant,
-    wake: RefillWake,
-}
-const OFF: u64 = 0;
-const WATCHING: u64 = 1;
-const DEFERRED: u64 = 2;
-const DRAIN_MICROS: u64 = 5_000;
-
-impl Refill {
-    fn now(&self) -> u64 { self.start.elapsed().as_micros() as u64 }
-}
-
-/// A final drain prevents a new background inventory turn. It does not
-/// reserve the selector, cancel a turn or prevent already admitted I/O.
-#[must_use]
-pub struct MaintenancePause(HostIo);
-
-impl Drop for MaintenancePause {
-    fn drop(&mut self) {
-        self.0.0.final_drains.fetch_sub(1, Ordering::Release);
-    }
-}
-
-impl HostIo {
-    pub fn pause_maintenance(&self) -> MaintenancePause {
-        // Every live pause holds an Arc to this same import, so the
-        // reference-count ceiling is reached before this counter can wrap.
-        let pause = MaintenancePause(self.clone());
-        self.0.final_drains.fetch_add(1, Ordering::AcqRel);
-        pause
-    }
-
-    pub fn maintenance_paused(&self) -> bool {
-        self.0.final_drains.load(Ordering::Acquire) != 0
-    }
-}
-
-pub struct RefillWatch(HostIo);
-
-impl RefillWatch {
-    /// A busy writer may have outlasted the last preference. Only the
-    /// manager may renew it, and only after the cooldown. Do not rely on
-    /// the next successful placement to re-arm a saturated runway.
-    pub fn retry_deferred(&self) {
-        let Some(watch) = self.0.0.refill.get() else { return; };
-        let _ = watch.state.compare_exchange(DEFERRED, watch.now().saturating_add(DRAIN_MICROS),
-            Ordering::AcqRel, Ordering::Acquire);
-    }
-}
-
-impl Drop for RefillWatch {
-    fn drop(&mut self) {
-        if let Some(watch) = self.0.0.refill.get() { watch.state.store(OFF, Ordering::Release); }
-    }
-}
-
-impl HostIo {
-    pub fn watch_refills(&self, wake: RefillWake) -> Option<RefillWatch> {
-        self.0.refill.set(Refill { state: WATCHING.into(), start: std::time::Instant::now(), wake }).ok()?;
-        Some(RefillWatch(self.clone()))
-    }
-
-    /// Only the bounded drain preference holds new physical work. Once
-    /// it expires the notice is still visible to the management loop.
-    pub fn refill_requested(&self) -> bool {
-        self.0.refill.get().is_some_and(|watch| {
-            let end = watch.state.load(Ordering::Acquire);
-            end > DEFERRED && watch.now() < end
-        })
-    }
-
-    pub fn refill_notified(&self) -> bool {
-        self.0.refill.get().is_some_and(|watch| watch.state.load(Ordering::Acquire) > DEFERRED)
-    }
-
-    /// Includes a deferred notice. Waiting for the manager to reprice
-    /// must not extend the preference used by physical admission.
-    pub fn refill_pending(&self) -> bool {
-        self.0.refill.get().is_some_and(|watch| watch.state.load(Ordering::Acquire) > WATCHING)
-    }
-
-    /// Wake the existing import manager. This grants no capacity or right
-    /// to checkpoint, and does not extend an outstanding preference.
-    pub fn request_refill(&self) {
-        let Some(watch) = self.0.refill.get() else { return; };
-        if watch.state.compare_exchange(WATCHING, watch.now().saturating_add(DRAIN_MICROS),
-            Ordering::AcqRel, Ordering::Acquire).is_ok()
-        {
-            // Pair with the management loop's predicate test before sleep.
-            let (gate, ready) = &*watch.wake;
-            let _guard = gate.lock().unwrap_or_else(|poison| poison.into_inner());
-            ready.notify_one();
-        }
-    }
-
-    /// This is not a new low-water observation. A denied attempt gives
-    /// the writers time to make progress while one retry remains owed.
-    pub fn defer_refill(&self) {
-        if let Some(watch) = self.0.refill.get() {
-            let _ = watch.state.fetch_update(Ordering::AcqRel, Ordering::Acquire,
-                // Taking a cut consumed the edge. A still-pinned or
-                // denied reprice must restore the debt even in WATCHING.
-                |state| (state != OFF).then_some(DEFERRED));
-        }
-    }
-
-    /// Only after every posted selector and disjoint body has settled.
-    /// A periodic reprice needs no edge; a live raw pin can outlast the
-    /// last successful installation. The owner rechecks all credit next.
-    pub fn try_refill(&self) -> Option<CheckpointTurn> {
-        let watch = self.0.refill.get()?;
-        if self.commit_requested() { return None; }
-        let turn = self.cut(false, true)?;
-        watch.state.fetch_update(Ordering::AcqRel, Ordering::Acquire,
-            |state| (state != OFF).then_some(WATCHING)).ok()?;
-        Some(turn)
-    }
-}
-
-impl HostIo {
-    pub(crate) fn begin_install(&self) -> Option<InstallTurn> {
-        let _open = self.0.fence.try_read().ok()?;
-        if self.lost() || self.commit_requested() || self.refill_requested() { return None; }
-        self.0.publication.fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
-            (state & CHECKPOINT_FLAGS == 0 && state & INSTALL_MASK < MAX_PORTS as u64)
-                .then(|| state + 1)
-        }).ok()?;
-        Some(InstallTurn(self.clone()))
-    }
-
-    pub(crate) fn begin_checkpoint_follower(&self) -> Option<InstallTurn> {
-        let _open = self.0.fence.try_read().ok()?;
-        if self.lost() || self.commit_requested() || self.refill_requested() { return None; }
-        self.0.publication.fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
-            (state & PUBLICATION_BUSY == CHECKPOINT_FLAGS).then(|| state + 1)
-        }).ok()?;
-        Some(InstallTurn(self.clone()))
-    }
-
-    pub fn commit_requested(&self) -> bool { self.0.forced.load(Ordering::Acquire) != 0 }
-
-    pub fn try_checkpoint(&self) -> Option<CheckpointTurn> { self.cut(false, false) }
-
-    pub(crate) fn cut_over_file(&self) -> Option<CheckpointTurn> { self.cut(true, false) }
-
-    fn cut(&self, prior_file: bool, refill: bool) -> Option<CheckpointTurn> {
-        let _open = self.0.fence.try_read().ok()?;
-        if self.lost() || (!refill && (self.commit_requested() || self.refill_requested())) { return None; }
-        let flag = if prior_file { PRIOR_WRITE } else { 0 };
-        let prior = self.0.publication.fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
-            if state & PUBLICATION_BUSY != u64::from(prior_file) { return None; }
-            let next = state.checked_add(CHECKPOINT_INCREMENT)?;
-            (next < CHECKPOINT_WORK).then_some(next | flag | CHECKPOINT_HELD)
-        }).ok()?;
-        let token = ((prior + CHECKPOINT_INCREMENT) & !ACTIVITY) | flag | CHECKPOINT_HELD;
-        Some(CheckpointTurn(self.clone(), token))
-    }
-
-    pub(crate) fn claim_checkpoint(&self) -> Option<CheckpointCustody> {
-        let _open = self.0.fence.try_read().ok()?;
-        if self.lost() { return None; }
-        let held = self.0.publication.fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
-            let busy = state & PUBLICATION_BUSY;
-            (busy == CHECKPOINT_HELD || busy == (CHECKPOINT_HELD | PRIOR_WRITE | 1))
-                .then_some(state | CHECKPOINT_WORK)
-        }).ok()?;
-        Some(CheckpointCustody(self.clone(), held & !ACTIVITY))
-    }
-
-    pub(crate) fn holds_stamp(&self, stamp: u64) -> bool {
-        !self.lost() && self.0.publication.load(Ordering::Acquire) & !ACTIVITY == stamp
-    }
-
-    pub fn checkpoint_active(&self) -> bool {
-        self.0.publication.load(Ordering::Acquire) & (CHECKPOINT_HELD | CHECKPOINT_WORK) != 0
-    }
-
-    pub fn installing(&self) -> bool {
-        self.0.publication.load(Ordering::Acquire) & INSTALL_MASK != 0
-    }
-}
-
-impl InstallTurn {
-    /// Called only after the provider has accepted the disjoint batch.
-    /// The original checkpoint still has the exclusive Pool authority.
-    pub(crate) fn record_follower(&self, receipts: usize) -> bool {
-        (1..=3).contains(&receipts) && self.0.0.publication.fetch_update(
-            Ordering::AcqRel, Ordering::Acquire, |state| {
-                (state & PUBLICATION_BUSY == (CHECKPOINT_FLAGS | 1))
-                    .then_some(state | (receipts as u64 * FOLLOWER_UNIT))
-            },
-        ).is_ok()
-    }
-}
-
-impl Drop for InstallTurn {
-    fn drop(&mut self) { self.0.0.publication.fetch_sub(1, Ordering::Release); }
-}
-
-impl Drop for CheckpointTurn {
-    fn drop(&mut self) {
-        let _ = self.0.0.publication.fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
-            (state & !(CHECKPOINT_WORK | ACTIVITY) == self.1).then_some(state & !(CHECKPOINT_HELD | PRIOR_WRITE))
-        });
-    }
-}
-
-impl CheckpointCustody {
-    pub(crate) fn stamp(&self) -> u64 { self.1 }
-
-    pub(crate) fn prior_file(&self) -> bool { self.1 & PRIOR_WRITE != 0 }
-
-    fn exact(&self, state: u64) -> bool {
-        !self.0.lost() && state & !ACTIVITY == (self.1 | CHECKPOINT_WORK)
-            && (!self.prior_file() || state & ACTIVITY == 1)
-    }
-
-    pub(crate) fn current(&self) -> bool { self.exact(self.0.0.publication.load(Ordering::Acquire)) }
-
-    pub(crate) fn next_generation(&self, root: u64) -> Option<u64> {
-        let state = self.0.0.publication.load(Ordering::Acquire);
-        if !self.exact(state) { return None; }
-        root.checked_add(1 + ((state & FOLLOWER_MASK) / FOLLOWER_UNIT))
-    }
-
-    pub(crate) fn fence(&self) { self.0.disconnect(); }
-}
-
-impl Drop for CheckpointCustody {
-    fn drop(&mut self) { self.0.0.publication.fetch_and(!(CHECKPOINT_WORK | FOLLOWER_MASK), Ordering::Release); }
-}
-
-#[must_use]
-pub struct FileAssembly {
-    host: HostIo,
-    waiting: bool,
-}
-
-impl FileAssembly {
-    pub(crate) fn host(&self) -> &HostIo { &self.host }
-
-    /// A closed, already materialized graph may owe a forced checkpoint.
-    /// Stop admitting new installers, but let original jobs collect all
-    /// their barriers. Only this bounded, still-owned assembly can wait.
-    pub fn request_forced_commit(&mut self) {
-        if !self.waiting {
-            self.host.0.forced.fetch_add(1, Ordering::AcqRel);
-            self.waiting = true;
-        }
-    }
-
-    pub fn await_forced_commit(&mut self) -> Option<CheckpointTurn> {
-        if !self.waiting { return None; }
-        let turn = self.host.cut(false, true)?;
-        self.release_wait();
-        Some(turn)
-    }
-
-    fn release_wait(&mut self) {
-        if self.waiting {
-            self.host.0.forced.fetch_sub(1, Ordering::Release);
-            self.waiting = false;
-        }
-    }
-}
-
-impl Drop for FileAssembly {
-    fn drop(&mut self) {
-        self.release_wait();
-        self.host.0.file_assemblies.fetch_sub(1, Ordering::Release);
-    }
-}
-
 /// Import-scoped debit. Must not be retained in any resident cache.
 #[must_use]
 pub struct ReadScratch {
@@ -865,6 +575,41 @@ impl Drop for WideReadDebit {
     fn drop(&mut self) { self.0.0.wide_read.store(false, Ordering::Release); }
 }
 
+/// One exact leg. The output descriptor and verification wakeup must
+/// exist before the first send, including on a mirrored placement.
+#[derive(Debug)]
+struct ReadLeg {
+    op: Op,
+    ranges: [(u64, usize); 2],
+    output: File,
+    verification: Option<crate::primitives::VerifySeat>,
+}
+
+impl ReadLeg {
+    fn prepare(offer: &Offer, ranges: [(u64, usize); 2], wide: Option<&WideReadSpace>) -> io::Result<Self> {
+        let op = if ranges[0].1.saturating_add(ranges[1].1) <= MAX_IMAGE {
+            Op::Read
+        } else if wide.is_some_and(|space| space.belongs_to(&offer.host)) {
+            Op::WideRead
+        } else { return Err(invalid("wide READ has no debit from its issuing import")); };
+        let length = operation_length(offer.lane, op, ranges)?;
+        if !matches!(offer.lane, Lane::Read | Lane::Write) || !offer.lane.allows(op) || length == 0 {
+            return Err(invalid("unfunded foreground read"));
+        }
+        Ok(Self { op, ranges, output: Image::empty()?, verification: offer.host.execution_budget().prepare_verify(length)? })
+    }
+
+    fn send(self, offer: Offer, member: &File, wide: Option<&WideReadSpace>) -> io::Result<Pending> {
+        if self.op == Op::WideRead && !wide.is_some_and(|space| space.belongs_to(&offer.host)) {
+            return Err(invalid("missing wide READ continuation"));
+        }
+        let mut pending = offer.post(self.op, Some(member), self.ranges, None, Some(self.output), None)?;
+        pending.verification = self.verification;
+        pending._wide = wide.cloned();
+        Ok(pending)
+    }
+}
+
 /// A submitted operation retains its completion charge. The caller owns
 /// the corresponding physical pin and the exact expected view separately.
 #[derive(Debug)]
@@ -876,8 +621,65 @@ pub struct Pending {
     image: Option<Image>,
     output: Option<File>,
     terminal: bool,
+    successful: bool,
     refused_prefix: bool,
+    mate: Option<ReadLeg>,
+    verification: Option<crate::primitives::VerifySeat>,
     _wide: Option<WideReadSpace>,
+}
+
+/// Terminal frame custody. There is deliberately no poll or generic
+/// resubmission operation on this type. Only a paid primary may use the
+/// same port to corroborate a replica. The last leg can return its port
+/// before CPU work if the sealed image has its own return debit.
+pub(crate) enum ReturnedRead {
+    Mate(Pending),
+    Port(Pending),
+    Funded { debit: ReadResultSpace, _wide: Option<WideReadSpace>, verification: Option<crate::primitives::VerifySeat> },
+}
+
+impl ReturnedRead {
+    pub(crate) fn issuing_host(&self) -> &HostIo {
+        match self {
+            Self::Mate(pending) | Self::Port(pending) => pending.issuing_host(),
+            Self::Funded { debit, .. } => &debit.0,
+        }
+    }
+
+    pub(crate) fn take_verification(&mut self) -> Option<crate::primitives::VerifySeat> {
+        match self {
+            Self::Mate(pending) | Self::Port(pending) => pending.verification.take(),
+            Self::Funded { verification, .. } => verification.take(),
+        }
+    }
+
+    pub(crate) fn into_mate(self) -> Option<Pending> {
+        match self { Self::Mate(pending) => Some(pending), _ => None }
+    }
+
+    pub(crate) fn release(self, slot: &mut Option<ReadResultSpace>) {
+        if let Self::Funded { debit, .. } = self {
+            debug_assert!(slot.is_none());
+            *slot = Some(debit);
+        }
+    }
+}
+
+impl Pending {
+    pub(crate) fn returned(mut self, needs_mate: bool, slot: &mut Option<ReadResultSpace>)
+        -> io::Result<ReturnedRead>
+    {
+        if !self.terminal || !self.successful || self.output.is_some() || self.offer.posted
+            || !matches!(self.op, Op::Read | Op::WideRead) || !matches!(self.offer.lane, Lane::Read | Lane::Write)
+            || self.offer.host.lost() || slot.as_ref().is_some_and(|s| !self.offer.host.same_import(&s.0))
+        { return Err(invalid("no matching terminal read for verification")); }
+        if needs_mate != self.mate.is_some() { return Err(invalid("read changed its mirror duty")); }
+        if needs_mate { return Ok(ReturnedRead::Mate(self)); }
+        let Some(debit) = slot.take().or_else(|| self.offer.host.reserve_read_result()) else {
+            return Ok(ReturnedRead::Port(self));
+        };
+        Ok(ReturnedRead::Funded { debit, _wide: self._wide.take(), verification: self.verification.take() })
+    }
 }
 
 /// Facts about an immutable input, not a receipt or a durability decision.
@@ -914,7 +716,162 @@ mod retire_tests {
             vec![Port { socket, busy: AtomicBool::new(false), next: AtomicU64::new(1),
                 other: AtomicU64::new(0), members: AtomicU64::new(0) }]
         });
-        (HostIo::from_registration(Image::empty().unwrap(), 0, ports, WorkerBudget::new(Some(0))), peers)
+        (HostIo::from_registration(Image::empty().unwrap(), 0, ports, WorkerBudget::new(Some(0)), Vec::new()), peers)
+    }
+
+    #[test]
+    fn edits_exclude_new_cuts_without_excluding_each_other_or_completion() {
+        let (host, _peers) = endpoints();
+        let install = host.transactions().begin_install(crate::pool::transactions::Placement::Independent).unwrap();
+        let sibling = host.clone();
+        let a = host.transactions().try_buffered_edit().unwrap();
+        let b = sibling.transactions().try_buffered_edit().unwrap();
+        assert!(host.transactions().installing());
+        assert!(host.transactions().cut_over_file().is_none());
+        drop(install);
+        assert!(!host.transactions().installing());
+        assert!(host.transactions().try_checkpoint().is_none());
+        drop(a);
+        assert!(host.transactions().begin_install(crate::pool::transactions::Placement::Independent).is_none());
+        drop(b);
+
+        let turn = host.transactions().try_checkpoint().unwrap();
+        let work = turn.claim_checkpoint().unwrap();
+        let edit = host.transactions().try_buffered_edit().unwrap();
+        assert!(host.transactions().checkpoint_active());
+        assert!(work.current());
+        assert!(host.transactions().begin_install(crate::pool::transactions::Placement::Follower).is_none());
+        drop(turn);
+        drop(work);
+        assert!(!host.transactions().checkpoint_active());
+        assert!(sibling.transactions().try_checkpoint().is_none());
+        drop(edit);
+        assert!(sibling.transactions().try_checkpoint().is_some());
+        host.retire().unwrap();
+        assert!(sibling.transactions().try_buffered_edit().is_none());
+    }
+
+    #[test]
+    fn refill_cannot_start_after_edit_preflight_or_lose_its_wake() {
+        let (host, _peers) = endpoints();
+        let _watch = host.transactions().watch_refills(Arc::default()).unwrap();
+        let edit = host.transactions().try_buffered_edit().unwrap();
+        host.transactions().request_refill();
+        assert!(host.transactions().try_refill().is_none());
+        assert!(host.transactions().refill_notified());
+        drop(edit);
+        let cut = host.transactions().try_refill().unwrap();
+        assert!(host.transactions().refill_notified());
+        drop(cut);
+        assert!(host.transactions().refill_notified());
+        let cut = host.transactions().try_refill().unwrap();
+        cut.acknowledge_refill();
+        assert!(!host.transactions().refill_notified());
+        drop(cut);
+        host.retire().unwrap();
+    }
+
+    #[test]
+    fn retiring_with_an_active_edit_preserves_the_claim() {
+        let (host, _peers) = endpoints();
+        let edit = host.transactions().try_buffered_edit().unwrap();
+        assert_eq!(host.retire().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(!host.lost());
+        assert!(host.0.fence.read().unwrap().is_some());
+        drop(edit);
+        host.retire().unwrap();
+        assert!(host.transactions().try_buffered_edit().is_none());
+    }
+
+    #[test]
+    fn only_a_granted_drain_defers_refill_and_it_cannot_post() {
+        let (host, _peers) = endpoints();
+        let tx = host.transactions();
+        let cut = tx.try_maintenance().unwrap();
+        assert!(cut.claim_checkpoint().is_none());
+        assert!(tx.try_carrier_drain().is_none());
+        drop(cut);
+        let _watch = tx.watch_refills(Arc::default()).unwrap();
+        tx.request_refill();
+        let mut assembly = tx.reserve_file_assembly().unwrap();
+        assembly.request_forced_commit();
+        assert!(tx.try_carrier_drain().is_none());
+        assert!(tx.refill_requested());
+        drop(assembly.await_forced_commit().unwrap());
+        let drain = tx.try_carrier_drain().unwrap();
+        assert!(drain.current(&host));
+        assert!(tx.refill_notified() && !tx.refill_requested());
+        assert!(tx.try_refill().is_none());
+        assert!(tx.try_maintenance().is_none());
+        assert!(tx.try_checkpoint().is_none());
+        assert!(tx.try_buffered_edit().is_none());
+        drop(drain);
+        assert!(tx.try_refill().is_some());
+    }
+
+    #[test]
+    fn assembly_cannot_cross_the_retirement_admission_sample() {
+        let (host, _peers) = endpoints();
+        let idle = host.gate().try_retire().unwrap();
+        assert!(host.transactions().reserve_file_assembly().is_none());
+        drop(idle);
+        let assembly = host.transactions().reserve_file_assembly().unwrap();
+        assert_eq!(host.retire().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(!host.lost());
+        drop(assembly);
+        host.retire().unwrap();
+    }
+
+    #[test]
+    fn busy_barrier_cannot_admit_publication_and_does_not_hold_the_drain() {
+        let (host, _peers) = endpoints();
+        let tx = host.transactions();
+        let held = host.reserve(Lane::Barrier).unwrap().unwrap();
+        assert!(tx.try_checkpoint().is_none());
+        assert!(!tx.checkpoint_active());
+        assert!(!host.lost());
+
+        let mut assembly = tx.reserve_file_assembly().unwrap();
+        assembly.request_forced_commit();
+        assert!(assembly.await_forced_commit().is_none());
+        assert!(tx.commit_requested(), "a refused port must not lose a close obligation");
+        assert!(tx.try_carrier_drain().is_none());
+        drop(assembly);
+
+        let drain = tx.try_carrier_drain().unwrap();
+        assert!(drain.current(&host));
+        drop(drain);
+        assert_eq!(host.retire().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        drop(held);
+        let turn = tx.try_checkpoint().unwrap();
+        assert!(turn.publication_host().is_some());
+        assert!(host.reserve(Lane::Barrier).unwrap().is_none());
+        drop(turn);
+        host.retire().unwrap();
+    }
+
+    #[test]
+    fn closed_idle_barrier_cannot_admit_guarded_work() {
+        let (host, mut peers) = endpoints();
+        drop(peers[Lane::Barrier as usize].take());
+        assert!(!host.lost());
+        assert!(host.transactions().try_checkpoint().is_none());
+        assert!(!host.transactions().checkpoint_active());
+        assert!(host.lost());
+        assert!(host.transactions().try_carrier_drain().is_none());
+        assert!(host.0.fence.read().unwrap().is_some());
+    }
+
+    #[test]
+    fn provider_loss_after_cut_is_not_a_guarded_decline() {
+        let (host, mut peers) = endpoints();
+        let turn = host.transactions().try_checkpoint().unwrap();
+        assert!(turn.guarded_publication_current());
+        drop(peers[Lane::Barrier as usize].take());
+        assert!(!turn.guarded_publication_current());
+        assert!(host.lost());
+        drop(turn);
+        assert!(!host.transactions().checkpoint_active());
     }
 
     #[test]
@@ -962,9 +919,13 @@ fn checked_length(ranges: [(u64, usize); 2], limit: usize) -> io::Result<usize> 
 pub(crate) const RELOCATE_METADATA: usize = 224;
 const RELOCATE_PAYLOAD_AT: usize = 96;
 
-fn operation_length(op: Op, ranges: [(u64, usize); 2]) -> io::Result<usize> {
+fn operation_length(lane: Lane, op: Op, ranges: [(u64, usize); 2]) -> io::Result<usize> {
     if ranges[0].1 == 0 || matches!(op, Op::Prepare | Op::Assemble) && ranges[0].0 != 0 {
         return Err(invalid("missing primary host I/O range"));
+    }
+    if lane == Lane::Rebalance && op == Op::Read {
+        if ranges[1] != (0, 0) { return Err(invalid("relocation needs one indexed frame")); }
+        return checked_length(ranges, MAX_RELOCATION);
     }
     if op == Op::Relocate {
         let (_, total) = ranges[0];
@@ -972,7 +933,8 @@ fn operation_length(op: Op, ranges: [(u64, usize); 2]) -> io::Result<usize> {
         if start != RELOCATE_PAYLOAD_AT as u64 || body == 0
             || body.checked_add(RELOCATE_METADATA) != Some(total)
         { return Err(invalid("invalid relocation frame ranges")); }
-        return checked_length([ranges[0], (0, 0)], MAX_IMAGE);
+        if lane != Lane::Rebalance { return Err(invalid("relocation outside Rebalance")); }
+        return checked_length([ranges[0], (0, 0)], MAX_RELOCATION);
     }
     if op == Op::WideRead {
         let length = checked_length(ranges, MAX_WIDE_READ_IMAGE)?;
@@ -1001,6 +963,15 @@ impl Offer {
 
     fn port(&self) -> &Port { &self.host.0.ports[self.lane as usize][self.index] }
 
+    pub(crate) fn check_idle_barrier(&self) -> bool {
+        if self.lane != Lane::Barrier || self.posted || self.host.lost() { return false; }
+        if !matches!(idle_endpoint_open(self.port()), Ok(true)) {
+            self.host.disconnect();
+            return false;
+        }
+        !self.host.lost()
+    }
+
     pub fn prepare(self, bytes: &[u8]) -> io::Result<Pending> {
         if !(1..=MAX_IMAGE).contains(&bytes.len()) { return Err(invalid("invalid preparation size")); }
         self.prepare_image(Image::copy_from(bytes)?)
@@ -1011,16 +982,20 @@ impl Offer {
     }
 
     pub(crate) fn read(self, member: &File, ranges: [(u64, usize); 2]) -> io::Result<Pending> {
+        if matches!(self.lane, Lane::Read | Lane::Write) {
+            return self.read_framed(member, ranges, None, None);
+        }
         self.post(Op::Read, Some(member), ranges, None, Some(Image::empty()?), None)
     }
 
-    pub(crate) fn read_framed(self, member: &File, ranges: [(u64, usize); 2], wide: Option<&WideReadSpace>) -> io::Result<Pending> {
-        if ranges[0].1.saturating_add(ranges[1].1) <= MAX_IMAGE { return self.read(member, ranges); }
-        let wide = wide.filter(|space| space.belongs_to(&self.host))
-            .ok_or_else(|| invalid("wide READ has no debit from its issuing import"))?;
-        operation_length(Op::WideRead, ranges)?;
-        let mut pending = self.post(Op::WideRead, Some(member), ranges, None, Some(Image::empty()?), None)?;
-        pending._wide = Some(wide.clone());
+    pub(crate) fn read_framed(self, member: &File, ranges: [(u64, usize); 2], wide: Option<&WideReadSpace>,
+        mate: Option<[(u64, usize); 2]>) -> io::Result<Pending>
+    {
+        if mate.is_some() && self.sequence >= u64::MAX - 1 { return Err(invalid("mirror sequence exhausted")); }
+        let first = ReadLeg::prepare(&self, ranges, wide)?;
+        let mate = mate.map(|other| ReadLeg::prepare(&self, other, wide)).transpose()?;
+        let mut pending = first.send(self, member, wide)?;
+        pending.mate = mate;
         Ok(pending)
     }
 
@@ -1088,7 +1063,7 @@ impl Offer {
         image: Option<Image>, output: Option<File>, original: Option<&File>,
         metadata: Option<&[u8; RELOCATE_METADATA]>) -> io::Result<Pending>
     {
-        let length = operation_length(op, ranges)?;
+        let length = operation_length(self.lane, op, ranges)?;
         if !self.lane.allows(op) || length == 0 || self.host.lost() {
             return Err(invalid("operation outside live host grant"));
         }
@@ -1102,40 +1077,58 @@ impl Offer {
         }
         let buffer = image.as_ref().map(Image::file).or(output.as_ref());
         let slot = self.port().socket.as_fd();
-        let fence = self.host.0.fence.try_read().map_err(|_| invalid("host I/O closing"))?;
-        if self.host.lost() { return Err(invalid("host I/O revoked before transfer")); }
-        let lock = fence.as_ref().ok_or_else(|| invalid("host I/O closed"))?.as_fd();
-        // SOCK_SEQPACKET transfers the entire bounded header and all rights
-        // atomically. No stream prefix may be mistaken for a clean refusal.
-        // Never block with the revocation fence held, even if a delivered
-        // open description's shared status flags have been changed.
-        let flags = SendFlags::DONTWAIT;
-        let result = match (member, buffer, original, metadata) {
-            (Some(member), Some(bytes), None, Some(meta)) if op == Op::Relocate => {
-                send_slices(slot, &[IoSlice::new(&packet), IoSlice::new(meta)], REQUEST + RELOCATE_METADATA,
-                    &[lock, member.as_fd(), bytes.as_fd()], flags)
+        // A paid batch keeps this port and its sequence across a no-send
+        // retry. Other lanes still return backpressure to their owner.
+        let retry = (self.lane == Lane::Rebalance)
+            .then(|| std::time::Instant::now() + std::time::Duration::from_secs(1));
+        loop {
+            let fence = self.host.0.fence.try_read().map_err(|_| invalid("host I/O closing"))?;
+            if self.host.lost() { return Err(invalid("host I/O revoked before transfer")); }
+            let lock = fence.as_ref().ok_or_else(|| invalid("host I/O closed"))?.as_fd();
+            // SOCK_SEQPACKET sends the complete packet and rights or none.
+            // Never wait for the socket with the revocation fence held.
+            let flags = SendFlags::DONTWAIT;
+            let result = match (member, buffer, original, metadata) {
+                (Some(member), Some(bytes), None, Some(meta)) if op == Op::Relocate => {
+                    send_slices(slot, &[IoSlice::new(&packet), IoSlice::new(meta)], REQUEST + RELOCATE_METADATA,
+                        &[lock, member.as_fd(), bytes.as_fd()], flags)
+                }
+                (Some(member), Some(bytes), Some(prior), None) if op == Op::Sync => {
+                    send(slot, &packet, &[lock, member.as_fd(), bytes.as_fd(), prior.as_fd()], flags)
+                }
+                (Some(member), Some(bytes), None, None) => send(slot, &packet, &[lock, member.as_fd(), bytes.as_fd()], flags),
+                (Some(fd), None, None, None) | (None, Some(fd), None, None) => send(slot, &packet, &[lock, fd.as_fd()], flags),
+                _ => return Err(invalid("missing host operation input")),
+            };
+            drop(fence);
+            match result {
+                Ok(()) => break,
+                Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {
+                    let Some(deadline) = retry else { return Err(error); };
+                    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                    if remaining.is_zero() { return Err(io::ErrorKind::TimedOut.into()); }
+                    let timeout = Timespec { tv_sec: remaining.as_secs() as _, tv_nsec: remaining.subsec_nanos() as _ };
+                    match poll(&mut [PollFd::new(&slot, PollFlags::OUT)], Some(&timeout)) {
+                        Ok(0) => return Err(io::ErrorKind::TimedOut.into()),
+                        Ok(_) | Err(rustix::io::Errno::INTR) => (),
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+                Err(error) => {
+                    self.host.disconnect();
+                    return Err(error);
+                }
             }
-            (Some(member), Some(bytes), Some(prior), None) if op == Op::Sync => {
-                send(slot, &packet, &[lock, member.as_fd(), bytes.as_fd(), prior.as_fd()], flags)
-            }
-            (Some(member), Some(bytes), None, None) => send(slot, &packet, &[lock, member.as_fd(), bytes.as_fd()], flags),
-            (Some(fd), None, None, None) | (None, Some(fd), None, None) => send(slot, &packet, &[lock, fd.as_fd()], flags),
-            _ => return Err(invalid("missing host operation input")),
-        };
-        drop(fence);
-        if let Err(error) = result {
-            if !matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) {
-                self.host.disconnect();
-            }
-            return Err(error);
         }
         self.posted = true;
         if let Some(lane) = self.lane.foreground_index() { self.host.0.budget.host_foreground_posted(lane); }
-        Ok(Pending { offer: self, op, length, image, output, terminal: false, refused_prefix: false, _wide: None })
+        Ok(Pending { offer: self, op, length, image, output, verification: None, mate: None, terminal: false,
+            successful: false, refused_prefix: false, _wide: None })
     }
 }
 
 impl Pending {
+    pub(crate) fn issuing_host(&self) -> &HostIo { &self.offer.host }
     pub fn readiness(&self) -> BorrowedFd<'_> { self.offer.port().socket.as_fd() }
     pub fn terminal(&self) -> bool { self.terminal }
     pub(crate) fn refused_prefix(&self) -> bool { self.terminal && self.refused_prefix }
@@ -1146,18 +1139,39 @@ impl Pending {
         self.read_framed_mate(member, ranges, None)
     }
 
-    pub(crate) fn read_framed_mate(self, member: &File, ranges: [(u64, usize); 2], wide: Option<&WideReadSpace>) -> io::Result<Pending> {
+    pub(crate) fn read_framed_mate(mut self, member: &File, ranges: [(u64, usize); 2], wide: Option<&WideReadSpace>) -> io::Result<Pending> {
         if !self.terminal || !matches!(self.op, Op::Read | Op::WideRead) || !matches!(self.offer.lane, Lane::Read | Lane::Write)
             || self.output.is_some() || self.offer.posted
         { return Err(invalid("mate before primary collection")); }
+        let mate = self.mate.take().filter(|leg| leg.ranges == ranges)
+            .ok_or_else(|| invalid("mirror target differs from prepaid leg"))?;
+        mate.send(self.next_offer()?, member, wide)
+    }
+
+    pub(crate) fn continue_barrier(self) -> io::Result<Offer> {
+        if self.op != Op::Sync || self.offer.lane != Lane::Barrier || !self.successful {
+            return Err(invalid("barrier continuation needs its exact successful terminal"));
+        }
+        self.next_offer()
+    }
+
+    pub(crate) fn continue_rebalance(self) -> io::Result<Offer> {
+        if self.offer.lane != Lane::Rebalance || !matches!(self.op, Op::Read | Op::Relocate)
+            || !self.successful || self.output.is_some() || self.offer.host.lost()
+        { return Err(invalid("relocation continuation needs its exact successful terminal")); }
+        self.next_offer()
+    }
+
+    fn next_offer(self) -> io::Result<Offer> {
+        if !self.terminal || self.offer.posted { return Err(invalid("operation still in flight")); }
         let mut offer = self.offer;
         let next = offer.port().next.load(Ordering::Acquire);
         if next == u64::MAX || next != offer.sequence + 1 {
             offer.host.disconnect();
-            return Err(invalid("exhausted or stale mate sequence"));
+            return Err(invalid("exhausted or stale continuation sequence"));
         }
         offer.sequence = next;
-        offer.read_framed(member, ranges, wide)
+        Ok(offer)
     }
 
     pub(crate) fn take_install_witness(&mut self) -> Option<Image> {
@@ -1202,6 +1216,7 @@ impl Pending {
             return Err(invalid("mismatched host completion"));
         }
         self.terminal = true;
+        self.successful = errno == 0;
         self.refused_prefix = refused;
         self.offer.posted = false;
         self.offer.settle_foreground();

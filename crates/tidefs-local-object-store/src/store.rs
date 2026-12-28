@@ -166,8 +166,7 @@ impl RawRepack {
 /// pairs listed here before installing; offline callers nominate none.
 pub(crate) struct RawCheckpointPlan {
     transition: raw_span::Transition,
-    projected: StoreHistory,
-    index: StoreIndex,
+    projected: raw_projection::Edit,
     retained_retirements: BTreeSet<u64>,
     mirror_omissions: RawMirrorOmissions,
     completed: Vec<ReclaimObjectKey>,
@@ -176,12 +175,45 @@ pub(crate) struct RawCheckpointPlan {
     copies: Vec<(ObjectLocation, ObjectLocation)>,
     verify_live_predecessor: bool,
     replay_unselected_tail: bool,
-    selector: raw_span_wire::Selector,
-    frontier: (u64, u64),
+    predecessor: RawCheckpointPredecessor,
     #[cfg(target_os = "linux")]
     hosted_runway: Option<std::ops::Range<u64>>,
     #[cfg(target_os = "linux")]
+    physical: raw_body::PhysicalChange,
+    #[cfg(target_os = "linux")]
     repack_source: Option<(usize, Result<VerifiedRepackImage>)>,
+}
+
+/// A settled Store has no private queue, pin or receipt mutation to lend.
+/// Durable authority changes advance the append frontier or selector. The
+/// pin epoch also rejects an in-memory change without a new address.
+struct RawCheckpointPredecessor {
+    import: Arc<AtomicU64>,
+    active: raw_span::Active,
+    frontier: (u64, u64),
+    receipt: Option<raw_receipt_selection::Selection>,
+    pin_epoch: u64,
+}
+
+impl RawCheckpointPredecessor {
+    fn capture(store: &LocalObjectStore, active: raw_span::Active) -> Self {
+        Self { import: Arc::clone(&store.raw_read_generation), active,
+            frontier: (store.current_offset, store.next_sequence), receipt: store.raw_receipt_selection,
+            pin_epoch: store.snapshot_extent_pin_set.epoch() }
+    }
+
+    fn same_frontier(&self, store: &LocalObjectStore) -> bool {
+        Arc::ptr_eq(&self.import, &store.raw_read_generation)
+            && self.frontier == (store.current_offset, store.next_sequence)
+            && store.raw_span.is_some_and(|active| active.selector() == self.active.selector()
+                && active.identity() == self.active.identity())
+    }
+
+    fn current(&self, store: &LocalObjectStore) -> bool {
+        self.same_frontier(store) && store.raw_checkpoint_authority_settled()
+            && self.receipt == store.raw_receipt_selection
+            && self.pin_epoch == store.snapshot_extent_pin_set.epoch()
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -207,8 +239,37 @@ struct VerifiedRepackImage {
 }
 
 #[cfg(target_os = "linux")]
+impl VerifiedRepackImage {
+    // The first observation holds a source lease. All subsequent rows
+    // use the same bytes and checks under the exclusive generation.
+    fn check(path: &Path, limit: u64, at: ObjectLocation, image: crate::host_io::Image) -> Result<Self> {
+        Self::inspect(path, limit, at, image).map(|(frame, _)| frame)
+    }
+
+    fn inspect(path: &Path, limit: u64, at: ObjectLocation, image: crate::host_io::Image)
+        -> Result<(Self, Option<ProductionIntegrityDigest>)>
+    {
+        let invalid = || StoreError::CorruptHeader {
+            segment_id: at.segment_id, offset: at.record_offset,
+            reason: "gathered repack frame differs from its indexed location",
+        };
+        let raw: &[u8; RECORD_HEADER_LEN] = image.get(..RECORD_HEADER_LEN)
+            .ok_or_else(invalid)?.try_into().map_err(|_| invalid())?;
+        let (header, range) = LocalObjectStore::decode_indexed_raw_header(raw, at, limit, RawFrameFormat::PoolCurrent)?;
+        let end = usize::try_from(range.payload_end_offset - at.record_offset).map_err(|_| invalid())?;
+        if u64::try_from(image.len()).ok() != Some(range.end_offset - at.record_offset) { return Err(invalid()); }
+        let payload = RECORD_HEADER_LEN..end;
+        let bytes = image.get(payload.clone()).ok_or_else(invalid)?;
+        let mut tail = image.get(end..).ok_or_else(invalid)?;
+        let digest = verify_stored_record_tail(&mut tail, path, at.segment_id, header, raw, range, bytes, Some(at))?;
+        validate_location_header(at, header)?;
+        Ok((VerifiedRepackImage { header, image, payload }, digest))
+    }
+}
+
+#[cfg(target_os = "linux")]
 impl PreparedRawRepack {
-    pub(crate) fn observe(mut self, read: impl FnOnce(&File, u64, usize, &mut RawReadLease)
+    pub(crate) fn observe(mut self, read: impl FnOnce(&HostedReader, u64, usize, &mut RawReadLease)
         -> Result<Result<crate::host_io::Image>>) -> Result<ObservedRawRepack>
     {
         let from = self.plan.copies[self.copy].0;
@@ -429,6 +490,8 @@ mod raw_framing_window;
 #[cfg(target_os = "linux")]
 mod hosted_read;
 #[cfg(target_os = "linux")]
+pub(crate) use hosted_read::{FrameBounds, HostedPair, HostedReader};
+#[cfg(target_os = "linux")]
 mod host_checkpoint;
 #[cfg(target_os = "linux")]
 mod host_repack;
@@ -441,8 +504,9 @@ mod host_repair_tests;
 #[cfg(target_os = "linux")]
 pub(crate) use host_repack::ReservedRawRepack;
 #[cfg(target_os = "linux")]
-pub(crate) use host_checkpoint::{RawHostCheckpoint, RawHostPrefix};
+pub(crate) use host_checkpoint::{PrefixKey, RawHostCheckpoint, RawHostPrefix};
 mod raw_inventory;
+mod raw_projection;
 mod raw_inventory_wire;
 mod raw_member_wire;
 mod raw_receipt_selection;
@@ -455,6 +519,8 @@ pub(crate) use raw_receipt_wire::{
 mod raw_span;
 mod raw_span_wire;
 mod raw_body;
+#[cfg(target_os = "linux")]
+mod raw_space;
 #[cfg(target_os = "linux")]
 pub(crate) use raw_body::{RawBodyBatch, RawBodyKey, RawBodyRefill, RawBodySelection, RawPriorBody};
 #[cfg(test)]
@@ -540,7 +606,11 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock, RwLock, RwLockReadGuard};
 /// Shared by the Pool and its admitted stores. A change in receipt authority
 /// must not clear an uncertain raw layout transition from the same owner.
 #[derive(Debug)]
-pub(crate) struct RawMutationGate(AtomicU8);
+pub(crate) struct RawMutationGate(
+    AtomicU8,
+    #[cfg(target_os = "linux")] std::sync::OnceLock<crate::host_io::ImportKey>,
+    #[cfg(target_os = "linux")] OnceLock<Mutex<Option<File>>>,
+);
 
 // These bits are mutually exclusive duties, not independent capabilities.
 // A direct Store append is legal only outside the three maintenance cuts.
@@ -557,7 +627,94 @@ impl RawMutationGate {
     const OCCUPIED: u8 = Self::HOST_SELECTING | Self::MAINTENANCE;
 
     pub(crate) const fn new(allowed: bool) -> Self {
-        Self(AtomicU8::new(if allowed { Self::RECEIPT_ALLOWED } else { 0 }))
+        Self(AtomicU8::new(if allowed { Self::RECEIPT_ALLOWED } else { 0 }),
+            #[cfg(target_os = "linux")] std::sync::OnceLock::new(),
+            #[cfg(target_os = "linux")] OnceLock::new())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn close_for_mounted_label_export(&self, already_drained: bool) -> Result<()> {
+        self.0.fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+            (state & (Self::OCCUPIED | Self::TRANSITION_FENCED) == 0
+                || already_drained && state & !Self::RECEIPT_ALLOWED == Self::TRANSITION_FENCED)
+                .then_some(Self::TRANSITION_FENCED)
+        }).map(|_| ()).map_err(|_| StoreError::InvalidOptions {
+            reason: "unfinished raw member duty at mounted label export",
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn admit_host(&self, record: File) -> Result<()> {
+        self.2.set(Mutex::new(Some(record))).map_err(|_| StoreError::InvalidOptions {
+            reason: "Pool already owns an import claim",
+        })
+    }
+
+    /// Retire the serving claim that never became a provider registration.
+    /// Called only after carrier and admin admission have closed. A spent
+    /// slot cannot retire by this path, even if its registration failed.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn retire_unspent_host(&self, sealed_ec_export: bool) -> std::io::Result<()> {
+        let Some(slot) = self.2.get() else { return Ok(()); };
+        let mut slot = slot.lock().map_err(|_| std::io::Error::other("member service claim poisoned"))?;
+        if slot.is_none() { return Err(std::io::Error::other("member service claim was already spent")); }
+        if sealed_ec_export {
+            self.close_for_mounted_label_export(true).map_err(std::io::Error::other)?;
+            drop(slot.take());
+            return Ok(());
+        }
+        self.0.fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+            (state & (Self::OCCUPIED | Self::TRANSITION_FENCED) == 0).then_some(state & !Self::RECEIPT_ALLOWED)
+        }).map_err(|_| std::io::Error::other("member claim cannot retire with an unfinished raw transition"))?;
+        drop(slot.take());
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn require_unspent_host(&self) -> std::io::Result<()> {
+        let missing = || std::io::Error::other("no unspent member service claim for this import");
+        let slot = self.2.get().ok_or_else(missing)?;
+        let claim = slot.lock().map_err(|_| missing())?;
+        if claim.is_none() { return Err(missing()); }
+        Ok(())
+    }
+
+    /// Take custody before connecting without holding the claim lock over
+    /// service startup. Restore only the exact, never-lent claim after a
+    /// complete refusal; uncertain or partial outcomes still spend it.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn join_host(&self, cap: Option<u8>, budget: crate::worker_budget::WorkerBudget)
+        -> std::io::Result<crate::host_io::HostIo>
+    {
+        use std::ops::ControlFlow;
+        let missing = || std::io::Error::other("no unspent member service claim for this import");
+        let slot = self.2.get().ok_or_else(missing)?;
+        let record = slot.lock().map_err(|_| missing())?.take().ok_or_else(missing)?;
+        let host = match crate::host_io::HostIo::join(record, cap, budget)? {
+            ControlFlow::Continue(host) => host,
+            ControlFlow::Break(record) => {
+                *slot.lock().map_err(|_| missing())? = Some(record);
+                return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "host I/O registration capacity exhausted"));
+            }
+        };
+        if self.1.set(host.import_key()).is_err() {
+            host.retire()?;
+            return Err(missing());
+        }
+        Ok(host)
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn bind_test_host(&self, host: &crate::host_io::HostIo) {
+        assert!(self.1.set(host.import_key()).is_ok());
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn require_host(&self, host: &crate::host_io::HostIo) -> Result<()> {
+        if !self.1.get().is_some_and(|key| host.matches_import(key)) {
+            return Err(StoreError::InvalidOptions { reason: "member belongs to another Pool import" });
+        }
+        Ok(())
     }
 
     pub(crate) fn set_receipt_allowed(&self, allowed: bool) {
@@ -793,6 +950,20 @@ fn receipt_bound_physical_lifetime_id(
 fn build_receipt_bound_physical_lifetime_index(
     history: &BTreeMap<ObjectKey, Vec<ObjectLocation>>,
 ) -> Result<BTreeMap<ReclaimObjectKey, ReceiptBoundPhysicalLifetime>> {
+    build_receipt_bound_lifetimes(history, |_| Ok(()))
+}
+
+fn build_receipt_bound_lifetimes(
+    history: &StoreHistory,
+    observe: impl FnMut(ObjectLocation) -> Result<()>,
+) -> Result<BTreeMap<ReclaimObjectKey, ReceiptBoundPhysicalLifetime>> {
+    build_physical_lifetimes(history.iter().map(|(key, rows)| (key, rows.as_slice())), observe)
+}
+
+fn build_physical_lifetimes<'a>(
+    history: impl Iterator<Item = (&'a ObjectKey, &'a [ObjectLocation])>,
+    mut observe: impl FnMut(ObjectLocation) -> Result<()>,
+) -> Result<BTreeMap<ReclaimObjectKey, ReceiptBoundPhysicalLifetime>> {
     let mut lifetimes = BTreeMap::new();
     for (logical_object_key, locations) in history {
         for location in locations {
@@ -805,6 +976,7 @@ fn build_receipt_bound_physical_lifetime_index(
                     });
                 }
             } else {
+                observe(*location)?;
                 lifetimes.insert(reclaim_object_id, candidate);
             }
         }
@@ -1035,10 +1207,6 @@ enum AppendMode {
 enum PutReplication<'a> {
     LocalReclaim { with_full_sync: bool },
     Ordinary,
-    #[cfg(target_os = "linux")]
-    StageHostedCheckpoint,
-    #[cfg(target_os = "linux")]
-    StageHostedPrefix,
     RawAuthority(&'a [u8]),
     /// A complete Pool roster will select these bytes only after all members
     /// have acknowledged a durable, exact prepare.
@@ -1116,7 +1284,7 @@ pub(crate) struct RawReadSource {
     index: Arc<RwLock<BTreeMap<ObjectKey, ObjectLocation>>>,
     file: Arc<File>,
     #[cfg(target_os = "linux")]
-    pub(crate) hosted_file: Option<Arc<File>>,
+    pub(crate) hosted_file: Option<Arc<HostedReader>>,
     path: Arc<PathBuf>,
     data_end: u64,
     generation: Arc<AtomicU64>,
@@ -1231,12 +1399,27 @@ impl RawHistoryRead<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct LeasedRawRecord {
     location: ObjectLocation,
     checksum: Option<ObjectDigest>,
 }
 
 impl LeasedRawRecord {
+    fn verify_payload(&self, payload: &[u8]) -> Result<()> {
+        if let Some(expected) = &self.checksum {
+            let domain = DomainTag::ReadVerify.derive_key();
+            if !expected.verify(payload, &domain) {
+                return Err(StoreError::ObjectChecksumMismatch {
+                    key: self.location.key,
+                    expected: *expected,
+                    actual: ObjectDigest::compute(payload, &domain),
+                });
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn checksum_is_current(&self, store: &LocalObjectStore) -> bool {
         self.checksum == store.expected_read_checksum(self.location.key)
     }
@@ -1325,21 +1508,7 @@ impl RawReadLease {
         -> Result<VerifiedRepackImage>
     {
         assert!(self.held, "repack source must remain pinned through verification");
-        let invalid = || StoreError::CorruptHeader {
-            segment_id: at.segment_id, offset: at.record_offset,
-            reason: "gathered repack source differs from its indexed frame",
-        };
-        let raw: &[u8; RECORD_HEADER_LEN] = image.get(..RECORD_HEADER_LEN)
-            .ok_or_else(invalid)?.try_into().map_err(|_| invalid())?;
-        let (header, range) = LocalObjectStore::decode_indexed_raw_header(raw, at, self.data_end, RawFrameFormat::PoolCurrent)?;
-        let end = usize::try_from(range.payload_end_offset - at.record_offset).map_err(|_| invalid())?;
-        if u64::try_from(image.len()).ok() != Some(range.end_offset - at.record_offset) { return Err(invalid()); }
-        let payload = RECORD_HEADER_LEN..end;
-        let bytes = image.get(payload.clone()).ok_or_else(invalid)?;
-        let mut tail = image.get(end..).ok_or_else(invalid)?;
-        verify_stored_record_tail(&mut tail, &self.path, at.segment_id, header, raw, range, bytes, Some(at))?;
-        validate_location_header(at, header)?;
-        Ok(VerifiedRepackImage { header, image, payload })
+        VerifiedRepackImage::check(&self.path, self.data_end, at, image)
     }
 
     pub(crate) fn read_plain_frame_once(&self, location: ObjectLocation) -> Result<Option<Vec<u8>>> {
@@ -1380,16 +1549,7 @@ impl RawReadLease {
         if header.compression_algorithm != 0 {
             return Ok(None);
         }
-        if let Some(expected) = &record.checksum {
-            let domain = DomainTag::ReadVerify.derive_key();
-            if !expected.verify(&payload, &domain) {
-                return Err(StoreError::ObjectChecksumMismatch {
-                    key: record.location.key,
-                    expected: *expected,
-                    actual: ObjectDigest::compute(&payload, &domain),
-                });
-            }
-        }
+        record.verify_payload(&payload)?;
         // The frame verifier already hashed these exact bytes and checked this
         // checksum. Never attach it to transformed or subsequently read data.
         Ok(Some((payload, header.payload_checksum)))
@@ -1524,6 +1684,10 @@ pub struct LocalObjectStore {
     /// scan-bounded batch before the final tail rewrite and readback.
     prepublication_append_start: Option<u64>,
     prepublication_append_bytes: Vec<u8>,
+    // The byte buffer owns these puts until its positioned write succeeds.
+    // The serial owner may still consult its draft key/history entries.
+    #[cfg(target_os = "linux")]
+    prepublication_physical_puts: Vec<ObjectLocation>,
     #[cfg(target_os = "linux")]
     host_frames: Option<host_checkpoint::Gather>,
     /// Exact block range installed by the current prepublication batch.
@@ -1581,7 +1745,7 @@ pub struct LocalObjectStore {
     raw_bodies: raw_body::Bodies,
     raw_read_generation: Arc<AtomicU64>,
     #[cfg(target_os = "linux")]
-    hosted_read_file: Option<Arc<File>>,
+    hosted_read_file: Option<Arc<HostedReader>>,
 }
 pub trait ObjectStore {
     type Scan: Iterator<Item = ObjectKey>;
@@ -3427,6 +3591,8 @@ impl LocalObjectStore {
                 }
             };
             if inserted {
+                #[cfg(target_os = "linux")]
+                self.note_raw_physical_birth(entry.target_location)?;
                 self.index_receipt_bound_physical_lifetime(ReceiptBoundPhysicalLifetime::from_location(
                     entry.key, entry.target_location,
                 ))?;
@@ -3976,8 +4142,12 @@ impl LocalObjectStore {
         let next_sequence = next_sequence
             .max(next_put_sequence_after_history(&history)?)
             .max(persisted_next_sequence);
-        let receipt_bound_physical_lifetimes =
-            build_receipt_bound_physical_lifetime_index(&history)?;
+        #[cfg(target_os = "linux")]
+        let mut raw_bodies = raw_body::Bodies::recovering(writable && expected_identity.is_some(), device_end);
+        #[cfg(target_os = "linux")]
+        let receipt_bound_physical_lifetimes = build_receipt_bound_lifetimes(&history, |loc| raw_bodies.append_selected(loc))?;
+        #[cfg(not(target_os = "linux"))]
+        let receipt_bound_physical_lifetimes = build_receipt_bound_physical_lifetime_index(&history)?;
         #[cfg(target_os = "linux")]
         let recovered_stop = _stopped.filter(|header| {
             writable && expected_identity.is_some() && !repair_only && receipt_selection.intent().is_none()
@@ -3986,6 +4156,8 @@ impl LocalObjectStore {
         }).map(|header| raw_body::RecoveredStop {
             epoch: active.epoch(), frontier: (current_offset, next_sequence), header,
         });
+        #[cfg(not(target_os = "linux"))]
+        let raw_bodies = raw_body::Bodies::default();
         let (stats_live_objects, stats_live_bytes) = stats_counted_index_totals(&index);
 
         let root = device_path.clone();
@@ -4070,6 +4242,8 @@ impl LocalObjectStore {
             prepublication_append_start: None,
             prepublication_append_bytes: Vec::new(),
             #[cfg(target_os = "linux")]
+            prepublication_physical_puts: Vec::new(),
+            #[cfg(target_os = "linux")]
             host_frames: None,
             prepublication_readback_range: None,
             prepublication_readback_bytes: Vec::new(),
@@ -4104,7 +4278,7 @@ impl LocalObjectStore {
             funded_prefix_end: None,
             raw_span_transition_uncertain: false,
             raw_checkpoint_attempt: None,
-            raw_bodies: raw_body::Bodies::default(),
+            raw_bodies,
             raw_read_generation: Arc::new(AtomicU64::new(0)),
         };
 
@@ -4452,6 +4626,8 @@ impl LocalObjectStore {
             prepublication_checksums_dirty: false,
             prepublication_append_start: None,
             prepublication_append_bytes: Vec::new(),
+            #[cfg(target_os = "linux")]
+            prepublication_physical_puts: Vec::new(),
             #[cfg(target_os = "linux")]
             host_frames: None,
             prepublication_readback_range: None,
@@ -6340,6 +6516,8 @@ impl LocalObjectStore {
             PutReplication::LocalReclaim { with_full_sync: pending.is_some() },
             None,
         )?;
+        #[cfg(target_os = "linux")]
+        if self.host_frames.is_some() { return Ok(()); }
         let domain_key = DomainTag::ReadVerify.derive_key();
         self.checksums
             .insert(key, ObjectDigest::compute(&payload, &domain_key));
@@ -7783,6 +7961,15 @@ impl LocalObjectStore {
     }
 
     pub(crate) fn install_pool_raw_mutation_guard(&mut self, allowed: Arc<RawMutationGate>) {
+        #[cfg(target_os = "linux")]
+        if let Some(reader) = self.hosted_read_file.as_ref() {
+            if !reader.attach(&allowed, self) {
+                // A captured reader cannot switch identities. Open a new
+                // read description from the already-held member, not its name.
+                self.hosted_read_file = hosted_read::retain_reader(&self.current_file)
+                    .filter(|fresh| fresh.attach(&allowed, self));
+            }
+        }
         self.pool_raw_mutation_allowed = Some(Arc::clone(&allowed));
         for replica in &mut self.replicas {
             replica.install_pool_raw_mutation_guard(Arc::clone(&allowed));
@@ -8008,9 +8195,10 @@ impl LocalObjectStore {
             self.raw_span_transition_uncertain = false;
         }
         #[cfg(target_os = "linux")]
-        if matches!(replication, PutReplication::StageHostedPrefix) {
-            // The protected append owns the frame, not a live/history slot.
-            // Keep an unwritten burst invisible even to raw-history readers.
+        if self.host_frames.is_some() {
+            // A gather is not a member write. The exact barrier completion
+            // adopts its checked physical rows, including prepared receipts
+            // and reclaim metadata, without choosing the canonical receipt.
             self.next_sequence = next_sequence;
             return Ok(StoredObject { key, sequence, len: payload_len, checksum });
         }
@@ -8022,9 +8210,33 @@ impl LocalObjectStore {
         next_sequence: u64, payload: &[u8], compression_algorithm: u8, track_liveness: bool,
         replication: PutReplication<'_>,
     ) -> Result<StoredObject> {
-        let ObjectLocation { key, payload_len, sequence, payload_checksum: checksum, .. } = location;
-        let internal_metadata = is_public_scan_internal_key(key);
         let staging_receipt = matches!(replication, PutReplication::StageCanonicalReceipt);
+        #[cfg(target_os = "linux")]
+        if self.pool_bound_block_member && self.prepublication_tail_verification_deferred
+            && !self.prepublication_append_bytes.is_empty()
+        {
+            if self.prepublication_physical_puts.is_empty() {
+                if let Some(reader) = &self.hosted_read_file { reader.draft(); }
+            }
+            self.record_store_put_history(location, candidate_lifetime)?;
+            self.prepublication_physical_puts.push(location);
+        } else {
+            self.record_written_store_put(location, candidate_lifetime)?;
+        }
+        #[cfg(not(target_os = "linux"))]
+        self.record_written_store_put(location, candidate_lifetime)?;
+        self.account_store_put(location, track_liveness, staging_receipt);
+        if !staging_receipt {
+            self.set_index_location(location.key, location);
+        }
+        self.next_sequence = next_sequence;
+
+        self.finish_store_put_replication(location, payload, compression_algorithm, replication)
+    }
+
+    fn account_store_put(&mut self, location: ObjectLocation, track_liveness: bool, staging_receipt: bool) {
+        let ObjectLocation { key, payload_len, .. } = location;
+        let internal_metadata = is_public_scan_internal_key(key);
         if !staging_receipt && self.index.read().unwrap().contains_key(&key) {
             if !internal_metadata {
                 self.tombstone_count = self.tombstone_count.saturating_add(1);
@@ -8059,24 +8271,28 @@ impl LocalObjectStore {
             // Test-only raw-store accounting fixtures can model new objects.
             self.record_test_current_dataset_write(payload_len);
         }
-        self.history.write().unwrap().entry(key).or_default().push(location);
-        // Append assigns the physical address; the fingerprint binds only
-        // the key, encoded payload length, sequence and checksum.
-        debug_assert!(location.key == key && location.payload_len == payload_len
-            && location.sequence == sequence && location.payload_checksum == checksum);
+    }
+
+    fn record_written_store_put(&mut self, location: ObjectLocation, lifetime: ReceiptBoundPhysicalLifetime) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        self.note_raw_physical_birth(location)?;
+        self.record_store_put_history(location, lifetime)
+    }
+
+    fn record_store_put_history(&mut self, location: ObjectLocation, lifetime: ReceiptBoundPhysicalLifetime) -> Result<()> {
         self.index_receipt_bound_physical_lifetime(ReceiptBoundPhysicalLifetime {
             location,
-            ..candidate_lifetime
+            ..lifetime
         })?;
-        #[cfg(target_os = "linux")]
-        let defer_index = staging_receipt || matches!(replication, PutReplication::StageHostedCheckpoint);
-        #[cfg(not(target_os = "linux"))]
-        let defer_index = staging_receipt;
-        if !defer_index {
-            self.set_index_location(key, location);
-        }
-        self.next_sequence = next_sequence;
+        self.history.write().unwrap().entry(location.key).or_default().push(location);
+        Ok(())
+    }
 
+    fn finish_store_put_replication(&mut self, location: ObjectLocation, payload: &[u8], compression_algorithm: u8,
+        replication: PutReplication<'_>,
+    ) -> Result<StoredObject> {
+        let ObjectLocation { key, payload_len, sequence, payload_checksum: checksum, .. } = location;
+        let internal_metadata = is_public_scan_internal_key(key);
         if !matches!(replication, PutReplication::LocalReclaim { .. } | PutReplication::StageCanonicalReceipt) {
             // Fan out ordinary logical objects and replica-consensus Pool
             // authority to every configured store replica.
@@ -8416,6 +8632,12 @@ impl LocalObjectStore {
         self.prepublication_readback_range = Some((start, readback_len));
         self.prepublication_append_bytes.clear();
         self.prepublication_append_start = None;
+        #[cfg(target_os = "linux")]
+        {
+            let mut puts = std::mem::take(&mut self.prepublication_physical_puts);
+            for location in puts.drain(..) { self.note_raw_physical_birth(location)?; }
+            self.prepublication_physical_puts = puts;
+        }
         Ok(includes_current_tail)
     }
 
@@ -8445,7 +8667,7 @@ impl LocalObjectStore {
         if self.prepublication_tail_verification_deferred {
             let result = self.flush_and_verify_prepublication_tail();
             match result {
-                Ok(()) => self.prepublication_tail_verification_deferred = false,
+                Ok(()) => self.close_prepublication_tail(),
                 Err(error) => {
                     first_error.get_or_insert(error);
                 }
@@ -8457,6 +8679,12 @@ impl LocalObjectStore {
             }
         }
         first_error.map_or(Ok(()), Err)
+    }
+
+    fn close_prepublication_tail(&mut self) {
+        self.prepublication_tail_verification_deferred = false;
+        #[cfg(target_os = "linux")]
+        if let Some(reader) = &self.hosted_read_file { reader.finish_draft(); }
     }
 
     /// Load the just-synced append range with one positioned read.
@@ -8878,7 +9106,7 @@ impl LocalObjectStore {
             // A barrier closes the append batch. Any later write verifies its
             // own tail, so metadata appended by the barrier cannot inherit the
             // earlier payload batch's deferred state.
-            self.prepublication_tail_verification_deferred = false;
+            self.close_prepublication_tail();
         }
         Ok(())
     }
@@ -9585,7 +9813,7 @@ impl LocalObjectStore {
             return Err(StoreError::InvalidOptions { reason: "funded replacement readback changed its prefix" });
         }
         self.funded_prefix_end = None;
-        self.prepublication_tail_verification_deferred = false;
+        self.close_prepublication_tail();
         self.prepublication_checksums_dirty = false;
         Ok(())
     }
@@ -9745,10 +9973,10 @@ impl LocalObjectStore {
             // enter the ordinary seal, which can repair or rotate a span.
             self.flush_prepublication_append_bytes(once)?;
             self.verify_block_device_tail_terminator_with_read(tail, once)?;
-            self.prepublication_tail_verification_deferred = false;
             once.sync_data(&self.current_file).map_err(|source| {
                 io_error("sync prepared raw receipt and witness", &self.root, source)
             })?;
+            self.close_prepublication_tail();
             self.verify_block_device_tail_terminator_with_read(tail, once)?;
             self.prepublication_checksums_dirty = false;
             let activation = activation.verify_prepared(&self.current_file, &self.root)?;
@@ -10131,45 +10359,19 @@ impl LocalObjectStore {
     /// unchanged, already authenticated ordinary pair in the old index.
     #[cfg(target_os = "linux")]
     pub(crate) fn hosted_prior_evidence_locations(&self, key: ObjectKey) -> Option<(ObjectLocation, ObjectLocation)> {
-        if !self.raw_checkpoint_authority_context_ready() || !self.raw_checkpoint_authority_clean()
-            || !self.dead_object_reclaim_pending_removals.is_empty()
-            || self.dead_object_reclaim_pending_upsert_record_bytes != 0 || self.space_book.dirty_count() != 0
-            || key == crate::pool::Pool::canonical_root_key() || !raw_body::allowed_key(key)
-            || is_strict_pool_authority_key(key) || crate::is_pool_placement_scan_internal_key(key)
-        { return None; }
+        if !self.can_read_hosted_predecessor() { return None; }
         let hold = self.hosted_prior_exclusion()?;
+        if !self.hosted_read_file.as_ref()?.announced(hold) { return None; }
         let receipt = crate::pool::placement_receipt_object_key(key);
-        if [key, receipt].into_iter().any(|key| hold.keys.contains(&key) || self.raw_bodies.contains_key(key)) {
-            return None;
-        }
-        let (payload, copy) = {
+        if self.raw_bodies.contains_key(key) || self.raw_bodies.contains_key(receipt) { return None; }
+        let pair = {
             let index = self.index.try_read().ok()?;
             (*index.get(&key)?, *index.get(&receipt)?)
         };
-        if payload.key != key || copy.key != receipt || payload.sequence >= copy.sequence
-            || copy.sequence >= hold.births.start
-        { return None; }
-        let range = |at: ObjectLocation| {
-            Self::validate_indexed_payload_offset(at).ok()?;
-            let end = at.record_offset.checked_add(Self::checked_record_total_len_u64(at.payload_len))?;
-            (at.segment_id == 0 && at.record_offset >= Self::block_device_data_start()
-                && end <= self.capacity_bytes()
-                && (end <= hold.replay.start || hold.replay.end <= at.record_offset))
-                .then_some(at.record_offset..end)
-        };
-        let body_range = range(payload)?;
-        let copy_range = range(copy)?;
-        if body_range.start < copy_range.end && copy_range.start < body_range.end { return None; }
-        {
-            let history = self.history.try_read().ok()?;
-            if history.get(&key)?.last() != Some(&payload) || history.get(&receipt)?.last() != Some(&copy) {
-                return None;
-            }
-        }
-        let retired = self.retired_raw_births.try_read().ok()?;
-        if retired.contains(&payload.sequence) || retired.contains(&copy.sequence) { return None; }
+        if !matches!(hosted_read::predecessor_pair(hold, key, receipt, pair, self.capacity_bytes(),
+            &self.history, &self.retired_raw_births), hosted_read::PredecessorPair::Current) { return None; }
         // A dropped job can invalidate the marker through its atomic flag.
-        std::ptr::eq(self.hosted_prior_exclusion()?, hold).then_some((payload, copy))
+        std::ptr::eq(self.hosted_prior_exclusion()?, hold).then_some(pair)
     }
 
     /// Pool has committed a logical deletion backed by a complete
@@ -10525,7 +10727,7 @@ impl LocalObjectStore {
             self.raw_receipt_selection.as_mut().expect("settled intent predecessor")
                 .activate_prepared(&self.current_file, &self.root, selection.receipt(), prepared)?;
             self.raw_intent_shadow.clear();
-            self.prepublication_tail_verification_deferred = false;
+            self.close_prepublication_tail();
             Ok(true)
         })();
         self.funded_prefix_end = None;
@@ -11885,7 +12087,7 @@ impl LocalObjectStore {
         let Some(attempt) = self.record_raw_checkpoint_attempt(None, true) else {
             return Ok(0);
         };
-        let Some(plan) = self.plan_raw_checkpoint_projection(&[], true, &[], &[], None, false,
+        let Some(plan) = self.plan_raw_checkpoint_projection(None, &[], true, &[], &[], None, false,
             self.raw_mirror_omissions.clone(), &BTreeMap::new(), None, &[], Some(repack), false)? else {
             return Ok(0);
         };
@@ -11899,13 +12101,13 @@ impl LocalObjectStore {
         }
         let Some(source) = self.raw_read_source()?.filter(|raw| raw.hosted_file.is_some())
             else { return Ok(None); };
-        let Some(plan) = self.plan_raw_checkpoint_projection(&[], true, &[], &[], None, false,
+        let Some(plan) = self.plan_raw_checkpoint_projection(None, &[], true, &[], &[], None, false,
             self.raw_mirror_omissions.clone(), &BTreeMap::new(), None, &[], Some(RawRepack::Idle), false)?
             else { return Ok(None); };
         if !self.hosted_repack_plan_supported(&plan) { return Ok(None); }
         let Some((copy, len)) = plan.copies.iter().enumerate().find_map(|(copy, (from, _))| {
             let len = Self::checked_record_total_len_u64(from.payload_len);
-            (len <= crate::host_io::MAX_IMAGE as u64
+            (len <= crate::host_io::MAX_RELOCATION as u64
                 && from.record_offset.checked_add(len).is_some_and(|end| end <= source.data_end)
                 && self.location_of(from.key) == Some(*from)).then_some((copy, len as usize))
         }) else { return Ok(None); };
@@ -11919,8 +12121,7 @@ impl LocalObjectStore {
         self.raw_idle_consolidation_due(RawRepack::Idle)
             && Arc::ptr_eq(&self.raw_read_generation, &observed.source.generation)
             && observed.source.generation_current()
-            && self.raw_span.is_some_and(|span| span.selector() == plan.selector)
-            && (self.current_offset, self.next_sequence) == plan.frontier
+            && plan.predecessor.current(self)
             && plan.repack_source.as_ref().is_some_and(|(copy, _)| {
                 let from = plan.copies[*copy].0;
                 self.location_of(from.key) == Some(from)
@@ -12010,12 +12211,15 @@ impl LocalObjectStore {
                     // An untouched narrow window can still need its second
                     // consolidation turn. Don't repack a wide empty window
                     // just because its cursor has not moved yet.
-                    (active.has_empty_checkpoint(self.current_offset)
-                        && self.raw_idle_window_is_fragmented())
+                    self.raw_empty_window_repack_due(active)
                         || (left <= capacity / 2
                             && (!self.retired_raw_births.read().unwrap().is_empty()
                                 || data_append_credit(capacity, left) <= demand))
                 })
+    }
+
+    fn raw_empty_window_repack_due(&self, active: raw_span::Active) -> bool {
+        active.has_empty_checkpoint(self.current_offset) && self.raw_idle_window_is_fragmented()
     }
 
     pub(crate) fn checkpoint_raw_online(&mut self) -> Result<u64> {
@@ -12042,7 +12246,7 @@ impl LocalObjectStore {
         }
         let key = blake3::derive_key("TideFS missing mirror grant window v1", &demand.to_le_bytes());
         let Some(attempt) = self.begin_raw_grant_checkpoint(key, demand) else { return Ok(false) };
-        let Some(plan) = self.plan_raw_checkpoint_projection(&[], true, &[], &[], None, false,
+        let Some(plan) = self.plan_raw_checkpoint_projection(None, &[], true, &[], &[], None, false,
             self.raw_mirror_omissions.clone(), &BTreeMap::new(), Some(RawCheckpointFloor { data: demand, allow_first_inventory_debit: false, discard_rescue: false, serial_discard_rescue: false }), &[], None, true)? else {
             return Ok(false);
         };
@@ -12127,11 +12331,11 @@ impl LocalObjectStore {
             .ok_or_else(|| refused("no selected Pool root"))?;
         let mut plan = self.plan_raw_checkpoint(&[root, receipt], false, &[], &[], None, false)?
             .ok_or_else(|| refused("no disjoint workspace for a retaining inventory"))?;
-        if plan.index != *self.index.read().unwrap() {
+        if !plan.projected.retains_index() {
             return Err(refused("retaining inventory would change a current record"));
         }
         let bytes = plan.transition.checkpoint_bytes();
-        let rows: usize = plan.projected.values().map(Vec::len).sum();
+        let rows = plan.projected.count;
         if bytes > raw_inventory_wire::NATIVE_MAX_INVENTORY_BYTES as u64
             || rows > raw_inventory_wire::NATIVE_MAX_RECORDS
         {
@@ -12180,14 +12384,21 @@ impl LocalObjectStore {
     }
 
     fn raw_named_birth_held_except(&self, key: ObjectKey, owned: Option<ObjectLocation>) -> bool {
+        self.raw_name_is_held(key) || self.raw_versions_are_held(key, owned, &self.version_locations(key))
+    }
+
+    fn raw_name_is_held(&self, key: ObjectKey) -> bool {
         let logical = ReclaimObjectKey(*key.as_bytes());
         self.raw_bodies.contains_key(key)
             || self.snapshot_extent_pin_set.is_pinned(&logical)
             || self.dead_object_reclaim_queue.entry(&logical).is_some()
-            || self.version_locations(key).iter().any(|location| {
-                Some(*location) != owned && self.dead_object_reclaim_queue
-                    .entry(&receipt_bound_physical_lifetime_id(key, *location)).is_some()
-            })
+    }
+
+    fn raw_versions_are_held(&self, key: ObjectKey, owned: Option<ObjectLocation>, versions: &[ObjectLocation]) -> bool {
+        versions.iter().any(|location| {
+            Some(*location) != owned && self.dead_object_reclaim_queue
+                .entry(&receipt_bound_physical_lifetime_id(key, *location)).is_some()
+        })
     }
 
     /// One exact current-epoch body and at most its immediately following
@@ -12195,18 +12406,25 @@ impl LocalObjectStore {
     pub(crate) fn unselected_raw_prepare(
         &self, key: ObjectKey, receipt: ObjectKey,
     ) -> Option<(ObjectLocation, Option<ObjectLocation>)> {
-        let active = self.raw_span?;
+        let index = self.index.read().unwrap();
         let history = self.history.read().unwrap();
+        self.unselected_raw_prepare_in(key, receipt, &index, &history)
+    }
+
+    fn unselected_raw_prepare_in(&self, key: ObjectKey, receipt: ObjectKey,
+        index: &StoreIndex, history: &StoreHistory,
+    ) -> Option<(ObjectLocation, Option<ObjectLocation>)> {
+        let active = self.raw_span?;
         let [body] = history.get(&key).map_or(&[][..], Vec::as_slice) else { return None; };
         let append_birth = |loc: ObjectLocation| {
             loc.record_offset >= active.start
                 && loc.record_offset.checked_add(Self::checked_record_total_len_u64(loc.payload_len))
                     .is_some_and(|end| end <= self.current_offset)
-                && self.location_of(loc.key) == Some(loc)
+                && index.get(&loc.key) == Some(&loc)
         };
         if !append_birth(*body) { return None; }
         let copy = match history.get(&receipt).map_or(&[][..], Vec::as_slice) {
-            [] if self.location_of(receipt).is_none() => None,
+            [] if !index.contains_key(&receipt) => None,
             [copy] if append_birth(*copy)
                 && body.sequence.checked_add(1) == Some(copy.sequence)
                 && body.record_offset.checked_add(Self::checked_record_total_len_u64(body.payload_len))
@@ -12222,7 +12440,7 @@ impl LocalObjectStore {
         if prepares.is_empty() || !self.raw_checkpoint_authority_ready() {
             return Ok(None);
         }
-        self.plan_raw_checkpoint_projection(&[], true, &[], &[], None, false,
+        self.plan_raw_checkpoint_projection(None, &[], true, &[], &[], None, false,
             self.raw_mirror_omissions.clone(), &BTreeMap::new(), Some(RawCheckpointFloor { data: held_and_retry, allow_first_inventory_debit: false, discard_rescue: false, serial_discard_rescue: false }), prepares, None, false)
     }
 
@@ -12271,7 +12489,7 @@ impl LocalObjectStore {
         verified_rebuild_receipts: &BTreeMap<ObjectKey, ObjectLocation>,
         grant_demand: Option<u64>,
     ) -> Result<Option<RawCheckpointPlan>> {
-        self.plan_raw_checkpoint_projection(protected_exact_locations, online, latest,
+        self.plan_raw_checkpoint_projection(None, protected_exact_locations, online, latest,
             unreachable, verified_ceiling, retire_store_usage, mirror_omissions,
             verified_rebuild_receipts, grant_demand.map(|data| RawCheckpointFloor {
                 data, allow_first_inventory_debit: false, discard_rescue: false, serial_discard_rescue: false,
@@ -12281,6 +12499,7 @@ impl LocalObjectStore {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn plan_raw_checkpoint_projection(
         &self,
+        verify_omissions: Option<&mut dyn FnMut(&[ObjectKey]) -> Result<bool>>,
         protected_exact_locations: &[ObjectLocation],
         online: bool,
         latest: &[RawPoolCheckpointProjection],
@@ -12307,17 +12526,22 @@ impl LocalObjectStore {
         if empty && !online {
             return Ok(None);
         }
+        // Usage discovery may read its manifest. Finish it before taking
+        // the one ordered, borrowed Store view for decisions and encoding.
+        let current_only_usage = if retire_store_usage {
+            self.raw_checkpoint_current_usage_keys()
+        } else {
+            BTreeSet::new()
+        };
+        let predecessor = RawCheckpointPredecessor::capture(self, active);
+        let index = self.index.read().unwrap();
+        let history = self.history.read().unwrap();
+        let lookup = |key| history.get(&key).map_or(&[][..], Vec::as_slice);
         let exact: BTreeSet<_> = protected_exact_locations.iter().copied().collect();
-        let mut projected = self.history.read().unwrap().clone();
-        let mut projected_index = self.index.read().unwrap().clone();
+        let mut projected = raw_projection::Edit::default();
         let mut completed = Vec::new();
         for authority in latest {
-            completed.extend(self.project_raw_pool_checkpoint(
-                authority,
-                &exact,
-                &mut projected,
-                &mut projected_index,
-            ));
+            completed.extend(self.project_raw_pool_checkpoint(authority, &exact, &index, &history, &mut projected));
         }
         let mut omitted_keys = Vec::new();
         let mut retired_live_pair = false;
@@ -12332,15 +12556,15 @@ impl LocalObjectStore {
             // Pair removal is indivisible. Do not orphan any held birth or
             // consume a lower queue row without its own release evidence.
             if [key, receipt].into_iter().any(|key| {
-                self.raw_named_birth_held(key) || self.version_locations(key).iter().any(|loc| exact.contains(loc))
+                let versions = lookup(key);
+                self.raw_name_is_held(key) || self.raw_versions_are_held(key, None, versions)
+                    || versions.iter().any(|loc| exact.contains(loc))
             }) {
                 continue;
             }
             // No unverified history may disappear. A retained rebuild source
             // has one exact extra receipt before its indexed successor.
-            let indexed = (self.location_of(key), self.location_of(receipt));
-            let history = self.history.read().unwrap();
-            let lookup = |k| history.get(&k).map_or(&[][..], Vec::as_slice);
+            let indexed = (index.get(&key).copied(), index.get(&receipt).copied());
             let receipts = lookup(receipt);
             let eligible = match (lookup(key), receipts) {
                 ([], []) => indexed == (None, None),
@@ -12367,40 +12591,38 @@ impl LocalObjectStore {
                 retired_mirror_pair = receipts.len() == 2 || mirror_omissions.contains_key(&key);
             }
             for k in [key, receipt] {
-                retired_live_pair |= projected.remove(&k).is_some();
-                projected_index.remove(&k);
+                retired_live_pair |= projected.omit(&history, &index, k);
             }
             omitted_keys.push(key);
         }
         for &(body, copy) in unpublished {
             let receipt = crate::pool::placement_receipt_object_key(body.key);
-            if [body.key, receipt].into_iter().any(|key| self.raw_named_birth_held(key))
-                || self.unselected_raw_prepare(body.key, receipt) != Some((body, copy))
+            if [body.key, receipt].into_iter().any(|key| {
+                self.raw_name_is_held(key) || self.raw_versions_are_held(key, None, lookup(key))
+            })
+                || self.unselected_raw_prepare_in(body.key, receipt, &index, &history) != Some((body, copy))
                 || omitted_keys.contains(&body.key)
             {
                 return Ok(None);
             }
             for key in [body.key, receipt] {
-                projected.remove(&key);
-                projected_index.remove(&key);
+                projected.omit(&history, &index, key);
             }
             omitted_keys.push(body.key);
         }
-        let current_only_usage = if retire_store_usage {
-            self.raw_checkpoint_current_usage_keys()
-        } else {
-            BTreeSet::new()
-        };
         let mut omitted = 0;
         let mut retained_retirements = BTreeSet::new();
-        projected.retain(|key, versions| {
+        let retired_births = self.retired_raw_births.read().unwrap();
+        #[cfg(not(target_os = "linux"))]
+        let (mut count, mut retained_bytes) = (0usize, 0u64);
+        let mut visit = |key: &ObjectKey, versions: &[ObjectLocation]| {
             let obsolete_metadata = (is_dead_object_reclaim_entry_state_key(*key)
-                || (is_pool_pending_deletion_key(*key) && !self.index.read().unwrap().contains_key(key)))
+                || (is_pool_pending_deletion_key(*key) && !index.contains_key(key)))
                 && self
                     .dead_object_reclaim_queue
                     .entry(&ReclaimObjectKey(*key.as_bytes()))
                     .is_none();
-            let current = self.index_location(key);
+            let current = index.get(key).copied();
             let pinned = self
                 .snapshot_extent_pin_set
                 .is_pinned(&ReclaimObjectKey(*key.as_bytes()));
@@ -12415,8 +12637,8 @@ impl LocalObjectStore {
                 && verified_ceiling.is_some() && verified_ceiling == current
                 && self.dead_object_reclaim_queue.entry(&ReclaimObjectKey(*key.as_bytes())).is_none();
             let superseded_usage = current_only_usage.contains(key);
-            versions.retain(|version| {
-                let retired = self.retired_raw_births.read().unwrap().contains(&version.sequence);
+            projected.retain(key, versions, |version| {
+                let retired = retired_births.contains(&version.sequence);
                 let keep = retain_history
                     || (!retired && !obsolete_metadata && !superseded_local_anchor
                     && !superseded_ceiling && !superseded_usage)
@@ -12431,19 +12653,49 @@ impl LocalObjectStore {
                     retained_retirements.insert(version.sequence);
                 }
                 omitted += usize::from(obsolete_metadata && !keep);
+                #[cfg(not(target_os = "linux"))]
+                if keep {
+                    count += 1;
+                    if repack.is_some() {
+                        retained_bytes = retained_bytes.saturating_add(Self::checked_record_total_len_u64(version.payload_len));
+                    }
+                }
                 keep
             });
-            !versions.is_empty()
-        });
+        };
+        #[cfg(not(target_os = "linux"))]
+        for (key, versions) in history.iter() { visit(key, versions); }
+        #[cfg(target_os = "linux")]
+        if retain_history {
+            // Only explicit edits can omit a row on this path. Preserve
+            // individual marks directly; no per-key visit or dedup set.
+            let selected = self.selected_records()?;
+            for &birth in retired_births.iter() {
+                if projected.keeps(selected.at_birth(birth)?) {
+                    retained_retirements.insert(birth);
+                }
+            }
+        } else {
+            raw_projection::visit_candidates(self.selected_records()?, &history, &index, &retired_births,
+                verified_ceiling, &current_only_usage, &mut visit)?;
+        }
+        drop(retired_births);
+        #[cfg(target_os = "linux")]
+        let physical_omissions = projected.omissions(&history)?;
+        #[cfg(target_os = "linux")]
+        let mut physical = self.physical_projection(&physical_omissions, &[])?;
+        #[cfg(target_os = "linux")]
+        let (count, retained_bytes) = Self::projected_totals(&physical);
+        projected.count = count;
         // A later PUT of either slot invalidates the old witness, even if
         // that PUT was subsequently hidden by an ordinary delete.
         if !retain_history {
-            mirror_omissions.retain(|key, _| !projected.contains_key(key)
-                && !projected.contains_key(&crate::pool::placement_receipt_object_key(*key)));
+            mirror_omissions.retain(|key, _| !projected.contains(&history, key)
+                && !projected.contains(&history, &crate::pool::placement_receipt_object_key(*key)));
         }
         let limit = self.capacity_bytes();
         let inventory_layout = raw_inventory::Layout::for_member(limit);
-        let Some(payload_len) = inventory_layout.encoded_len(&projected, &mirror_omissions) else {
+        let Some(payload_len) = inventory_layout.encoded_len_for_records(count, mirror_omissions.len()) else {
             return Ok(None);
         };
         let hold = active.held_workspace();
@@ -12454,21 +12706,15 @@ impl LocalObjectStore {
         }
         let payload_len = payload_len as u64;
         let held: Vec<_> = self.raw_bodies.ranges().collect();
-        let mut staging_locations = self.raw_checkpoint_locations(&self.history.read().unwrap())?;
-        staging_locations.extend(held.iter().cloned());
-        let staging = active.checkpoint_staging_gaps(
-            self.current_offset,
-            limit,
-            staging_locations,
-        )?;
+        let staging_for_moves = || {
+            let mut locations = self.raw_checkpoint_locations(&history)?;
+            locations.extend(held.iter().cloned());
+            active.checkpoint_staging_gaps(self.current_offset, limit, locations)
+        };
         // A repack may move a tiny survivor set, not just copy one tiny
         // fragment of a largely live member. Include receipts and histories.
         let consolidation_floor = if let Some(repack) = repack {
-            let exact = projected.values().flatten().try_fold(0_u64, |sum, record| {
-                sum.checked_add(Self::checked_record_total_len_u64(record.payload_len))
-                    .filter(|&bytes| bytes <= raw_span::TARGET)
-            });
-            if exact.is_none() {
+            if retained_bytes > raw_span::TARGET {
                 return Ok(None);
             }
             Some((active.end - active.start).saturating_add(repack.minimum_gain()))
@@ -12489,17 +12735,20 @@ impl LocalObjectStore {
         } else {
             old_width
         };
-        let retained_locations = |history: &StoreHistory| -> Result<Vec<_>> {
-            let mut locations = self.raw_checkpoint_locations(history)?;
+        #[cfg(not(target_os = "linux"))]
+        let retained_locations = |changes: &raw_projection::Edit| -> Result<Vec<_>> {
+            let mut locations = changes.ranges(&history, limit)?;
             locations.extend(hold.clone());
             locations.extend(held.iter().cloned());
             Ok(locations)
         };
+        #[cfg(target_os = "linux")]
+        let mut placement = self.direct_checkpoint_space(active, &physical, &held, payload_len)?;
+        #[cfg(not(target_os = "linux"))]
+        let staging = staging_for_moves()?;
+        #[cfg(not(target_os = "linux"))]
         let mut placement = raw_span::Active::plan_direct_checkpoint(
-            limit,
-            payload_len,
-            &staging,
-            retained_locations(&projected)?,
+            limit, payload_len, &staging, retained_locations(&projected)?,
         );
         let direct = placement.as_ref().map_or(0, |(_, window)| window.end - window.start);
         let required = grant_demand.map(|floor| {
@@ -12508,9 +12757,51 @@ impl LocalObjectStore {
                 .saturating_add(RECORD_HEADER_LEN_U64).saturating_add(floor.data)
         });
         let mut copies = Vec::new();
-        // A direct successor that pays this write needs no live record copies.
-        if online && (repack.is_some() || required.is_none_or(|width| direct < width || direct <= minimum)) {
-            let retained: Vec<_> = projected.iter().flat_map(|(key, records)| {
+        // A paid direct retirement has no placement work to send to
+        // Rebalance. Keep the existing pressure and exhausted-window
+        // rules, including a mirror with only the old receipt retired.
+        let pressure_floor = if let Some(width) = required {
+            Some(width)
+        } else if retired_live_pair && self.pool_member_append_capacity()
+            .is_some_and(|(capacity, left)| data_append_credit(capacity, left) == 0)
+        {
+            let capacity = limit.saturating_sub(Self::block_device_data_start());
+            let credit = |width: u64| {
+                data_append_credit(capacity, width.saturating_sub(RECORD_HEADER_LEN_U64))
+            };
+            let overhead = limit - credit(limit);
+            // Reopen an exhausted data window, including after a prior
+            // checkpoint. Only exact physical retirement can justify
+            // this copy, not an already absent queue acknowledgement.
+            (credit(direct) < raw_span::ACTIVATION_DATA_FLOOR)
+                .then_some(overhead + raw_span::ACTIVATION_DATA_FLOOR)
+        } else if retired_mirror_pair && direct < minimum {
+            // Either member can need the bounded copy budget, even
+            // after the last pre-rebuild receipt is gone. Require
+            // strict growth rather than spending existing room.
+            minimum.checked_add(1)
+        } else {
+            None
+        };
+        // A narrow direct gain can spend the only ordinary attempt at this
+        // frontier. Search for economical follow-on room, but keep the
+        // direct plan if the bounded copy cannot earn its cost. Special
+        // funded cuts keep their own demand and discard-rescue rules.
+        let capacity = limit.saturating_sub(Self::block_device_data_start());
+        let follow_on = raw_span::ordinary_follow_on_width(capacity);
+        let ordinary = online && grant_demand.is_none() && repack.is_none()
+            && !empty && !replay_unselected_tail && hold.is_none();
+        // Moving the descriptor alone can advance the stop without
+        // resolving the fragmentation that admitted this empty-window cut.
+        let empty_repack = grant_demand.is_none() && retained_bytes <= raw_span::TARGET
+            && self.raw_empty_window_repack_due(active);
+        if online && (repack.is_some() || direct <= minimum
+            || pressure_floor.is_some_and(|floor| direct < floor)
+            || empty_repack
+            || (ordinary && old_width < follow_on && direct < follow_on)) {
+            #[cfg(target_os = "linux")]
+            let staging = staging_for_moves()?;
+            let retained: Vec<_> = projected.entries(&history).flat_map(|(key, records)| {
                 let pinned = self.snapshot_extent_pin_set.is_pinned(&ReclaimObjectKey(*key.as_bytes()));
                 let exact = &exact;
                 records.iter().map(move |record| {
@@ -12519,29 +12810,6 @@ impl LocalObjectStore {
                 })
             }).chain(hold.clone().map(|range| (range, false)))
                 .chain(held.iter().cloned().map(|range| (range, false))).collect();
-            let pressure_floor = if let Some(width) = required {
-                Some(width)
-            } else if retired_live_pair && self.pool_member_append_capacity()
-                .is_some_and(|(capacity, left)| data_append_credit(capacity, left) == 0)
-            {
-                let capacity = limit.saturating_sub(Self::block_device_data_start());
-                let credit = |width: u64| {
-                    data_append_credit(capacity, width.saturating_sub(RECORD_HEADER_LEN_U64))
-                };
-                let overhead = limit - credit(limit);
-                // Reopen an exhausted data window, including after a prior
-                // checkpoint. Only exact physical retirement can justify
-                // this copy, not an already absent queue acknowledgement.
-                (credit(direct) < raw_span::ACTIVATION_DATA_FLOOR)
-                    .then_some(overhead + raw_span::ACTIVATION_DATA_FLOOR)
-            } else if retired_mirror_pair && direct < minimum {
-                // Either member can need the bounded copy budget, even
-                // after the last pre-rebuild receipt is gone. Require
-                // strict growth rather than spending existing room.
-                minimum.checked_add(1)
-            } else {
-                None
-            };
             let pack = raw_span::Active::checkpoint_metadata_bytes(payload_len).and_then(|bytes| {
                 let rescue = grant_demand.is_some_and(|floor| floor.discard_rescue
                     && (active.epoch() != 0 || floor.serial_discard_rescue))
@@ -12578,33 +12846,49 @@ impl LocalObjectStore {
                 let mut destinations = pack.copies;
                 let window = pack.window;
                 let descriptor = pack.descriptor;
-                for (key, records) in &mut projected {
-                    if self.snapshot_extent_pin_set.is_pinned(&ReclaimObjectKey(*key.as_bytes())) {
-                        continue;
+                #[cfg(target_os = "linux")]
+                let sources = self.selected_records()?.intersecting(window.clone())
+                    .filter(|row| projected.keeps(*row));
+                #[cfg(not(target_os = "linux"))]
+                let sources = projected.entries(&history).flat_map(|(_, records)| records.iter().copied());
+                for original in sources {
+                    let end = original.record_offset + Self::checked_record_total_len_u64(original.payload_len);
+                    if original.record_offset >= window.end || end <= window.start { continue; }
+                    if exact.contains(&original) || self.snapshot_extent_pin_set.is_pinned(&ReclaimObjectKey(*original.key.as_bytes())) {
+                        return Err(StoreError::InvalidOptions { reason: "relocation window includes a protected birth" });
                     }
-                    for record in records {
-                        let original = *record;
-                        let end = original.record_offset + Self::checked_record_total_len_u64(original.payload_len);
-                        if exact.contains(&original) || original.record_offset >= window.end || end <= window.start {
-                            continue;
-                        }
-                        let destination = destinations.take(original.record_offset, end - original.record_offset, descriptor)
-                            .ok_or(StoreError::InvalidOptions { reason: "raw staging plan does not cover this record" })?;
-                        record.record_offset = destination;
-                        record.payload_offset = destination + RECORD_HEADER_LEN_U64;
-                        if projected_index.get(key) == Some(&original) {
-                            projected_index.insert(*key, *record);
-                        }
-                        copies.push((original, *record));
-                    }
+                    copies.push((original, original));
+                }
+                // The address index narrows the source set, not the
+                // previous key/birth order of packing and media writes.
+                #[cfg(target_os = "linux")]
+                copies.sort_unstable_by_key(|(from, _)| (from.key, from.sequence));
+                for (original, relocated) in &mut copies {
+                    let original = *original;
+                    let end = original.record_offset + Self::checked_record_total_len_u64(original.payload_len);
+                    let destination = destinations.take(original.record_offset, end - original.record_offset, descriptor)
+                        .ok_or(StoreError::InvalidOptions { reason: "raw staging plan does not cover this record" })?;
+                    *relocated = ObjectLocation {
+                        record_offset: destination,
+                        payload_offset: destination + RECORD_HEADER_LEN_U64,
+                        ..original
+                    };
+                }
+                for &(from, to) in &copies {
+                    projected.relocate(&history, &index, from.key, from, to)?;
+                }
+                #[cfg(target_os = "linux")]
+                if !copies.is_empty() {
+                    physical = self.physical_projection(&physical_omissions, &copies)?;
                 }
                 let anchor = matches!(repack, Some(RawRepack::ReopenPrefix | RawRepack::TightenReopenTail));
-                let retained = retained_locations(&projected)?;
-                placement = if anchor {
-                    raw_span::Active::choose_checkpoint_window(limit, payload_len, descriptor, retained, Some(window))
-                } else {
-                    raw_span::Active::checkpoint_window(limit, payload_len, descriptor, retained)
-                }.map(|window| (descriptor, window));
+                let requested = anchor.then_some(window);
+                #[cfg(target_os = "linux")]
+                let window = self.projected_checkpoint_window(active, &physical, &held, payload_len, descriptor, requested);
+                #[cfg(not(target_os = "linux"))]
+                let window = raw_span::Active::choose_checkpoint_window(limit, payload_len, descriptor,
+                    retained_locations(&projected)?, requested);
+                placement = window.map(|window| (descriptor, window));
             }
         }
         #[allow(unused_mut)]
@@ -12629,17 +12913,35 @@ impl LocalObjectStore {
             // This full window already excludes the projected inventory,
             // held ranges and new descriptor. Retain all old append space
             // and the requested gain before donating a bounded suffix.
-            let width = required.unwrap_or(0).max(minimum.saturating_add(1))
+            let useful_room = if ordinary && window.end - window.start >= follow_on { follow_on } else { 0 };
+            let width = required.unwrap_or(0).max(minimum.saturating_add(1)).max(useful_room)
                 .max(raw_span::ACTIVATION_DATA_FLOOR);
             let records = (payload_len as usize - raw_inventory_wire::HEADER) / inventory_layout.row_bytes();
-            self.carve_hosted_checkpoint_runway(&mut window, width, records, &retired_hosted_pairs)
+            self.plan_hosted_checkpoint_runway(active, &physical, &held, payload_len, descriptor,
+                &mut window, width, records, &retired_hosted_pairs)
         } else { None };
+        // A no-fit quote never reads omission payloads. Release both
+        // views so the verifier can observe these same exact pairs.
+        let (index, history) = if let Some(verify) = verify_omissions {
+            drop(history);
+            drop(index);
+            let approved = verify(&omitted_keys)?;
+            // A clean veto can select another plan; it also requires the
+            // original authority to still be current.
+            self.ensure_writable("verify raw member inventory omissions")?;
+            if !predecessor.current(self) {
+                return Err(StoreError::InvalidOptions { reason: "raw retirement lost its selected predecessor" });
+            }
+            if !approved { return Ok(None); }
+            let index = self.index.read().unwrap();
+            let history = self.history.read().unwrap();
+            (index, history)
+        } else { (index, history) };
         // Relocation changes addresses, not the set of fixed-width rows.
         // Only the inventory that will be installed needs encoding or a digest.
-        let payload = raw_inventory::encode(
+        let payload = raw_inventory::encode_change(
             inventory_layout,
-            &projected_index,
-            &projected,
+            &index, &history, &projected,
             &retained_retirements,
             self.next_sequence,
             &mirror_omissions,
@@ -12647,14 +12949,17 @@ impl LocalObjectStore {
             .ok_or(StoreError::InvalidOptions {
                 reason: "final raw checkpoint differs from its planned inventory length",
             })?;
+        drop(history);
+        drop(index);
         let transition = active.checkpoint_transition(descriptor, window, payload, limit)?;
         Ok(Some(RawCheckpointPlan {
-            transition, projected, index: projected_index, retained_retirements, mirror_omissions,
+            transition, projected, retained_retirements, mirror_omissions,
             completed, omitted_keys, omitted, copies, verify_live_predecessor: online,
-            replay_unselected_tail, selector: active.selector(),
-            frontier: (self.current_offset, self.next_sequence),
+            replay_unselected_tail, predecessor,
             #[cfg(target_os = "linux")]
             hosted_runway,
+            #[cfg(target_os = "linux")]
+            physical,
             #[cfg(target_os = "linux")]
             repack_source: None,
         }))
@@ -12687,11 +12992,16 @@ impl LocalObjectStore {
         retired_keys: &mut Vec<ObjectKey>,
         attempt: Option<RawCheckpointAttempt>,
     ) -> Result<(u64, usize)> {
-        let active = self.raw_span.filter(|span| span.selector() == plan.selector)
-            .filter(|_| (self.current_offset, self.next_sequence) == plan.frontier)
-            .ok_or(StoreError::InvalidOptions { reason: "raw checkpoint plan lost its exact append frontier" })?;
+        if !plan.predecessor.same_frontier(self) {
+            return Err(StoreError::InvalidOptions { reason: "raw checkpoint plan lost its exact append frontier" });
+        }
         self.ensure_writable("checkpoint raw member inventory")?;
         self.ensure_pool_raw_mutation_allowed()?;
+        if !plan.predecessor.current(self) {
+            if let Some(attempt) = attempt { self.refund_raw_checkpoint_attempt(attempt); }
+            return Err(StoreError::InvalidOptions { reason: "raw checkpoint plan lost its settled authority" });
+        }
+        let active = self.raw_span.expect("matched raw checkpoint predecessor");
         // Reserving detached bytes does not advance the replay frontier.
         // A plan made before a reservation must not consume its destination.
         if self.raw_checkpoint_conflicts(&plan) {
@@ -12700,6 +13010,8 @@ impl LocalObjectStore {
             }
             return Ok((0, 0));
         }
+        #[cfg(target_os = "linux")]
+        self.check_physical_change(&plan)?;
         // A live lease and a new append window may never overlap. Parked
         // plans from the predecessor cannot reacquire after the advance.
         if let Err(state) = self.raw_read_generation.fetch_update(
@@ -12723,14 +13035,18 @@ impl LocalObjectStore {
             return Ok((0, 0));
         }
         #[cfg(target_os = "linux")]
-        let hosted_runway = plan.hosted_runway.clone();
-        #[cfg(target_os = "linux")]
         let mut repack_source = plan.repack_source;
         let RawCheckpointPlan {
-            transition, projected, index: projected_index, retained_retirements, mirror_omissions,
-            completed, omitted_keys, omitted, copies, verify_live_predecessor, replay_unselected_tail, ..
+            transition, projected, retained_retirements, mirror_omissions,
+            completed, omitted_keys, omitted, copies, verify_live_predecessor, replay_unselected_tail,
+            #[cfg(target_os = "linux")]
+            physical,
+            #[cfg(target_os = "linux")]
+            hosted_runway,
+            ..
         } = plan;
-        let lifetimes = build_receipt_bound_physical_lifetime_index(&projected)?;
+        #[cfg(not(target_os = "linux"))]
+        let lifetimes = build_physical_lifetimes(projected.entries(&self.history.read().unwrap()), |_| Ok(()))?;
         self.repair_raw_selectors()?;
         // A tombstone is no longer consulted after publication. Require
         // the durable prefix to replay to this exact inventory first. The
@@ -12794,18 +13110,16 @@ impl LocalObjectStore {
         )?;
         // The fallible work above leaves the live index alone. Install the
         // projection only after the two verified selector writes complete.
-        if !copies.is_empty() || !completed.is_empty() || !omitted_keys.is_empty() {
-            self.replace_index(projected_index);
-        }
+        #[cfg(target_os = "linux")]
+        self.install_physical_change(physical, hosted_runway);
+        projected.install(self);
         retired_keys.extend(omitted_keys);
         let removed = self.dead_object_reclaim_queue.ack_reclaimed(&completed);
         debug_assert_eq!(removed, completed.len());
-        *self.history.write().unwrap() = projected;
         *self.retired_raw_births.write().unwrap() = retained_retirements;
         self.raw_mirror_omissions = mirror_omissions;
-        self.receipt_bound_physical_lifetimes = lifetimes;
-        #[cfg(target_os = "linux")]
-        if let Some(range) = hosted_runway { self.accept_hosted_checkpoint_runway(range); }
+        #[cfg(not(target_os = "linux"))]
+        { self.receipt_bound_physical_lifetimes = lifetimes; }
         Ok((checkpoint_bytes, omitted))
     }
 
@@ -12985,8 +13299,9 @@ impl LocalObjectStore {
         &self,
         authority: &RawPoolCheckpointProjection,
         exact: &BTreeSet<ObjectLocation>,
-        projected: &mut StoreHistory,
-        projected_index: &mut StoreIndex,
+        index: &StoreIndex,
+        history: &StoreHistory,
+        projected: &mut raw_projection::Edit,
     ) -> Vec<ReclaimObjectKey> {
         // Old checkpoint payloads may have exact queue rows. Complete a
         // row and forget its source in the *same* selected inventory.
@@ -13000,9 +13315,9 @@ impl LocalObjectStore {
             {
                 continue;
             }
-            let current = self.index_location(&key);
-            if let Some(versions) = projected.get_mut(&key) {
-                versions.retain(|version| {
+            let current = index.get(&key).copied();
+            if let Some(versions) = history.get(&key) {
+                projected.retain(&key, versions, |version| {
                     if Some(version) == current.as_ref() || exact.contains(version) {
                         return true;
                     }
@@ -13012,7 +13327,7 @@ impl LocalObjectStore {
                             return true;
                         }
                         let row = dead_object_reclaim_entry_state_key(id);
-                        if self.history.read().unwrap().get(&row).is_some_and(|versions| {
+                        if history.get(&row).is_some_and(|versions| {
                             versions.iter().any(|location| exact.contains(location))
                         }) || self
                             .snapshot_extent_pin_set
@@ -13028,8 +13343,7 @@ impl LocalObjectStore {
             }
         }
         for key in queue_keys {
-            projected_index.remove(&key);
-            projected.remove(&key);
+            projected.omit(history, index, key);
         }
         completed
     }
@@ -13042,20 +13356,7 @@ impl LocalObjectStore {
     }
 
     fn inventory_ranges(inventory: &StoreHistory, limit: u64) -> Result<Vec<std::ops::Range<u64>>> {
-        inventory
-            .values()
-            .flatten()
-            .map(|record| {
-                let end = record
-                    .record_offset
-                    .checked_add(Self::checked_record_total_len_u64(record.payload_len))
-                    .filter(|&end| end <= limit)
-                    .ok_or(StoreError::InvalidOptions {
-                        reason: "held raw record leaves member geometry",
-                    })?;
-                Ok(record.record_offset..end)
-            })
-            .collect()
+        raw_projection::Edit::default().ranges(inventory, limit)
     }
 
     fn copy_raw_checkpoint_put(
@@ -13507,7 +13808,7 @@ impl LocalObjectStore {
                 let resume_prepublication_batch = self.prepublication_tail_verification_deferred;
                 if resume_prepublication_batch {
                     self.flush_and_verify_prepublication_tail()?;
-                    self.prepublication_tail_verification_deferred = false;
+                    self.close_prepublication_tail();
                 }
                 let compact_result = self.compact_block_device_live_records();
                 if resume_prepublication_batch {
@@ -15300,32 +15601,34 @@ impl LocalObjectStore {
         let gap = gaps.last().unwrap();
         let at = gap.end - frame;
         let to = ObjectLocation { record_offset: at, payload_offset: at + RECORD_HEADER_LEN_U64, ..from };
-        let mut projected = self.history.read().unwrap().clone();
-        let versions = projected.get_mut(&root).unwrap();
-        assert_eq!(versions.last(), Some(&from));
-        *versions.last_mut().unwrap() = to;
-        let mut index = self.index.read().unwrap().clone();
-        assert_eq!(index.insert(root, to), Some(from));
+        let index = self.index.read().unwrap();
+        let history = self.history.read().unwrap();
+        let mut projected = raw_projection::Edit::default();
+        projected.count = history.values().map(Vec::len).sum();
+        projected.relocate(&history, &index, root, from, to).unwrap();
         let retained_retirements = self.retired_raw_births.read().unwrap().clone();
         let mirror_omissions = self.raw_mirror_omissions.clone();
-        let payload = raw_inventory::encode(raw_inventory::Layout::for_member(limit), &index,
+        let payload = raw_inventory::encode_change(raw_inventory::Layout::for_member(limit), &index, &history,
             &projected, &retained_retirements, self.next_sequence, &mirror_omissions).unwrap().unwrap();
         let descriptor = at - raw_span::Active::checkpoint_metadata_bytes(payload.len() as u64).unwrap();
         assert!(descriptor >= gap.start);
         let window = raw_span::Active::checkpoint_window(limit, payload.len() as u64, descriptor,
-            self.raw_checkpoint_locations(&projected).unwrap()).unwrap();
+            projected.ranges(&history, limit).unwrap()).unwrap();
         let transition = active.checkpoint_transition(descriptor, window, payload, limit).unwrap();
         let plan = RawCheckpointPlan {
-            transition, projected, index, retained_retirements, mirror_omissions,
+            transition, projected, retained_retirements, mirror_omissions,
             completed: Vec::new(), omitted_keys: Vec::new(), omitted: 0,
             copies: vec![(from, to)], verify_live_predecessor: true, replay_unselected_tail: false,
-            selector: active.selector(),
-            frontier: (self.current_offset, self.next_sequence),
+            predecessor: RawCheckpointPredecessor::capture(self, active),
             #[cfg(target_os = "linux")]
             hosted_runway: None,
             #[cfg(target_os = "linux")]
+            physical: self.physical_projection(&[], &[(from, to)]).unwrap(),
+            #[cfg(target_os = "linux")]
             repack_source: None,
         };
+        drop(history);
+        drop(index);
         assert!(self.install_raw_checkpoint(plan, &mut Vec::new(), None).unwrap().0 > 0);
         to
     }
@@ -16522,6 +16825,10 @@ impl InventoryInstall {
             file, path, data_end, self.destination, RawPositionedIo::SingleAttempt,
         )?;
         let (_, digest) = observed.verify(path, self.destination)?;
+        self.require_digest(digest)
+    }
+
+    fn require_digest(self, digest: Option<ProductionIntegrityDigest>) -> Result<()> {
         if digest != Some(self.digest) {
             return Err(StoreError::InvalidOptions {
                 reason: "inventory-only record differs after sync",
@@ -20912,6 +21219,8 @@ mod block_device_open_tests {
         let ordinary = put(&mut owner, not_retired, b"old ordinary copy");
         owner.delete_and_retire_raw_current(held).unwrap();
         owner.delete_and_retire_raw_current(collected).unwrap();
+        let protected_old = put(&mut owner, collected, b"another retired birth of the same key");
+        owner.delete_and_retire_raw_current(collected).unwrap();
         owner.delete(not_retired).unwrap();
         let new = put(&mut owner, collected, b"new copy");
         owner.sync_strict_pool_authority().unwrap();
@@ -20919,22 +21228,19 @@ mod block_device_open_tests {
         let mut owner = open().unwrap();
         assert_eq!(
             *owner.retired_raw_births.read().unwrap(),
-            BTreeSet::from([guard.sequence, old.sequence])
+            BTreeSet::from([guard.sequence, old.sequence, protected_old.sequence])
         );
         assert!(
             owner
-                .compact_retaining(&[], &[guard])
+                .compact_retaining(&[], &[guard, protected_old])
                 .unwrap()
                 .raw_checkpoint_bytes
                 > 0
         );
         drop(owner);
         let mut owner = open().unwrap();
-        assert_eq!(*owner.retired_raw_births.read().unwrap(), BTreeSet::from([guard.sequence]));
-        assert!(owner
-            .version_locations_of(collected)
-            .iter()
-            .all(|l| *l == new));
+        assert_eq!(*owner.retired_raw_births.read().unwrap(), BTreeSet::from([guard.sequence, protected_old.sequence]));
+        assert_eq!(owner.version_locations_of(collected), vec![protected_old, new]);
         assert_eq!(
             owner.get_at_location(guard).unwrap(),
             b"protected exact bytes"
@@ -20944,6 +21250,7 @@ mod block_device_open_tests {
             b"old ordinary copy"
         );
         assert_eq!(owner.get_at_location(new).unwrap(), b"new copy");
+        assert_eq!(owner.get_at_location(protected_old).unwrap(), b"another retired birth of the same key");
         put(
             &mut owner,
             ObjectKey::from_name(b"successor progress"),
@@ -20961,6 +21268,64 @@ mod block_device_open_tests {
         assert!(owner.retired_raw_births.read().unwrap().is_empty());
         assert!(owner.version_locations_of(held).is_empty());
         assert_eq!(owner.get_at_location(new).unwrap(), b"new copy");
+    }
+
+    #[test]
+    fn raw_checkpoint_declines_a_new_pin_at_the_same_append_frontier() {
+        let dir = tempdir().unwrap();
+        let image = dir.path().join("member.img");
+        File::create(&image).unwrap().set_len(64 << 20).unwrap();
+        let id = block_test_identity();
+        LocalObjectStore::initialize_block_device_bootstrap(&image, id).unwrap();
+        let mut store = LocalObjectStore::open_block_device_writable_existing(&image, block_options(48 << 20), id).unwrap();
+        let key = ObjectKey::from_name(b"retirement nomination disarmed by a snapshot");
+        store.put_direct(key, &vec![0xa7; 40 << 20]).unwrap();
+        let old = store.location_of(key).unwrap();
+        assert!(store.delete_and_retire_raw_current(key).unwrap());
+        store.sync_strict_pool_authority().unwrap();
+        let plan = store.plan_raw_checkpoint(&[], true, &[], &[], None, false).unwrap().unwrap();
+        assert!(!plan.projected.contains(&store.history.read().unwrap(), &key));
+        let slots = store.span_slots_for_test();
+        store.pin_snapshot_extent("late checkpoint pin", ReclaimObjectKey(*key.as_bytes()));
+        assert!(plan.predecessor.same_frontier(&store));
+        assert!(matches!(store.install_raw_checkpoint(plan, &mut Vec::new(), None),
+            Err(StoreError::InvalidOptions { reason: "raw checkpoint plan lost its settled authority" })));
+        assert_eq!(store.span_slots_for_test(), slots);
+        assert_eq!(store.version_locations(key).last(), Some(&old));
+    }
+
+    #[test]
+    fn ordinary_follow_on_is_priced_in_data_bytes_not_raw_width() {
+        for capacity in [8 << 20, 64 << 20, 1 << 30] {
+            let width = raw_span::ordinary_follow_on_width(capacity);
+            let target = raw_span::TARGET.min(data_append_credit(capacity, capacity / 2));
+            assert_eq!(data_append_credit(capacity, width - RECORD_HEADER_LEN_U64), target);
+            assert!(data_append_credit(capacity, width - RECORD_HEADER_LEN_U64 - 1) < target);
+        }
+    }
+
+    #[test]
+    fn raw_checkpoint_same_disk_frontier_does_not_bind_a_reopened_owner() {
+        let dir = tempdir().unwrap();
+        let image = dir.path().join("member.img");
+        File::create(&image).unwrap().set_len(64 << 20).unwrap();
+        let id = block_test_identity();
+        LocalObjectStore::initialize_block_device_bootstrap(&image, id).unwrap();
+        let open = || LocalObjectStore::open_block_device_writable_existing(&image, block_options(48 << 20), id).unwrap();
+        let mut store = open();
+        let key = ObjectKey::from_name(b"reopened predecessor retirement");
+        store.put_direct(key, &vec![0xb2; 40 << 20]).unwrap();
+        assert!(store.delete_and_retire_raw_current(key).unwrap());
+        store.sync_strict_pool_authority().unwrap();
+        let slots = store.span_slots_for_test();
+        let plan = store.plan_raw_checkpoint(&[], true, &[], &[], None, false).unwrap().unwrap();
+        drop(store);
+        let mut reopened = open();
+        assert_eq!((reopened.current_offset, reopened.next_sequence), plan.predecessor.frontier);
+        assert_eq!(reopened.span_slots_for_test(), slots);
+        assert!(matches!(reopened.install_raw_checkpoint(plan, &mut Vec::new(), None),
+            Err(StoreError::InvalidOptions { reason: "raw checkpoint plan lost its exact append frontier" })));
+        assert_eq!(reopened.span_slots_for_test(), slots);
     }
 
     #[test]
@@ -21266,11 +21631,11 @@ mod block_device_open_tests {
         assert_eq!(gaps, [aligned_limit - 2 * raw_span::ALIGN..aligned_limit]);
         let plan = owner.plan_raw_checkpoint(&[], false, &[], &[], None, false)
             .unwrap().expect("compact inventory fits the real member");
-        let rows: usize = plan.projected.values().map(Vec::len).sum();
+        let rows = plan.projected.count;
         assert_eq!(rows, expected.len());
         assert!(plan.copies.is_empty());
         assert_eq!(plan.transition.checkpoint_bytes(), (17 + rows * 57) as u64);
-        let retained = owner.raw_checkpoint_locations(&plan.projected).unwrap();
+        let retained = plan.projected.ranges(&owner.history.read().unwrap(), limit).unwrap();
         let former = (16 + rows * 65) as u64;
         assert!(raw_span::Active::plan_direct_checkpoint(limit, former, &gaps, retained).is_none());
         assert!(plan.transition.next.start <= retired_location.record_offset + raw_span::ALIGN);
@@ -21794,6 +22159,18 @@ mod block_device_open_tests {
         // The same layout without the hold offers it as ordinary space.
         let unheld = raw_span::Active::checkpoint_window(limit, width, at + align, locations.clone()).unwrap();
         assert!(unheld.start <= hold.start && hold.end <= unheld.end);
+        #[cfg(target_os = "linux")]
+        {
+            let physical = writer.physical_projection(&[], &[]).unwrap();
+            let mut retained = locations.clone();
+            retained.push(hold.clone());
+            for requested in [None, Some(hold.clone()), Some(at + 2 * align..at + 3 * align)] {
+                assert_eq!(
+                    writer.projected_checkpoint_window(old, &physical, &[], width, at + align, requested.clone()),
+                    raw_span::Active::choose_checkpoint_window(limit, width, at + align, retained.clone(), requested),
+                );
+            }
+        }
         let staging = old.checkpoint_staging_gaps(writer.current_offset, limit, locations).unwrap();
         let avoids_hold = |range: &std::ops::Range<u64>| range.end <= hold.start || hold.end <= range.start;
         assert!(staging.iter().all(avoids_hold));
@@ -22263,6 +22640,38 @@ mod block_device_open_tests {
         raw_checkpoint_relocation_case(false, false, Some(5));
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn detached_repack_fences_revocation_at_choice_or_before_live_adoption() {
+        raw_checkpoint_relocation_case(false, false, Some(6));
+        raw_checkpoint_relocation_case(false, false, Some(7));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn detached_repack_keeps_both_old_births_after_later_short_copy() {
+        raw_checkpoint_relocation_case(false, false, Some(8));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn detached_repack_does_not_reserve_a_stale_pin_authority() {
+        raw_checkpoint_relocation_case(false, false, Some(9));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn detached_repack_defers_terminal_readback_pressure_without_selecting() {
+        raw_checkpoint_relocation_case(false, false, Some(10));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn detached_repack_fences_changed_destination_or_inventory_readback() {
+        raw_checkpoint_relocation_case(false, false, Some(11));
+        raw_checkpoint_relocation_case(false, false, Some(12));
+    }
+
     fn raw_checkpoint_relocation_case(damage_copy: bool, damage_source: bool, captured: Option<u8>) {
         const MIB: u64 = 1 << 20;
         let dir = tempdir().unwrap();
@@ -22293,11 +22702,19 @@ mod block_device_open_tests {
         let bridge = ObjectKey::from_name(b"live bridge");
         let bytes = |framed, fill| vec![fill; (framed - RECORD_OVERHEAD_BYTES) as usize];
         let left_bytes = bytes(9 * MIB, 0x37);
-        let bridge_bytes = bytes(384 << 10, 0x45);
+        let two = captured == Some(8);
+        let bridge_bytes = bytes(if two { 192 << 10 } else { 384 << 10 }, 0x45);
         store.put_direct(left, &left_bytes).unwrap();
         store.put_direct(before, &bytes(5 * MIB, 0x91)).unwrap();
         store.put_direct(bridge, &bridge_bytes).unwrap();
         let original = store.location_of(bridge).unwrap();
+        #[cfg(target_os = "linux")]
+        let mate = two.then(|| {
+            let key = ObjectKey::from_name(b"second live bridge");
+            let payload = bytes(192 << 10, 0x82);
+            store.put_direct(key, &payload).unwrap();
+            (store.location_of(key).unwrap(), payload)
+        });
         store.put_direct(after, &bytes(5 * MIB, 0x92)).unwrap();
         let limit = store.capacity_bytes() / raw_span::ALIGN * raw_span::ALIGN;
         let right_end = limit - (512 << 10) - 2 * RECORD_OVERHEAD_BYTES;
@@ -22504,17 +22921,20 @@ mod block_device_open_tests {
         #[cfg(target_os = "linux")]
         if let Some(case) = captured {
             let plan = store.plan_raw_checkpoint(&[], true, &[], &[], None, false).unwrap().unwrap();
-            let &[(from, to)] = plan.copies.as_slice() else { panic!("expected one real relocation"); };
-            assert_eq!(from, original);
+            assert_eq!(plan.copies.len(), 1 + usize::from(two));
+            let copy = plan.copies.iter().position(|(from, _)| *from == original).unwrap();
+            let (from, to) = plan.copies[copy];
+            let copied_bytes = to.payload_len + crate::host_io::RELOCATE_METADATA as u64;
             let mut source = store.raw_read_source().unwrap().unwrap();
             // Supply only the transport in this Store fixture. Everything
             // after receiving the sealed frame is the real handoff and cut.
-            source.hosted_file = Some(Arc::new(File::open(&image).unwrap()));
+            source.hosted_file = hosted_read::retain_reader(&File::open(&image).unwrap());
             let lease = source.pin_shared().unwrap();
             let (_, len) = lease.frame_read_bound(from);
-            let captured = PreparedRawRepack { plan, source, lease, copy: 0, len: len as usize };
+            let captured = PreparedRawRepack { plan, source, lease, copy, len: len as usize };
             let reads = INLINE_RELOCATION_READS.get();
-            let observed = captured.observe(|file, offset, len, _| {
+            let observed = captured.observe(|reader, offset, len, _| {
+                let file = reader.test_file();
                 assert_eq!(offset, original.record_offset);
                 let sealed = crate::host_io::Image::initialize(len, |bytes| {
                     file.read_exact_at(bytes, offset)?;
@@ -22523,7 +22943,7 @@ mod block_device_open_tests {
                 Ok(Ok(sealed))
             }).unwrap();
             assert!(!store.raw_read_pins_active());
-            assert!(matches!(observed.plan.repack_source.as_ref(), Some((0, Ok(_)))));
+            assert!(matches!(observed.plan.repack_source.as_ref(), Some((chosen, Ok(_))) if *chosen == copy));
             if case == 1 {
                 let append = ObjectKey::from_name(b"frontier moved before captured relocation rejoin");
                 store.put_direct(append, b"accepted under the old selector").unwrap();
@@ -22550,6 +22970,19 @@ mod block_device_open_tests {
                 let old_source = observed.source.clone();
                 let old_pair = store.span_slots_for_test();
                 let descriptor = observed.plan.transition.next.selector().tip.offset;
+                let inventory_bytes = observed.plan.transition.checkpoint_bytes() as usize;
+                let mate_destination = mate.as_ref().and_then(|(loc, _)| {
+                    observed.plan.copies.iter().find_map(|(from, to)| (from == loc).then_some(*to))
+                });
+                if case == 9 {
+                    store.pin_snapshot_extent("snapshot after observation", ReclaimObjectKey(*bridge.as_bytes()));
+                    assert!(observed.plan.predecessor.same_frontier(&store));
+                    assert!(store.reserve_hosted_repack_plan(observed.plan).unwrap().is_none());
+                    assert!(!gate.host_selecting());
+                    assert_eq!(store.span_slots_for_test(), old_pair);
+                    assert_eq!(store.location_of(bridge), Some(original));
+                    return;
+                }
                 if case == 4 {
                     let pin = old_source.pin_shared().unwrap();
                     assert!(store.reserve_hosted_repack_plan(observed.plan).unwrap().is_none());
@@ -22565,16 +22998,64 @@ mod block_device_open_tests {
                 let parked = store.raw_read_source().unwrap().unwrap();
                 assert!(parked.pin_shared().is_none());
                 assert!(store.put_direct(ObjectKey::from_name(b"refused during repack"), b"absent").is_err());
-                let (host, worker) = crate::host_io::relocation_test_host(case == 5);
+                let frame_len = |loc: ObjectLocation| LocalObjectStore::checked_record_total_len_u64(loc.payload_len) as usize;
+                let mut steps = vec![(true, to.record_offset, copied_bytes as usize)];
+                let short_at = match case { 5 => Some(1), 8 => Some(3), _ => None };
+                if let Some((loc, _)) = &mate {
+                    steps.push((false, loc.record_offset, frame_len(*loc)));
+                    steps.push((true, mate_destination.expect("second relocation").record_offset, frame_len(*loc)));
+                }
+                if short_at.is_none() {
+                    steps.push((false, to.record_offset, frame_len(to)));
+                    if !matches!(case, 10 | 11) {
+                        for offset in (0..inventory_bytes).step_by(crate::host_io::MAX_RELOCATION) {
+                            steps.push((false, descriptor + raw_span::ALIGN + offset as u64,
+                                (inventory_bytes - offset).min(crate::host_io::MAX_RELOCATION)));
+                        }
+                    }
+                }
+                let refused = (case == 10).then_some(2);
+                let damage = match case {
+                    11 => Some((2, store.current_file.try_clone().unwrap())),
+                    12 => Some((3, store.current_file.try_clone().unwrap())),
+                    _ => None,
+                };
+                let expected_work: u64 = steps.iter().enumerate().map(|(i, (_, _, bytes))| {
+                    let sequence = Some(i as u64 + 1);
+                    if refused == sequence { 0 }
+                    else if short_at == sequence { RECORD_HEADER_LEN_U64 }
+                    else { *bytes as u64 }
+                }).sum();
+                let (host, worker) = crate::host_io::relocation_test_host(steps, short_at, refused, damage);
+                assert!(gate.1.set(host.import_key()).is_ok());
                 work.run(&host);
                 let (wire_bytes, _peer) = worker.join().unwrap();
-                assert_eq!(wire_bytes, to.payload_len + crate::host_io::RELOCATE_METADATA as u64);
+                assert_eq!(wire_bytes, expected_work);
                 assert_eq!(store.span_slots_for_test(), old_pair, "off-owner staging cannot select");
                 assert_eq!(store.next_sequence, frontier);
                 assert_eq!(store.location_of(bridge), Some(original));
                 assert!(parked.pin_shared().is_none());
-                if case == 5 {
-                    assert!(matches!(store.join_hosted_idle_repack(work), Err(StoreError::Io {
+                if case >= 10 {
+                    let result = store.join_hosted_idle_repack(work, || !host.lost());
+                    if case == 10 {
+                        assert_eq!(result.unwrap(), 0);
+                        assert!(!gate.host_selecting() && !gate.transition_requires_reopen());
+                        assert!(store.raw_checkpoint_attempts().is_none_or(|attempt| !attempt.ordinary_spent));
+                    } else {
+                        assert!(result.is_err() && gate.transition_requires_reopen());
+                    }
+                    assert_eq!(store.span_slots_for_test(), old_pair);
+                    assert_eq!(store.location_of(bridge), Some(original));
+                    drop(store);
+                    let cold = LocalObjectStore::open_block_device_read_only_existing(
+                        &image, options, id.pool_guid, id.device_guid,
+                    ).unwrap();
+                    assert_eq!(cold.location_of(bridge), Some(original));
+                    assert_eq!(cold.get(bridge).unwrap().unwrap(), bridge_bytes);
+                    return;
+                }
+                if matches!(case, 5 | 8) {
+                    assert!(matches!(store.join_hosted_idle_repack(work, || !host.lost()), Err(StoreError::Io {
                         operation: "stage inventory-only record", source, ..
                     }) if source.kind() == io::ErrorKind::WriteZero));
                     assert!(!gate.host_selecting() && !gate.transition_requires_reopen());
@@ -22582,6 +23063,16 @@ mod block_device_open_tests {
                     assert_eq!(store.span_slots_for_test(), old_pair);
                     assert_eq!(store.get(bridge).unwrap().unwrap(), bridge_bytes);
                     assert!(store.raw_read_source().unwrap().unwrap().pin_shared().is_some());
+                    if let Some((loc, payload)) = mate {
+                        assert_eq!(store.location_of(loc.key), Some(loc));
+                        drop(store);
+                        let cold = LocalObjectStore::open_block_device_read_only_existing(
+                            &image, options, id.pool_guid, id.device_guid,
+                        ).unwrap();
+                        assert_eq!(cold.location_of(bridge), Some(original));
+                        assert_eq!(cold.location_of(loc.key), Some(loc));
+                        assert_eq!(cold.get(loc.key).unwrap().unwrap(), payload);
+                    }
                     return;
                 }
                 if case == 3 {
@@ -22589,7 +23080,7 @@ mod block_device_open_tests {
                     store.current_file.read_exact_at(&mut old, descriptor).unwrap();
                     store.current_file.write_all_at(&[old[0] ^ 1], descriptor).unwrap();
                     store.current_file.sync_data().unwrap();
-                    assert!(store.join_hosted_idle_repack(work).is_err());
+                    assert!(store.join_hosted_idle_repack(work, || panic!("a divergent descriptor cannot authorize a choice")).is_err());
                     assert!(gate.transition_requires_reopen());
                     assert_eq!(store.span_slots_for_test(), old_pair);
                     assert_eq!(store.location_of(bridge), Some(original));
@@ -22601,7 +23092,28 @@ mod block_device_open_tests {
                     assert_eq!(cold.get(bridge).unwrap().unwrap(), bridge_bytes);
                     return;
                 }
-                assert!(store.join_hosted_idle_repack(work).unwrap() > 0);
+                if case >= 6 {
+                    let samples = std::cell::Cell::new(0);
+                    let result = store.join_hosted_idle_repack(work, || {
+                        let sample = samples.get() + 1;
+                        samples.set(sample);
+                        if sample == case - 5 { host.disconnect(); }
+                        !host.lost()
+                    });
+                    assert!(result.is_err() && host.lost() && gate.transition_requires_reopen());
+                    assert_eq!(samples.get(), case - 5);
+                    assert_eq!(store.span_slots_for_test() == old_pair, case == 6);
+                    assert_eq!(store.location_of(bridge), Some(original));
+                    assert!(parked.pin_shared().is_none());
+                    drop(store);
+                    let cold = LocalObjectStore::open_block_device_read_only_existing(
+                        &image, options, id.pool_guid, id.device_guid,
+                    ).unwrap();
+                    assert_eq!(cold.location_of(bridge), Some(if case == 6 { original } else { to }));
+                    assert_eq!(cold.get(bridge).unwrap().unwrap(), bridge_bytes);
+                    return;
+                }
+                assert!(store.join_hosted_idle_repack(work, || !host.lost()).unwrap() > 0);
                 assert!(!gate.host_selecting());
                 assert!(parked.pin_shared().is_none());
                 assert!(store.raw_read_source().unwrap().unwrap().pin_shared().is_some());

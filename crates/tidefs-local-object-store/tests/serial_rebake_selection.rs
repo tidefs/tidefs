@@ -155,7 +155,7 @@ fn serial_rebake_selection_refuses_stale_work_and_reopens_exact_receipts() {
     let frontiers = pool.raw_member_next_records();
     started = false;
     assert_eq!(pool
-        .replace_canonical_root_if_current(
+        .replace_canonical_root_if_current::<Vec<u8>>(
             &captured,
             predecessor.len(),
             0,
@@ -181,7 +181,7 @@ fn serial_rebake_selection_refuses_stale_work_and_reopens_exact_receipts() {
     assert!(started);
     started = false;
     assert_eq!(pool
-        .replace_canonical_root_if_current(
+        .replace_canonical_root_if_current::<Vec<u8>>(
             &reselected,
             predecessor.len(),
             0,
@@ -243,7 +243,7 @@ fn serial_rebake_selection_refuses_stale_work_and_reopens_exact_receipts() {
     let frontiers = pool.raw_member_next_records();
     let before = pool.stats();
     assert_eq!(
-        pool.replace_canonical_root_if_current(&after_intervention, next.len(), 0, &mut started, |_| {
+        pool.replace_canonical_root_if_current::<Vec<u8>>(&after_intervention, next.len(), 0, &mut started, |_| {
             panic!("a replacement without a reserved generation called the encoder")
         }).unwrap(),
         CanonicalRootReplacement::ReceiptGenerationNotReserved,
@@ -284,7 +284,7 @@ fn serial_rebake_selection_refuses_stale_work_and_reopens_exact_receipts() {
     assert_eq!(selected(&pool).1, after_intervention);
     let frontiers = pool.raw_member_next_records();
     assert!(matches!(
-        pool.replace_canonical_root_if_current(
+        pool.replace_canonical_root_if_current::<Vec<u8>>(
             &after_intervention,
             next.len(),
             u64::MAX,

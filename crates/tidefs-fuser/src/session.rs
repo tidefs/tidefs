@@ -14,6 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
+#[cfg(target_os = "linux")]
+use std::time::Instant;
 use std::{io, ops::DerefMut};
 
 use crate::abort::{AbortHandle, AbortRegistry};
@@ -51,7 +53,6 @@ mod deferred {
     use super::*;
     use crate::request::ReadOrder;
     use std::collections::VecDeque;
-    use std::time::Instant;
 
     const COUNT: usize = 128;
     // Let two disjoint write/flush pairs enter while a protected cut runs,
@@ -107,6 +108,8 @@ mod deferred {
         tail: Option<Frame>,
         charged: usize,
         yield_to_replay: bool,
+        retry_head: Option<(u64, Instant)>,
+        retry_read: Option<Instant>,
         #[cfg(test)]
         fail_hold_allocation: bool,
     }
@@ -116,50 +119,66 @@ mod deferred {
 
         pub(super) fn owns_receiver(&self) -> bool { self.tail.is_some() }
 
-        // The extra path is for an existing-handle READ crossing a file
-        // FSYNC, not a second general-purpose bypass queue. Inspect every
-        // older frame, including an older READ or a mandatory RELEASE.
-        fn read_passes_file_sync(&self, order: ReadOrder, older: usize) -> bool {
+        // A full lane is not an ordering edge. An existing-handle read
+        // must be independent of *every* predecessor, not just a file
+        // FSYNC. This also covers a retained receiver behind a full WRITE.
+        fn independent_read(&self, order: ReadOrder, older: usize) -> bool {
             let ReadOrder::Read(read) = order else { return false; };
-            let mut saw_sync = false;
-            for frame in self.fifo.iter().take(older) {
+            self.fifo.iter().take(older).all(|frame| {
                 let prior = match frame.read_order {
-                    ReadOrder::Read(prior) | ReadOrder::Local(prior) => prior,
-                    ReadOrder::FileSync(prior) => { saw_sync = true; prior }
+                    ReadOrder::Read(p) | ReadOrder::Local(p) | ReadOrder::FileSync(p) => p,
                     ReadOrder::Opaque => return false,
                 };
-                if prior.node == read.node || prior.handle.is_some() && prior.handle == read.handle {
-                    return false;
-                }
-            }
-            saw_sync
+                prior.node != read.node && (prior.handle.is_none() || prior.handle != read.handle)
+            })
         }
 
-        fn replay_index<FS: Filesystem>(&self, fs: &FS) -> Option<usize> {
+        fn replay_index<FS: Filesystem>(&self, fs: &FS, now: Instant) -> Option<usize> {
             if self.front().is_some_and(|frame| {
-                (frame.independent || !fs.defer_mutations())
+                !self.retry_head.is_some_and(|(unique, after)| frame.unique == unique && now < after)
+                    && (frame.queue != Some(NativeQueue::Read) || self.read_retry_due(now))
+                    && (frame.independent || !fs.defer_mutations())
                     && (!frame.namespace_view || !fs.defer_namespace_views())
                     && (!frame.attribute_view || !fs.defer_attribute_view(frame.scope.0))
                     && frame.queue.map_or(true, |queue| fs.native_ready(queue))
             }) { return Some(0); }
-            if !self.fifo.iter().any(|frame| matches!(frame.read_order, ReadOrder::FileSync(_)))
-                || !fs.native_ready(NativeQueue::Read)
-            { return None; }
-            self.fifo.iter().chain(self.tail.iter()).enumerate().skip(1)
-                .find_map(|(index, frame)| self.read_passes_file_sync(frame.read_order, index).then_some(index))
+            self.ready_disjoint_read(fs, now)
         }
 
-        pub(super) fn poll_plan<FS: Filesystem>(&self, fs: &FS, paused: bool, receive: usize)
+        fn read_retry_due(&self, now: Instant) -> bool {
+            self.retry_read.is_none_or(|after| now >= after)
+        }
+
+        fn ready_disjoint_read<FS: Filesystem>(&self, fs: &FS, now: Instant) -> Option<usize> {
+            if !self.read_retry_due(now) || !fs.native_ready(NativeQueue::Read) { return None; }
+            self.fifo.iter().chain(self.tail.iter()).enumerate().skip(1)
+                .find_map(|(index, frame)| self.independent_read(frame.read_order, index).then_some(index))
+        }
+
+        pub(super) fn poll_plan<FS: Filesystem>(&self, fs: &FS, paused: bool, receive: usize, now: Instant)
             -> Option<(bool, Instant)>
         {
-            self.front()?;
+            let head = self.front()?;
+            // Live adapter completions already own the wake and suppress
+            // kernel ingress. Do not schedule an empty replay during that pause.
+            if paused { return None; }
             // Keep reading disjoint work after one large frame parks. If a
             // new frame cannot fit, keep it in the receiver and pause. Two
             // maximum frames plus the one receiver is still the byte bound.
-            let full = self.owns_receiver() || self.fifo.len() >= COUNT || self.charged >= 2 * receive;
-            let replay = !paused && self.replay_index(fs).is_some();
-            let delay = if replay { Duration::ZERO } else { RECHECK };
-            Some((full || replay && self.yield_to_replay, Instant::now() + delay))
+            // The decoder is already paid. At the byte limit an unready
+            // request takes that allocation as the tail without copying.
+            debug_assert!(self.charged <= 2 * receive || self.owns_receiver());
+            let full = self.owns_receiver() || self.fifo.len() >= COUNT;
+            let replay = self.replay_index(fs, now).is_some();
+            let wake = if replay { now } else {
+                // Recheck advisory conditions, but don't postpone a retry
+                // deadline just because a younger frame or completion woke us.
+                let head_retry = self.retry_head.filter(|&(unique, _)| unique == head.unique)
+                    .map(|(_, after)| after);
+                head_retry.into_iter().chain(self.retry_read)
+                    .filter(|&after| after > now).fold(now + RECHECK, Instant::min)
+            };
+            Some((full || replay && self.yield_to_replay, wake))
         }
 
         pub(super) fn reserve<FS: Filesystem>(fs: &mut FS, queue: Option<NativeQueue>) -> bool {
@@ -179,10 +198,9 @@ mod deferred {
             if request.global_barrier() { return !self.fifo.is_empty(); }
             if !request.independent_ingress() { return blocked || !self.fifo.is_empty(); }
             if self.fifo.is_empty() { return false; }
-            if request.native_queue() == Some(NativeQueue::Read)
-                && self.fifo.iter().any(|frame| frame.barrier)
-                && self.read_passes_file_sync(request.read_order(), self.fifo.len())
-            { return false; }
+            if request.native_queue() == Some(NativeQueue::Read) {
+                return !self.independent_read(request.read_order(), self.fifo.len());
+            }
             // A prior truncate, lock, xattr, copy destination or handle
             // operation on the same inode precedes later data, flush and
             // release. LOOKUP conflicts on either rename parent. A held
@@ -264,11 +282,31 @@ mod deferred {
             Ok(true)
         }
 
-        pub(super) fn replay<FS: Filesystem>(&mut self, dispatch: &mut DispatchState<FS>, receiver: &mut Vec<u8>) {
+        pub(super) fn replay<FS: Filesystem>(&mut self, dispatch: &mut DispatchState<FS>, receiver: &mut Vec<u8>, now: Instant) {
             self.yield_to_replay = false;
-            let Some(index) = self.replay_index(&dispatch.filesystem) else { return; };
-            let queue = self.fifo.get(index).or(self.tail.as_ref()).expect("ready ingress frame").queue;
-            if !Self::reserve(&mut dispatch.filesystem, queue) { return; }
+            let Some(mut index) = self.replay_index(&dispatch.filesystem, now) else { return; };
+            let frame = self.fifo.get(index).or(self.tail.as_ref()).expect("ready ingress frame");
+            let mut queue = frame.queue;
+            if !Self::reserve(&mut dispatch.filesystem, queue) {
+                // Readiness is advisory. Leave the original bytes and
+                // reply in place until the next eligible reservation.
+                let after = now + RECHECK;
+                if queue == Some(NativeQueue::Read) {
+                    self.retry_read = Some(after);
+                    return;
+                }
+                debug_assert_eq!(index, 0);
+                self.retry_head = Some((frame.unique, after));
+                let Some(read) = self.ready_disjoint_read(&dispatch.filesystem, now) else { return; };
+                index = read;
+                queue = Some(NativeQueue::Read);
+                if !Self::reserve(&mut dispatch.filesystem, queue) {
+                    self.retry_read = Some(after);
+                    return;
+                }
+            }
+            if index == 0 { self.retry_head = None; }
+            if queue == Some(NativeQueue::Read) { self.retry_read = None; }
             let (mut frame, restore_receiver) = match self.fifo.remove(index) {
                 Some(frame) => {
                     self.charged -= frame.raw.len();
@@ -296,6 +334,8 @@ mod deferred {
         struct Fixture {
             gated: bool,
             read_full: bool,
+            refuse_read: bool,
+            write_full: bool,
             manager: bool,
             reserved: bool,
             calls: Vec<u64>,
@@ -305,10 +345,12 @@ mod deferred {
             fn defer_mutations(&self) -> bool { self.gated }
 
             fn native_ready(&self, queue: NativeQueue) -> bool {
-                queue != NativeQueue::Read || !self.read_full
+                (queue != NativeQueue::Read || !self.read_full)
+                    && (queue != NativeQueue::Write || !self.write_full)
             }
 
             fn reserve_native(&mut self, queue: NativeQueue) -> bool {
+                if queue == NativeQueue::Read { return !self.refuse_read; }
                 if queue != NativeQueue::Mutation { return true; }
                 assert!(!self.reserved);
                 self.reserved = !self.manager;
@@ -399,6 +441,75 @@ mod deferred {
         }
 
         #[test]
+        fn decoder_can_lend_its_last_buffer_to_a_disjoint_read() {
+            let (mut dispatch, sender, peer) = dispatch();
+            let mut held = Frames::default();
+            let mut receiver = vec![0; 512 + ALIGN - 1];
+            let size = receiver.len();
+            dispatch.filesystem.write_full = true;
+            dispatch.filesystem.read_full = true;
+            for id in [1, 2] {
+                let mut args = [0; std::mem::size_of::<abi::fuse_write_in>()];
+                args[..8].copy_from_slice(&(10u64 + id).to_ne_bytes());
+                let n = frame(&mut receiver, Op::FUSE_WRITE, id, id + 2, &args);
+                held.hold(&mut receiver, n, sender.clone()).unwrap();
+            }
+            assert_eq!(held.charged, 2 * size);
+            assert!(!held.poll_plan(&dispatch.filesystem, false, size, Instant::now()).unwrap().0);
+            let original = receiver.as_ptr();
+            let mut args = handle_body::<40>(44);
+            args[16..20].copy_from_slice(&32_u32.to_ne_bytes());
+            let n = frame(&mut receiver, Op::FUSE_READ, 3, 5, &args);
+            held.hold(&mut receiver, n, sender).unwrap();
+            assert!(held.owns_receiver());
+            assert!(held.poll_plan(&dispatch.filesystem, false, size, Instant::now()).unwrap().0);
+            dispatch.filesystem.read_full = false;
+            held.replay(&mut dispatch, &mut receiver, Instant::now());
+            let (reply, len) = receive_reply(&peer, 3);
+            assert_eq!(&reply[16..len], b"disjoint");
+            assert_eq!(receiver.as_ptr(), original);
+            assert_eq!(held.charged, 2 * size);
+            dispatch.filesystem.write_full = false;
+            for id in [1, 2] {
+                held.replay(&mut dispatch, &mut receiver, Instant::now());
+                receive_reply(&peer, id);
+            }
+            assert_eq!(held.charged, 0);
+        }
+
+        #[test]
+        fn reservation_refusal_at_head_does_not_hide_a_paid_read() {
+            let (mut dispatch, sender, peer) = dispatch();
+            dispatch.filesystem.manager = true; // Actual Mutation reservation will decline.
+            let mut held = Frames::default();
+            let mut receiver = vec![0; 512 + ALIGN - 1];
+            let args = [0; std::mem::size_of::<abi::fuse_setattr_in>()];
+            let n = frame(&mut receiver, Op::FUSE_SETATTR, 1, 2, &args);
+            held.hold(&mut receiver, n, sender.clone()).unwrap();
+            let charged = held.charged;
+            let mut owner_write = handle_body::<{ std::mem::size_of::<abi::fuse_read_in>() }>(44);
+            owner_write[16..20].copy_from_slice(&32_u32.to_ne_bytes());
+            for (unique, node, same) in [(2, 2, true), (3, 5, false)] {
+                let size = frame(&mut receiver, Op::FUSE_READ, unique, node, &owner_write);
+                let req = Request::new(sender.clone(), &aligned_sub_buf(&mut receiver, ALIGN)[..size]).unwrap();
+                assert_eq!(held.ingress(&req, false), same);
+                drop(req);
+                // The disjoint frame was received with its READ slot full.
+                held.hold(&mut receiver, size, sender.clone()).unwrap();
+                if same { assert_eq!(held.interrupt(unique).unwrap(), true); }
+            }
+            let mut interrupted = [0; 64];
+            assert_eq!(peer.recv(&mut interrupted).unwrap(), 16);
+            assert_eq!(u64::from_ne_bytes(interrupted[8..16].try_into().unwrap()), 2);
+            held.replay(&mut dispatch, &mut receiver, Instant::now());
+            assert_eq!(dispatch.filesystem.calls, [3]);
+            let (reply, len) = receive_reply(&peer, 3);
+            assert_eq!(&reply[16..len], b"disjoint");
+            assert_eq!(held.charged, charged);
+            assert_eq!(held.front().unwrap().unique, 1);
+        }
+
+        #[test]
         fn existing_read_passes_parked_open_and_disjoint_file_sync() {
             for (replay, retained) in [(false, false), (true, false), (true, true)] {
                 let (mut dispatch, sender, peer) = dispatch();
@@ -430,10 +541,10 @@ mod deferred {
                     held.fail_hold_allocation = retained;
                     held.hold(&mut receiver, size, sender.clone()).unwrap();
                     assert_eq!(held.owns_receiver(), retained);
-                    assert_eq!(held.replay_index(&dispatch.filesystem), None);
+                    assert_eq!(held.replay_index(&dispatch.filesystem, Instant::now()), None);
                     dispatch.filesystem.read_full = false;
-                    assert!(held.poll_plan(&dispatch.filesystem, false, receiver.len()).unwrap().0);
-                    held.replay(&mut dispatch, &mut receiver);
+                    assert!(held.poll_plan(&dispatch.filesystem, false, receiver.len(), Instant::now()).unwrap().0);
+                    held.replay(&mut dispatch, &mut receiver, Instant::now());
                 } else {
                     assert!(Frames::reserve(&mut dispatch.filesystem, req.native_queue()));
                     held.record_bypass(&req);
@@ -449,7 +560,7 @@ mod deferred {
                 assert_eq!(dispatch.filesystem.calls, [3]);
                 dispatch.filesystem.gated = false;
                 for id in [1, 2] {
-                    held.replay(&mut dispatch, &mut receiver);
+                    held.replay(&mut dispatch, &mut receiver, Instant::now());
                     receive_reply(&peer, id);
                 }
                 assert_eq!(dispatch.filesystem.calls, [3, 1, 2]);
@@ -491,7 +602,7 @@ mod deferred {
                 assert!(held.ingress(&req, true), "case {}", case);
                 drop(req);
                 held.hold(&mut receiver, size, sender.clone()).unwrap();
-                held.replay(&mut dispatch, &mut receiver);
+                held.replay(&mut dispatch, &mut receiver, Instant::now());
                 assert!(dispatch.filesystem.calls.is_empty(), "case {}", case);
                 assert!(held.interrupt(3).unwrap());
                 let mut reply = [0; 16];
@@ -521,17 +632,65 @@ mod deferred {
             drop(request);
             held.hold(&mut receiver, n, sender).unwrap();
             let charge = held.charged;
-            held.replay(&mut dispatch, &mut receiver);
+            let now = Instant::now();
+            held.replay(&mut dispatch, &mut receiver, now);
             assert_eq!(held.charged, charge);
             assert_eq!(held.front().unwrap().unique, 7);
             assert!(dispatch.filesystem.calls.is_empty());
+            let (_, wake) = held.poll_plan(&dispatch.filesystem, false, receiver.len(), now).unwrap();
+            assert_eq!(wake, now + RECHECK);
             dispatch.filesystem.manager = false;
-            held.replay(&mut dispatch, &mut receiver);
+            let early = wake - Duration::from_millis(1);
+            assert_eq!(held.poll_plan(&dispatch.filesystem, false, receiver.len(), early).unwrap().1, wake);
+            held.replay(&mut dispatch, &mut receiver, early);
+            assert_eq!(held.charged, charge);
+            assert_eq!(held.front().unwrap().unique, 7);
+            assert!(dispatch.filesystem.calls.is_empty());
+            assert!(!dispatch.filesystem.reserved);
+            // A timer wake alone suffices: no arrival or completion frees
+            // the frame; only a successful reservation does.
+            held.replay(&mut dispatch, &mut receiver, wake);
             receive_reply(&peer, 7);
             assert_eq!(dispatch.filesystem.calls, [7]);
             assert_eq!(held.charged, 0);
             assert!(held.front().is_none());
             assert!(!dispatch.filesystem.reserved);
+        }
+
+        #[test]
+        fn refused_disjoint_read_replays_from_the_original_tail_on_its_deadline() {
+            let (mut dispatch, sender, peer) = dispatch();
+            let mut held = Frames::default();
+            let mut receiver = vec![0; 512 + ALIGN - 1];
+            let capacity = receiver.len();
+            let write = handle_body::<{ std::mem::size_of::<abi::fuse_write_in>() }>(12);
+            let n = frame(&mut receiver, Op::FUSE_WRITE, 1, 2, &write);
+            held.hold(&mut receiver, n, sender.clone()).unwrap();
+            let charge = held.charged;
+            let original = receiver.as_ptr();
+            let mut read = handle_body::<{ std::mem::size_of::<abi::fuse_read_in>() }>(24);
+            read[16..20].copy_from_slice(&8_u32.to_ne_bytes());
+            let n = frame(&mut receiver, Op::FUSE_READ, 2, 4, &read);
+            held.fail_hold_allocation = true;
+            held.hold(&mut receiver, n, sender).unwrap();
+            dispatch.filesystem.write_full = true;
+            dispatch.filesystem.refuse_read = true;
+            let now = Instant::now();
+            held.replay(&mut dispatch, &mut receiver, now);
+            let (full, wake) = held.poll_plan(&dispatch.filesystem, false, capacity, now).unwrap();
+            assert!(full);
+            assert_eq!(wake, now + RECHECK);
+            dispatch.filesystem.refuse_read = false;
+            held.replay(&mut dispatch, &mut receiver, now);
+            assert!(dispatch.filesystem.calls.is_empty());
+            assert!(held.owns_receiver());
+            held.replay(&mut dispatch, &mut receiver, wake);
+            let (reply, len) = receive_reply(&peer, 2);
+            assert_eq!(&reply[16..len], b"disjoint");
+            assert_eq!(receiver.as_ptr(), original);
+            assert_eq!(held.charged, charge);
+            assert_eq!(held.front().unwrap().unique, 1);
+            assert_eq!(dispatch.filesystem.calls, [2]);
         }
 
         fn park_rename(held: &mut Frames, receiver: &mut Vec<u8>, sender: &crate::channel::ChannelSender) {
@@ -563,7 +722,7 @@ mod deferred {
         }
 
         #[test]
-        fn finite_write_bypass_leaves_disjoint_read_live_until_the_wire_fills() {
+        fn finite_write_bypass_does_not_authorize_reads_past_opaque_rename() {
             let (mut dispatch, sender, peer) = dispatch();
             let mut held = Frames::default();
             let mut receiver = vec![0; 512 + ALIGN - 1];
@@ -584,21 +743,19 @@ mod deferred {
                     receive_reply(&peer, id); // No completion refunds the debit.
                 }
             }
-            assert!(!held.poll_plan(&dispatch.filesystem, false, receiver.len()).unwrap().0);
-            let mut read_args = [0; std::mem::size_of::<abi::fuse_read_in>()];
+            assert!(!held.poll_plan(&dispatch.filesystem, false, receiver.len(), Instant::now()).unwrap().0);
+            let mut read_args = handle_body::<{ std::mem::size_of::<abi::fuse_read_in>() }>(42);
             read_args[16..20].copy_from_slice(&8_u32.to_ne_bytes());
             let size = frame(&mut receiver, Op::FUSE_READ, next + 1, 4, &read_args);
             let req = Request::new(sender.clone(), &aligned_sub_buf(&mut receiver, ALIGN)[..size]).unwrap();
-            assert!(!held.ingress(&req, true));
-            held.record_bypass(&req);
-            req.dispatch(&mut dispatch);
-            let (reply, len) = receive_reply(&peer, next + 1);
-            assert_eq!(&reply[16..len], b"disjoint");
-            held.replay(&mut dispatch, &mut receiver);
+            assert!(held.ingress(&req, true));
+            drop(req);
+            held.hold(&mut receiver, size, sender.clone()).unwrap();
+            held.replay(&mut dispatch, &mut receiver, Instant::now());
             assert_eq!(held.front().map(|head| head.unique), Some(1));
             dispatch.filesystem.gated = false;
-            for id in [1, next] {
-                held.replay(&mut dispatch, &mut receiver);
+            for id in [1, next, next + 1] {
+                held.replay(&mut dispatch, &mut receiver, Instant::now());
                 receive_reply(&peer, id);
             }
             assert!(held.front().is_none());
@@ -621,14 +778,14 @@ mod deferred {
                 held.hold(&mut receiver, size, sender).unwrap();
                 assert!(receiver.is_empty());
                 assert_eq!(held.tail.as_ref().unwrap().raw.as_ptr(), original);
-                assert!(held.poll_plan(&dispatch.filesystem, false, max).unwrap().0);
-                held.replay(&mut dispatch, &mut receiver);
+                assert!(held.poll_plan(&dispatch.filesystem, false, max, Instant::now()).unwrap().0);
+                held.replay(&mut dispatch, &mut receiver, Instant::now());
                 assert!(dispatch.filesystem.calls.is_empty());
                 dispatch.filesystem.gated = false;
-                held.replay(&mut dispatch, &mut receiver);
+                held.replay(&mut dispatch, &mut receiver, Instant::now());
                 receive_reply(&peer, 1);
                 assert!(receiver.is_empty());
-                held.replay(&mut dispatch, &mut receiver);
+                held.replay(&mut dispatch, &mut receiver, Instant::now());
                 receive_reply(&peer, 2);
                 assert_eq!(dispatch.filesystem.calls, [1, 2]);
                 assert_eq!((receiver.as_ptr(), receiver.len()), (original, max));
@@ -649,7 +806,7 @@ mod deferred {
             assert_eq!(held.front().unwrap().raw.as_ptr(), original);
             assert!(held.interrupt(2).unwrap());
             assert_eq!(held.front().map(|head| head.unique), Some(2));
-            held.replay(&mut dispatch, &mut receiver);
+            held.replay(&mut dispatch, &mut receiver, Instant::now());
             receive_reply(&peer, 2);
             assert_eq!(dispatch.filesystem.calls, [2]);
         }
@@ -1057,7 +1214,7 @@ impl<FS: Filesystem> Session<FS> {
                 };
                 let paused = sources.pause_input && (sources.deadline.is_some()
                     || sources.read.iter().chain(&sources.write).any(Option::is_some));
-                let plan = held.poll_plan(&self.dispatch.filesystem, paused, limit + alignment - 1);
+                let plan = held.poll_plan(&self.dispatch.filesystem, paused, limit + alignment - 1, Instant::now());
                 if !polling
                     && (plan.is_some() || stop.is_some() || sources.liveness.is_some()
                         || sources.deadline.is_some()
@@ -1080,7 +1237,7 @@ impl<FS: Filesystem> Session<FS> {
                         SessionEvent::Reconsider => {
                             if !paused {
                                 let _demand = demand.as_deref().map(DispatchDemand::enter);
-                                held.replay(&mut self.dispatch, &mut buffer);
+                                held.replay(&mut self.dispatch, &mut buffer, Instant::now());
                             }
                             continue;
                         }

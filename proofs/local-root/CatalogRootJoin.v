@@ -273,3 +273,41 @@ End Projection.
 Print Assumptions projection_is_exact.
 Print Assumptions each_new_table_still_requires_a_complete_join.
 Print Assumptions quoted_sections_cover_exact_transcript.
+
+(* A candidate over the same checked catalog and immutable key set needs
+   only the replacements checked. Membership changes use complete_join_exact
+   instead; equal table size does not establish this premise. *)
+Module SelectedRows.
+Definition apply_row (lookup : nat -> option root) (old : root) : root :=
+  match lookup (key old) with Some r => r | None => old end.
+Theorem checked_overlay rows base lookup :
+  complete rows base ->
+  (forall id r, lookup id = Some r -> key r = id /\ exact_binding rows r) ->
+  complete rows (map (apply_row lookup) base) /\
+  keys (map (apply_row lookup) base) = keys base.
+Proof.
+  intros (N & A & I) E.
+  assert (K : keys (map (apply_row lookup) base) = keys base).
+  { unfold keys. rewrite map_map. apply map_ext. intro r. unfold apply_row.
+    destruct (lookup (key r)) eqn:L. now apply (proj1 (E _ _ L)). reflexivity. }
+  split; [|exact K]. unfold complete. rewrite K. split; [exact N|].
+  split; [|exact I]. rewrite Forall_forall in A |- *.
+  intros r H. apply in_map_iff in H as (x & <- & X). unfold apply_row.
+  destruct (lookup (key x)) eqn:L; [exact (proj2 (E _ _ L))|exact (A _ X)].
+Qed.
+Print Assumptions checked_overlay.
+End SelectedRows.
+
+(* Side obligations are keyed by identity, not catalog name or position.
+   A replacement cannot change the type of a surviving selected owner. *)
+Module FileBindings.
+Definition retained (base next : nat -> option nat) :=
+  forall id a b, base id = Some a -> next id = Some b -> a = b.
+Theorem unchanged_kind (base next : nat -> option nat) id k :
+  retained base next -> base id = Some k -> next id <> None -> next id = Some k.
+Proof.
+  intros R B N. destruct (next id) as [kind|] eqn:E; [|contradiction].
+  now rewrite (R id k kind B E).
+Qed.
+Print Assumptions unchanged_kind.
+End FileBindings.

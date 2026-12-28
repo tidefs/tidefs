@@ -103,7 +103,7 @@ fn a_release_plan_and_its_root_cannot_borrow_held_raw_erasure_credit() {
     let mut started = false;
     // Give everything the quoted raw grant could already hold to a peer.
     let full = pool.raw_data_append_credit().unwrap().unwrap();
-    let refused = pool.put_canonical_root_with_dependencies(
+    let refused = pool.put_canonical_root_with_dependencies::<Vec<u8>>(
         &[(plan, bytes)], root.len(), Some(full), &mut started,
         |_| panic!("a plan cannot publish without headroom for its dependencies"),
     );

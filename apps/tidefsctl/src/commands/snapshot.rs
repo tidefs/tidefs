@@ -1818,7 +1818,6 @@ fn retained_snapshot_reference(runtime: &PoolRuntime, target: &str) -> Result<Da
         .map_err(|error| error.to_string())?;
     runtime
         .dataset_root(id)
-        .copied()
         .ok_or_else(|| format!("snapshot '{target}' has no retained root"))
 }
 

@@ -84,11 +84,53 @@ impl From<BlockVolumeGeometryRecord> for BlockDeviceGeometry {
     }
 }
 
+/// Keep the delivery charge with the bytes, including if a caller moves
+/// the payload out of the result before performing the user copy.
+pub struct BackendReadPayload {
+    bytes: Vec<u8>,
+    #[cfg(target_os = "linux")]
+    _delivery: Option<Arc<tidefs_local_object_store::host_io::ReadScratch>>,
+}
+
+impl BackendReadPayload {
+    /// A locally attached guest without a host registration transfers its
+    /// owned buffer to the socket transport. Hosted reads must retain the
+    /// complete payload through delivery and cannot use this conversion.
+    pub fn into_unhosted_bytes(self) -> Result<Vec<u8>, Self> {
+        #[cfg(target_os = "linux")]
+        if self._delivery.is_some() {
+            return Err(self);
+        }
+        Ok(self.bytes)
+    }
+}
+
+impl From<Vec<u8>> for BackendReadPayload {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self {
+            bytes,
+            #[cfg(target_os = "linux")]
+            _delivery: None,
+        }
+    }
+}
+
+impl std::ops::Deref for BackendReadPayload {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] { &self.bytes }
+}
+
+impl std::fmt::Debug for BackendReadPayload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BackendReadPayload").field("len", &self.len()).finish_non_exhaustive()
+    }
+}
+
 /// Result of a backend read operation.
 #[derive(Debug)]
 pub struct BackendReadResult {
     pub completion_class: BlockVolumeCompletionClass,
-    pub payload: Option<Vec<u8>>,
+    pub payload: Option<BackendReadPayload>,
 }
 
 /// Result of a backend write operation.
@@ -473,17 +515,107 @@ impl StandalonePoolRuntime {
     /// carrier or live owner. Sibling exports borrow this exact registration.
     /// The caller retains the returned handle until all carriers drain.
     #[cfg(target_os = "linux")]
-    pub fn join_host_io(&self, fence: std::fs::File) -> std::io::Result<Option<tidefs_local_object_store::host_io::HostIo>> {
-        let owner = self.owner.lock().map_err(|_| std::io::Error::other("standalone Pool owner poisoned"))?;
+    pub fn join_host_io(&self, writable: bool) -> std::io::Result<Option<tidefs_local_object_store::host_io::HostIo>> {
+        let mut owner = self.owner.lock().map_err(|_| std::io::Error::other("standalone Pool owner poisoned"))?;
         if self.host.get().is_some() || owner.publication_requires_reopen() {
             return Err(std::io::Error::other("standalone Pool cannot register another host"));
         }
         if !owner.pool().hosted_volume_read_layout_supported() { return Ok(None); }
-        let host = tidefs_local_object_store::host_io::HostIo::join(
-            fence, None, owner.pool().worker_budget().clone(),
-        )?;
-        self.host.set(host.clone()).map_err(|_| std::io::Error::other("duplicate host registration"))?;
+        let host = owner.register_serving_host(None, writable)?;
+        if let Err(duplicate) = self.host.set(host.clone()) {
+            duplicate.retire()?;
+            return Err(std::io::Error::other("duplicate host registration"));
+        }
         Ok(Some(host))
+    }
+
+    /// The caller stopped the carrier, maintenance and mutating admin.
+    /// A reply-only client can still retain an Arc to this runtime.
+    #[cfg(target_os = "linux")]
+    pub fn retire_host_io(&self) -> std::io::Result<()> {
+        let owner = self.owner.lock().map_err(|_| std::io::Error::other("standalone Pool owner poisoned"))?;
+        if owner.publication_requires_reopen() {
+            return Err(std::io::Error::other("standalone Pool needs recovery"));
+        }
+        if let Some(host) = self.host.get() {
+            drop(owner);
+            host.retire()
+        } else {
+            owner.pool().retire_unspent_host_io()
+        }
+    }
+
+    /// Keep the owner available during provider I/O. Before reservation
+    /// the manager yields to a busy owner; afterwards joining is mandatory.
+    /// None means no turn, not a successful retry of a prior failure.
+    pub fn try_service_idle(&self) -> Option<Result<(), (tidefs_pool_runtime::PoolRuntimeError, bool)>> {
+        use tidefs_pool_runtime::PoolRuntimeError;
+        let acquire = || match self.try_lock() {
+            Ok(owner) if owner.publication_requires_reopen() => Err(PoolRuntimeError::PublicationRequiresReopen),
+            Ok(owner) => Ok(Some(owner)),
+            Err(std::sync::TryLockError::WouldBlock) => Ok(None),
+            Err(std::sync::TryLockError::Poisoned(_)) => Err(PoolRuntimeError::PublicationRequiresReopen),
+        };
+        let mut owner = match acquire() {
+            Ok(owner) => owner?,
+            Err(error) => return Some(Err((error, false))),
+        };
+        let classify = |owner: &PoolRuntime, error: PoolRuntimeError| {
+            let retry = owner.raw_retirement_retryable(&error);
+            (error, retry)
+        };
+        #[cfg(target_os = "linux")]
+        if let Some(host) = self.host.get() {
+            let turn = host.transactions().try_maintenance()?;
+            let plan = match owner.prepare_standalone_raw_idle(&turn) {
+                Ok(plan) => plan?,
+                Err(error) => return Some(Err(classify(&owner, error))),
+            };
+            drop(owner);
+            drop(turn);
+            let observed = match plan.read(host) {
+                Ok(observed) => observed?,
+                Err(error) => {
+                    // No destination exists. Keep a real observation error
+                    // even if the owner is now busy. The next attempt must
+                    // independently reacquire and recheck the owner.
+                    let retry = !host.lost() && match acquire() {
+                        Ok(Some(owner)) => owner.raw_retirement_retryable(&error),
+                        Ok(None) => matches!(&error, PoolRuntimeError::Store(error)
+                            if error.raw_retirement_transfer_retryable()),
+                        Err(fence) => return Some(Err((fence, false))),
+                    };
+                    return Some(Err((error, retry)));
+                }
+            };
+            let mut current = match acquire() {
+                Ok(owner) => owner?,
+                Err(error) => return Some(Err((error, false))),
+            };
+            let turn = host.transactions().try_maintenance()?;
+            let mut work = match current.reserve_consolidate_raw_idle_window(observed, turn) {
+                Ok(work) => work?,
+                Err(error) => return Some(Err(classify(&current, error))),
+            };
+            drop(current);
+            work.run();
+            // This is the original owner, not a second admission. No
+            // foreground wait holds this mutex on behalf of the cut.
+            let mut current = match self.lock() {
+                Ok(owner) => owner,
+                Err(poisoned) => {
+                    drop(work);
+                    let error = poisoned.into_inner().fence_hosted_filesystem_checkpoint("poisoned standalone relocation owner");
+                    return Some(Err((error, false)));
+                }
+            };
+            return match current.finish_consolidate_raw_idle_window(work) {
+                Ok(0) => None,
+                Ok(_) => Some(Ok(())),
+                Err(error) => Some(Err(classify(&current, error))),
+            };
+        }
+        Some(owner.service_standalone_raw_idle().map_err(|error| classify(&owner, error)))
     }
 
     /// Stop this import when provider custody becomes uncertain.
@@ -551,7 +683,7 @@ impl ReadyFlushLeader<'_> {
         let ReadyVolumeFlush::Paired(reply) =
             std::mem::replace(&mut *ready, ReadyVolumeFlush::Publishing)
         else { return None; };
-        let mut peer = WaitingVolumeFlush { volume: None, reply };
+        let mut peer = WaitingVolumeFlush { volume: None, reply, deadline: None };
         peer.receive_ready(&mut ready).then_some(peer)
     }
 
@@ -570,7 +702,7 @@ impl Drop for ReadyFlushLeader<'_> {
         let parked = std::mem::replace(&mut *ready, ReadyVolumeFlush::Idle);
         drop(ready);
         if let ReadyVolumeFlush::Paired(reply) = parked {
-            drop(WaitingVolumeFlush { volume: None, reply });
+            drop(WaitingVolumeFlush { volume: None, reply, deadline: None });
         }
     }
 }
@@ -580,7 +712,7 @@ enum VolumeFlushHandoff {
     #[default]
     Idle,
     Packing,
-    Offered(ParkedLocalVolumeFlush),
+    Offered(ParkedLocalVolumeFlush, Instant),
     Publishing,
     Serial,
     Abandoned,
@@ -599,13 +731,30 @@ impl VolumeFlushReply {
         self.ready.notify_one();
     }
 
-    fn take(&self) -> (ParkedLocalVolumeFlush, Option<Result<(), BackendError>>) {
-        let mut state = self.ready.wait_while(self.state.lock().unwrap(), |state| {
-            !matches!(state, VolumeFlushHandoff::Returned(..))
-        }).unwrap();
-        match std::mem::take(&mut *state) {
-            VolumeFlushHandoff::Returned(volume, result) => (volume, result),
-            _ => unreachable!("ready reply"),
+    fn take_until(&self, deadline: Instant) -> (ParkedLocalVolumeFlush, Option<Result<(), BackendError>>) {
+        let mut state = self.state.lock().unwrap();
+        loop {
+            match &*state {
+                VolumeFlushHandoff::Returned(..) => {
+                    let VolumeFlushHandoff::Returned(volume, result) = std::mem::take(&mut *state)
+                        else { unreachable!("ready reply") };
+                    return (volume, result);
+                }
+                VolumeFlushHandoff::Offered(..) => {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        let VolumeFlushHandoff::Offered(volume, _) =
+                            std::mem::replace(&mut *state, VolumeFlushHandoff::Abandoned)
+                            else { unreachable!("unclaimed follower") };
+                        return (volume, Some(Err(volume_flush_refused())));
+                    }
+                    (state, _) = self.ready.wait_timeout(state, left).unwrap();
+                }
+                // The leader owns the export, including through a started
+                // synchronous selector. Only its final return can release it.
+                VolumeFlushHandoff::Publishing => state = self.ready.wait(state).unwrap(),
+                _ => unreachable!("follower lost its ownership disposition"),
+            }
         }
     }
 }
@@ -637,6 +786,7 @@ impl Drop for FollowerPacking<'_> {
 struct WaitingVolumeFlush {
     volume: Option<ParkedLocalVolumeFlush>,
     reply: Arc<VolumeFlushReply>,
+    deadline: Option<Instant>,
 }
 
 impl WaitingVolumeFlush {
@@ -648,10 +798,16 @@ impl WaitingVolumeFlush {
                 *ready = ReadyVolumeFlush::Draining { follower: Arc::clone(&self.reply), leader_live: true };
                 false
             }
-            VolumeFlushHandoff::Offered(_) => {
-                let VolumeFlushHandoff::Offered(volume) =
+            VolumeFlushHandoff::Offered(..) => {
+                let VolumeFlushHandoff::Offered(volume, deadline) =
                     std::mem::replace(&mut *state, VolumeFlushHandoff::Publishing)
                 else { unreachable!("ready follower offer"); };
+                if Instant::now() >= deadline {
+                    *state = VolumeFlushHandoff::Returned(volume, Some(Err(volume_flush_refused())));
+                    self.reply.ready.notify_one();
+                    return false;
+                }
+                self.deadline = Some(deadline);
                 self.volume = Some(volume);
                 true
             }
@@ -672,8 +828,8 @@ impl Drop for WaitingVolumeFlush {
             return;
         }
         let mut state = self.reply.state.lock().unwrap();
-        if matches!(*state, VolumeFlushHandoff::Packing | VolumeFlushHandoff::Offered(_)) {
-            if let VolumeFlushHandoff::Offered(volume) = std::mem::replace(&mut *state, VolumeFlushHandoff::Abandoned) {
+        if matches!(*state, VolumeFlushHandoff::Packing | VolumeFlushHandoff::Offered(..)) {
+            if let VolumeFlushHandoff::Offered(volume, _) = std::mem::replace(&mut *state, VolumeFlushHandoff::Abandoned) {
                 *state = VolumeFlushHandoff::Returned(volume, Some(Err(poisoned_pool_owner())));
                 self.reply.ready.notify_one();
             }
@@ -704,6 +860,17 @@ impl PoolVolumeOwner {
         }
     }
 
+    fn check_volume_host_live(&self) -> Result<(), BackendError> {
+        match self {
+            Self::Standalone(runtime) if runtime.host.get().is_some_and(|host| host.lost()) => {
+                if let Ok(mut guard) = runtime.try_lock() { runtime.check_host_under_owner(&mut guard)?; }
+                Err(map_pool_runtime_error(tidefs_pool_runtime::PoolRuntimeError::PublicationRequiresReopen))
+            }
+            Self::Standalone(_) => Ok(()),
+            Self::Mounted(owner) => owner.check_volume_host_live().map_err(map_filesystem_error),
+        }
+    }
+
     fn standalone_read_admission(&self, guard: &PoolRuntime)
         -> Option<Arc<tidefs_pool_runtime::StandaloneCheckpointAdmission>>
     {
@@ -712,23 +879,27 @@ impl PoolVolumeOwner {
 
     // Neither carrier holds its Pool owner across a provider wait. Every
     // rejoin, including the second pin, takes the original admission path.
-    fn with_hosted_runtime<T>(&self, edit: bool, use_owner: impl FnOnce(&PoolRuntime) -> Result<T, BackendError>)
-        -> Result<T, BackendError>
-    {
-        let until = Instant::now() + Duration::from_secs(1);
+    fn with_volume_input<T>(&self, private: bool, until: Instant,
+        use_owner: impl FnOnce(&PoolRuntime) -> Result<T, BackendError>,
+    ) -> Result<T, BackendError> {
         // Retry admission only. The caller owns the same export, detached
         // response and pin throughout. Run the consuming callback once.
         match self {
             Self::Standalone(runtime) => {
                 let guard = wait_volume_admission(until, || {
-                    self.ensure_host_live()?;
-                    let guard = lock_standalone_media(runtime)?;
-                    Ok((!volume_turn_held(&guard)).then_some(guard))
+                    match runtime.try_lock() {
+                        Ok(mut guard) => {
+                            runtime.check_host_under_owner(&mut guard)?;
+                            Ok((!guard.standalone_checkpoint_closed() && guard.volume_staging_route(false).is_ready()).then_some(guard))
+                        }
+                        Err(std::sync::TryLockError::WouldBlock) => { self.check_volume_host_live()?; Ok(None) }
+                        Err(std::sync::TryLockError::Poisoned(_)) => Err(poisoned_pool_owner()),
+                    }
                 })?;
                 use_owner(&guard)
             }
             Self::Mounted(owner) => {
-                let guard = mounted_volume_owner(owner, edit.then_some("prepare volume write"), true, until)?;
+                let (guard, _) = mounted_volume_owner(owner, "prepare volume write", true, private, until)?;
                 use_owner(guard.pool_runtime())
             }
         }
@@ -1134,7 +1305,7 @@ impl PoolVolumeBackend {
                 } else {
                     plan_zero(volume, start_block, block_count, preserve_mappings)
                 };
-                apply_mounted_volume_edit(owner, zero, local, "zero Pool volume blocks")
+                apply_mounted_volume_edit(owner, zero, local, "zero Pool volume blocks", Instant::now() + Duration::from_secs(1))
             }
         }
     }
@@ -1183,37 +1354,20 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
         let volume = self.volume();
         #[cfg(target_os = "linux")]
         self.owner.ensure_host_live()?;
-        // The live export already owns these admitted bytes. Do not enter
-        // media admission unless the request needs its committed image.
         if self.clustered_authority.is_none() {
-            if let Some(payload) = volume
-                .read_pending_export_blocks(
-                    start_block, block_count, matches!(&self.owner, PoolVolumeOwner::Standalone(_)),
-                )
-                .map_err(map_pool_runtime_error)?
-            {
-                return Ok(BackendReadResult {
-                    completion_class: BlockVolumeCompletionClass::Completed,
-                    payload: Some(payload),
-                });
-            }
-            if let Some(payload) = volume.read_mapless_export_blocks(start_block, block_count)
-                .map_err(map_pool_runtime_error)?
-            {
-                return Ok(BackendReadResult {
-                    completion_class: BlockVolumeCompletionClass::Completed,
-                    payload: Some(payload),
-                });
-            }
-        }
-        #[cfg(target_os = "linux")]
-        if self.clustered_authority.is_none() {
+            #[cfg(target_os = "linux")]
             if let Some(host) = self.owner.host_io() {
-                if let Some(payload) = hosted_volume_read(&self.owner, host, volume, start_block, block_count)? {
-                    return Ok(BackendReadResult {
-                        completion_class: BlockVolumeCompletionClass::Completed, payload: Some(payload),
-                    });
-                }
+                let (bytes, delivery) = hosted_volume_read(&self.owner, host, volume, start_block, block_count)?;
+                return Ok(BackendReadResult {
+                    completion_class: BlockVolumeCompletionClass::Completed,
+                    payload: Some(BackendReadPayload { bytes, _delivery: delivery }),
+                });
+            }
+            if let Some(payload) = private_volume_read(&self.owner, volume, start_block, block_count)? {
+                return Ok(BackendReadResult {
+                    completion_class: BlockVolumeCompletionClass::Completed,
+                    payload: Some(payload.into()),
+                });
             }
         }
         let payload = match &self.owner {
@@ -1222,8 +1376,8 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
                 let admission = guard.standalone_checkpoint_admission();
                 let mut deferred_pair_failed = false;
                 if self.clustered_authority.is_none() {
-                    if let Ok(Some(map)) =
-                        volume.prepare_volume_map_read(&guard, start_block, block_count, true)
+                    if let Some(map) =
+                        volume.prepare_volume_map_read(&guard, start_block, block_count, true).map_err(map_pool_runtime_error)?
                     {
                         drop(guard);
                         let map = map.read_with_release(|| admission.read_stage_finished());
@@ -1243,14 +1397,14 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
                             admission.wait_open();
                         };
                         if let Some(map) = map {
-                            if let Ok(Some(read)) = map.finish(&guard, true) {
+                            if let Some(read) = map.finish(&guard, true).map_err(map_pool_runtime_error)? {
                                 match read {
                                     LocalExportBlockRead::Complete(payload) => break 'local payload,
                                     LocalExportBlockRead::Detached(plan) => {
                                         let deferred = plan.defers_range_receipt();
                                         drop(guard);
                                         let read = plan.read_with_release(|| admission.read_stage_finished());
-                                        if let Ok(Some(payload)) = read {
+                                        if let Some(payload) = read.map_err(map_pool_runtime_error)? {
                                             break 'local payload;
                                         }
                                         guard = lock_standalone_media(runtime)?;
@@ -1269,7 +1423,7 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
                             LocalExportBlockRead::Detached(plan) => {
                                 drop(guard);
                                 let read = plan.read_with_release(|| admission.read_stage_finished());
-                                if let Ok(Some(payload)) = read {
+                                if let Some(payload) = read.map_err(map_pool_runtime_error)? {
                                     payload
                                 } else {
                                     guard = lock_standalone_media(runtime)?;
@@ -1290,22 +1444,20 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
                 } else {
                     Ok(None)
                 };
-                if let Ok(Some(plan)) = plan {
+                if let Some(plan) = plan.map_err(map_pool_runtime_error)? {
                     let deferred = plan.defers_range_receipt();
                     drop(guard);
                     let read = plan.read_with_release(|| admission.read_stage_finished());
-                    if let Ok(Some(payload)) = read {
+                    if let Some(payload) = read.map_err(map_pool_runtime_error)? {
                         payload
                     } else {
                         let guard = lock_standalone_media(runtime)?;
                         // Re-run the same guarded selection on speculative
                         // refusal; an observed plan already did that work.
                         let retry = if deferred {
-                            volume
-                                .prepare_local_export_read(&guard, start_block, block_count)
-                                .ok()
-                                .flatten()
-                                .and_then(|plan| plan.read().ok().flatten())
+                            volume.prepare_local_export_read(&guard, start_block, block_count)
+                                .map_err(map_pool_runtime_error)?
+                                .map(|plan| plan.read()).transpose().map_err(map_pool_runtime_error)?.flatten()
                         } else {
                             None
                         };
@@ -1333,19 +1485,19 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
                         .map_err(map_pool_runtime_error)?,
                     MountedVolumeRead::Miss(guard) => guard,
                 };
-                if let Ok(Some(map)) = volume.prepare_volume_map_read(
+                if let Some(map) = volume.prepare_volume_map_read(
                     guard.pool_runtime(), start_block, block_count, false,
-                ) {
+                ).map_err(map_pool_runtime_error)? {
                     drop(guard);
                     let map = map.read();
                     guard = owner.borrow();
                     if let Some(map) = map {
-                        if let Ok(Some(read)) = map.finish(guard.pool_runtime(), false) {
+                        if let Some(read) = map.finish(guard.pool_runtime(), false).map_err(map_pool_runtime_error)? {
                             match read {
                                 LocalExportBlockRead::Complete(payload) => break 'mounted payload,
                                 LocalExportBlockRead::Detached(plan) => {
                                     drop(guard);
-                                    if let Ok(Some(payload)) = plan.read() {
+                                    if let Some(payload) = plan.read().map_err(map_pool_runtime_error)? {
                                         break 'mounted payload;
                                     }
                                     guard = owner.borrow();
@@ -1357,9 +1509,9 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
                 let plan = volume.prepare_local_export_read(
                     guard.pool_runtime(), start_block, block_count,
                 );
-                if let Ok(Some(plan)) = plan {
+                if let Some(plan) = plan.map_err(map_pool_runtime_error)? {
                     drop(guard);
-                    if let Ok(Some(payload)) = plan.read() {
+                    if let Some(payload) = plan.read().map_err(map_pool_runtime_error)? {
                         payload
                     } else {
                         // Keep the ordinary predecessor and transform fallback.
@@ -1376,7 +1528,7 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
         };
         Ok(BackendReadResult {
             completion_class: BlockVolumeCompletionClass::Completed,
-            payload: Some(payload),
+            payload: Some(payload.into()),
         })
     }
 
@@ -1394,10 +1546,11 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
             return Err(BackendError::MisalignedRange);
         }
         let start_block = u64::try_from(start_block).map_err(|_| BackendError::OutOfBounds)?;
+        let until = Instant::now() + Duration::from_secs(1);
         #[cfg(target_os = "linux")]
         let image = if self.clustered_authority.is_none() && !payload.is_empty() {
             match self.owner.host_io() {
-                Some(host) => hosted_volume_write(&self.owner, host, self.volume(), start_block, payload)?,
+                Some(host) => hosted_volume_write(&self.owner, host, self.volume(), start_block, payload, until)?,
                 None => None,
             }
         } else { None };
@@ -1425,7 +1578,7 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
                     ClassifiedVolumeWrite::classify(payload)
                 };
                 let write = volume.plan_local_write(start_block, write);
-                apply_mounted_volume_edit(owner, write, local, "write Pool volume blocks")?;
+                apply_mounted_volume_edit(owner, write, local, "write Pool volume blocks", until)?;
             }
         }
         Ok(BackendWriteResult {
@@ -1434,9 +1587,15 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
     }
 
     fn flush(&mut self) -> Result<Option<u64>, BackendError> {
+        let until = Instant::now() + Duration::from_secs(30);
         self.ensure_clustered_authority()?;
         #[cfg(target_os = "linux")]
-        if let PoolVolumeOwner::Standalone(runtime) = &self.owner { runtime.ensure_host_live()?; }
+        if let PoolVolumeOwner::Standalone(runtime) = &self.owner {
+            if runtime.host.get().is_some_and(|host| host.lost()) {
+                if let Ok(mut owner) = runtime.try_lock() { runtime.check_host_under_owner(&mut owner)?; }
+                return Err(map_pool_runtime_error(tidefs_pool_runtime::PoolRuntimeError::PublicationRequiresReopen));
+            }
+        }
         if self.read_only {
             return Err(BackendError::ReadOnly);
         }
@@ -1453,7 +1612,7 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
                     .map_err(map_pool_runtime_error)
             }
             PoolVolumeOwner::Standalone(runtime) => {
-                flush_ready_volume(runtime, &mut self.volume, &self.flush_reply)
+                flush_ready_volume(runtime, &mut self.volume, &self.flush_reply, until)
             }
             PoolVolumeOwner::Mounted(owner) => owner
                 .flush_mounted_volume(self.volume.as_mut().expect("live export"))
@@ -1633,49 +1792,105 @@ fn admit_with_checkpoint_turn<'a>(
     }
 }
 
-// Only the serial continuation owns an individual publication. A paired
-// result has already completed both requests; a clean pair decline returns
-// each original pack before either export can enter this function.
+fn volume_flush_refused() -> BackendError {
+    BackendError::Io(std::io::Error::from_raw_os_error(libc::EAGAIN))
+}
+
+fn lock_volume_flush_owner(runtime: &SharedPoolRuntime, until: Instant) -> Result<MutexGuard<'_, PoolRuntime>, BackendError> {
+    loop {
+        if Instant::now() >= until { return Err(volume_flush_refused()); }
+        match runtime.try_lock() {
+            Ok(guard) => {
+                #[cfg(target_os = "linux")]
+                let guard = {
+                    let mut guard = guard;
+                    runtime.check_host_under_owner(&mut guard)?;
+                    guard
+                };
+                return Ok(guard);
+            }
+            Err(TryLockError::Poisoned(_)) => return Err(poisoned_pool_owner()),
+            Err(TryLockError::WouldBlock) => wait_volume_flush_gate(runtime, until)?,
+        }
+    }
+}
+
+fn wait_volume_flush_gate(runtime: &SharedPoolRuntime, until: Instant) -> Result<(), BackendError> {
+    if Instant::now() >= until { return Err(volume_flush_refused()); }
+    #[cfg(target_os = "linux")]
+    if let Some(host) = runtime.host.get() {
+        return host.wait_volume_event(None, until).map_err(|error| {
+            if host.lost() { map_pool_runtime_error(tidefs_pool_runtime::PoolRuntimeError::PublicationRequiresReopen) }
+            else if error.kind() == std::io::ErrorKind::TimedOut { volume_flush_refused() }
+            else { BackendError::Io(error) }
+        });
+    }
+    let _ = runtime;
+    std::thread::sleep(until.saturating_duration_since(Instant::now()).min(Duration::from_millis(1)));
+    Ok(())
+}
+
+fn guarded_standalone_flush<'owner>(runtime: &'owner SharedPoolRuntime, volume: &mut PoolVolume,
+    mut owner: MutexGuard<'owner, PoolRuntime>, until: Instant) -> Result<(), BackendError>
+{
+    loop {
+        if Instant::now() >= until { return Err(volume_flush_refused()); }
+        #[cfg(target_os = "linux")]
+        let _cut = match owner.guarded_volume_turn(runtime.host.get()) {
+            Ok(cut) => cut,
+            Err(error) if error.is_volume_selector_busy() => {
+                drop(owner);
+                wait_volume_flush_gate(runtime, until)?;
+                owner = lock_volume_flush_owner(runtime, until)?;
+                continue;
+            }
+            Err(error) => return Err(map_pool_runtime_error(error)),
+        };
+        return volume.flush_standalone(&mut owner).map_err(map_pool_runtime_error);
+    }
+}
+
+fn within_standalone_pair_cut<T>(runtime: &SharedPoolRuntime, owner: &mut PoolRuntime,
+    until: Instant, select: impl FnOnce(&mut PoolRuntime) -> tidefs_pool_runtime::Result<T>)
+    -> tidefs_pool_runtime::Result<Option<T>>
+{
+    if Instant::now() >= until { return Ok(None); }
+    #[cfg(target_os = "linux")]
+    let _cut = match owner.guarded_volume_turn(runtime.host.get()) {
+        Ok(cut) => cut,
+        Err(error) if error.is_volume_selector_busy() => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let _ = runtime;
+    select(owner).map(Some)
+}
+
+// A clean gate refusal returns the original pack; a posted continuation
+// owns it through every barrier. Neither can restart the callback budget.
 fn publish_standalone_pack<'owner>(
     runtime: &'owner SharedPoolRuntime,
     prepared: tidefs_pool_runtime::PreparedLocalVolumeFlush<'_>,
     mut guard: MutexGuard<'owner, PoolRuntime>,
+    until: Instant,
 ) -> Result<(), BackendError> {
+    if Instant::now() >= until { return Err(volume_flush_refused()); }
     #[cfg(target_os = "linux")]
     if let Some(host) = runtime.host.get() {
         use tidefs_pool_runtime::HostVolumeTurn;
-        runtime.check_host_under_owner(&mut guard)?;
-        // Siblings may have posted during a detached map read. Rejoin
-        // before consuming the pack. Never retry a post or a completion.
-        let occupied = |pool: &PoolRuntime| volume_turn_held(pool) || host.checkpoint_active() || host.installing();
-        if occupied(&guard) {
-            drop(guard);
-            let until = Instant::now() + Duration::from_secs(30);
-            guard = wait_volume_admission(until, || {
-                let mut next = match runtime.try_lock() {
-                    Ok(next) => next,
-                    Err(TryLockError::WouldBlock) => return Ok(None),
-                    Err(TryLockError::Poisoned(_)) => return Err(poisoned_pool_owner()),
-                };
-                runtime.check_host_under_owner(&mut next)?;
-                Ok((!occupied(&next)).then_some(next))
-            })?;
-        }
-        if !guard.standalone_checkpoint_closed() {
-            match prepared.post_standalone_volume_install(&mut guard, host).map_err(map_pool_runtime_error)? {
-                HostVolumeTurn::Guarded(original) => {
-                    // A clean pre-effect refusal returns the original
-                    // exclusive pack. Keep the provider cut through the
-                    // ordinary inventory/refill publisher.
-                    let Some(_turn) = host.try_checkpoint() else {
-                        runtime.check_host_under_owner(&mut guard)?;
-                        return Err(map_pool_runtime_error(tidefs_pool_runtime::PoolRuntimeError::volume_selector_busy()));
-                    };
-                    return original.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
+        let mut prepared = prepared;
+        loop {
+            runtime.check_host_under_owner(&mut guard)?;
+            match prepared.post_standalone_volume_install_until(&mut guard, host, until).map_err(map_pool_runtime_error)? {
+                HostVolumeTurn::Complete => return Ok(()),
+                HostVolumeTurn::Deferred(original) => {
+                    prepared = original;
+                    drop(guard);
+                    wait_volume_flush_gate(runtime, until)?;
+                    guard = lock_volume_flush_owner(runtime, until)?;
                 }
                 HostVolumeTurn::Posted(job) => {
                     drop(guard);
-                    return finish_standalone_install(runtime, job);
+                    return finish_standalone_install(runtime, job, until);
                 }
             }
         }
@@ -1684,53 +1899,44 @@ fn publish_standalone_pack<'owner>(
 }
 
 #[cfg(target_os = "linux")]
-fn finish_standalone_install(
-    runtime: &SharedPoolRuntime,
-    mut pending: tidefs_pool_runtime::PendingVolumeInstall<'_>,
-) -> Result<(), BackendError> {
-    use tidefs_pool_runtime::PoolRuntimeError;
-    // `pending` owns the caller's one exclusive export borrow, including
-    // any parked follower returned by the ready slot. No provider wait
-    // holds the Pool/slot mutex. Only this collector enters its own cut.
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while Instant::now() < deadline {
-        match pending.wait_ready(deadline) {
-            Ok(()) => (),
-            Err(PoolRuntimeError::Io { source, .. }) if source.kind() == std::io::ErrorKind::TimedOut => break,
-            Err(error) => return Err(map_pool_runtime_error(error)),
-        }
-        if Instant::now() >= deadline { break; }
+fn finish_standalone_install(runtime: &SharedPoolRuntime,
+    pending: tidefs_pool_runtime::PendingVolumeInstall<'_>, deadline: Instant) -> Result<(), BackendError>
+{
+    use tidefs_pool_runtime::VolumeCollectStep;
+    pending.drive_until(deadline, map_pool_runtime_error, |flight| {
         let mut owner = match runtime.try_lock() {
             Ok(owner) => owner,
-            Err(TryLockError::WouldBlock) => {
-                // A readable terminal may stay readable while a sibling
-                // owns the Pool. Do not spin or offer a second install.
-                std::thread::sleep(deadline.saturating_duration_since(Instant::now()).min(Duration::from_millis(1)));
-                continue;
-            }
+            Err(TryLockError::WouldBlock) => return Ok(VolumeCollectStep::OwnerBusy),
             Err(TryLockError::Poisoned(_)) => return Err(poisoned_pool_owner()),
         };
         runtime.check_host_under_owner(&mut owner)?;
-        // Standalone has no mounted read cache to withdraw. Physical pins
-        // already live in this same runtime and fence reuse independently.
-        if pending.collect(&mut owner, &mut || {}).map_err(map_pool_runtime_error)? {
-            return Ok(());
+        Ok(if flight.collect_until(&mut owner, deadline, &mut || {}).map_err(map_pool_runtime_error)? {
+            VolumeCollectStep::Complete
+        } else { VolumeCollectStep::Pending })
+    }, |flight| {
+        match runtime.try_lock() {
+            Ok(owner) => flight.cancel_with_owner(Some(&owner)),
+            Err(TryLockError::WouldBlock) => flight.cancel_at_deadline(),
+            Err(TryLockError::Poisoned(_)) => {
+                drop(flight);
+                tidefs_pool_runtime::PoolRuntimeError::PublicationRequiresReopen
+            }
         }
-    }
-    Err(map_pool_runtime_error(pending.cancel_at_deadline()))
+    })
 }
 
 fn flush_ready_volume(
     runtime: &SharedPoolRuntime,
     slot: &mut Option<PoolVolume>,
     reply: &Arc<VolumeFlushReply>,
+    until: Instant,
 ) -> Result<(), BackendError> {
     let volume = slot.as_mut().expect("live export");
     if !volume.can_offer_standalone_flush_pair() {
-        return flush_unpaired_volume(runtime, volume);
+        return flush_unpaired_volume(runtime, volume, until);
     }
     match runtime.try_lock() {
-        Ok(guard) => return flush_standalone_volume(runtime, volume, guard),
+        Ok(guard) => return flush_standalone_volume(runtime, volume, guard, until),
         Err(TryLockError::Poisoned(_)) => return Err(poisoned_pool_owner()),
         Err(TryLockError::WouldBlock) => {}
     }
@@ -1738,7 +1944,7 @@ fn flush_ready_volume(
     match &*ready {
         ReadyVolumeFlush::Paired(..) | ReadyVolumeFlush::Publishing | ReadyVolumeFlush::Draining { .. } => {
             drop(ready);
-            return flush_unpaired_volume(runtime, volume);
+            return flush_unpaired_volume(runtime, volume, until);
         }
         ReadyVolumeFlush::Open => {
             *reply.state.lock().unwrap() = VolumeFlushHandoff::Packing;
@@ -1758,33 +1964,33 @@ fn flush_ready_volume(
                     *state = VolumeFlushHandoff::Idle;
                     drop(state);
                     let prepared = volume.restore_unjoined(slot);
-                    let mut guard = lock_pool_runtime(runtime)?;
+                    let mut guard = lock_volume_flush_owner(runtime, until)?;
                     if let Some(prepared) = prepared {
-                        if !guard.standalone_checkpoint_closed() && guard.can_protect_coupled_raw_root() {
-                            let (next, prepared) = verify_standalone_early_map(runtime, prepared, guard)?;
+                        if can_prepare_standalone_flush(runtime, &guard) {
+                            let (next, prepared) = verify_standalone_early_map(runtime, prepared, guard, until)?;
                             guard = next;
-                            if !guard.standalone_checkpoint_closed() && guard.can_protect_coupled_raw_root() {
-                                return publish_standalone_pack(runtime, prepared, guard);
+                            if can_prepare_standalone_flush(runtime, &guard) {
+                                return publish_standalone_pack(runtime, prepared, guard, until);
                             }
                         }
                     }
-                    return slot.as_mut().expect("returned export").flush_standalone(&mut guard).map_err(map_pool_runtime_error);
+                    return guarded_standalone_flush(runtime, slot.as_mut().expect("returned export"), guard, until);
                 }
-                *state = VolumeFlushHandoff::Offered(volume);
+                *state = VolumeFlushHandoff::Offered(volume, until);
             }
             drop(packing);
-            let (parked, result) = reply.take();
+            let (parked, result) = reply.take_until(until);
             let prepared = parked.restore(slot);
             if let Some(result) = result {
                 return result;
             }
-            let guard = lock_pool_runtime(runtime)?;
+            let guard = lock_volume_flush_owner(runtime, until)?;
             if let Some(prepared) = prepared {
-                if !guard.standalone_checkpoint_closed() && guard.can_protect_coupled_raw_root() {
-                    return publish_standalone_pack(runtime, prepared, guard);
+                if can_prepare_standalone_flush(runtime, &guard) {
+                    return publish_standalone_pack(runtime, prepared, guard, until);
                 }
             }
-            return flush_standalone_volume(runtime, slot.as_mut().expect("returned export"), guard);
+            return flush_standalone_volume(runtime, slot.as_mut().expect("returned export"), guard, until);
         }
         ReadyVolumeFlush::Idle => *ready = ReadyVolumeFlush::Open,
     }
@@ -1797,8 +2003,9 @@ fn flush_ready_volume(
     } else {
         None
     };
-    let mut guard = lock_pool_runtime(runtime)?;
+    let mut guard = lock_volume_flush_owner(runtime, until)?;
     if let Some(mut peer) = leader.take_ready() {
+        let pair_deadline = until.min(peer.deadline.expect("a joined follower carries its deadline"));
         let other = peer.volume.as_mut().expect("waiting export");
         let result = if guard.can_protect_coupled_raw_root()
             && !guard.standalone_checkpoint_closed()
@@ -1838,33 +2045,36 @@ fn flush_ready_volume(
                     (None, None) => volume.prepare_local_flush(),
                 };
                 let right = other.prepare(right);
-                guard = lock_pool_runtime(runtime)?;
+                guard = lock_volume_flush_owner(runtime, until)?;
                 (left, right)
             };
             match (left, right) {
-                (Some(left), Some(right)) => match left.try_flush_standalone_pair(right, &mut guard) {
-                    Ok(PreparedStandalonePair::Published) => Ok(true),
-                    Ok(PreparedStandalonePair::Declined(Some(left)))
+                (Some(left), Some(right)) => match within_standalone_pair_cut(runtime, &mut guard, pair_deadline,
+                    |owner| left.try_flush_standalone_pair(right, owner)) {
+                    Ok(Some(PreparedStandalonePair::Published)) => Ok(true),
+                    Ok(Some(PreparedStandalonePair::Declined(Some(left))))
                         if !guard.standalone_checkpoint_closed() && guard.can_protect_coupled_raw_root() =>
                     {
                         drop(leader);
                         peer.complete(None);
-                        return publish_standalone_pack(runtime, left, guard);
+                        return publish_standalone_pack(runtime, left, guard, until);
                     }
-                    Ok(PreparedStandalonePair::Declined(_)) => Ok(false),
+                    Ok(None) | Ok(Some(PreparedStandalonePair::Declined(_))) => Ok(false),
                     Err(error) => Err(error),
                 },
                 _ => Ok(false),
             }
         } else {
             drop(early);
-            volume.try_flush_standalone_pair(other.guarded_volume(), &mut guard)
+            within_standalone_pair_cut(runtime, &mut guard, pair_deadline,
+                |owner| volume.try_flush_standalone_pair(other.guarded_volume(), owner))
+                .map(|published| published.unwrap_or(false))
         };
         match result {
             Ok(false) => {
                 drop(leader);
                 peer.complete(None);
-                return flush_standalone_volume(runtime, volume, guard);
+                return flush_standalone_volume(runtime, volume, guard, until);
             }
             Ok(true) => {
                 peer.complete(Some(Ok(())));
@@ -1879,58 +2089,103 @@ fn flush_ready_volume(
     }
     let mut leader = Some(leader);
     if let Some(mut prepared) = early {
-        if !guard.standalone_checkpoint_closed() && guard.can_protect_coupled_raw_root() {
+        if can_prepare_standalone_flush(runtime, &guard) {
             let mut serial = None;
-            if let Some(pinned) = prepared.pin_map(&guard).map_err(map_pool_runtime_error)? {
+            #[cfg(target_os = "linux")]
+            let (next, pin) = if prepared.needs_flush_map() {
+                pin_standalone_early_map(runtime, prepared.volume(), guard, true, until)?
+            } else { (guard, None) };
+            #[cfg(not(target_os = "linux"))]
+            let (next, pin) = {
+                let pin = prepared.pin_map(&guard).map_err(map_pool_runtime_error)?;
+                (guard, pin)
+            };
+            guard = next;
+            if let Some(pinned) = pin {
                 if leader.as_ref().is_some_and(ReadyFlushLeader::can_transfer_to_serial) {
                     if let Ok(permit) = runtime.early_serial.try_lock() {
                         serial = Some(permit);
                         drop(leader.take());
                     }
                 }
-                (guard, prepared) = read_standalone_early_map(runtime, prepared, guard, pinned)?;
+                (guard, prepared) = read_standalone_early_map(runtime, prepared, guard, pinned, until)?;
             }
-            if !guard.standalone_checkpoint_closed() && guard.can_protect_coupled_raw_root() {
-                return publish_standalone_pack(runtime, prepared, guard);
+            if can_prepare_standalone_flush(runtime, &guard) {
+                return publish_standalone_pack(runtime, prepared, guard, until);
             }
             drop(serial);
         }
     }
     drop(leader);
-    flush_standalone_volume(runtime, volume, guard)
+    flush_standalone_volume(runtime, volume, guard, until)
 }
 
-fn flush_unpaired_volume(runtime: &SharedPoolRuntime, volume: &mut PoolVolume) -> Result<(), BackendError> {
+fn flush_unpaired_volume(runtime: &SharedPoolRuntime, volume: &mut PoolVolume, until: Instant) -> Result<(), BackendError> {
     // Keep the direct pin path for populated singletons. A mirror pack
     // keeps its existing serial permit through any detached map read.
     if runtime.pack_before_wait && volume.can_prepare_local_flush()
         && (runtime.pack_populated_before_wait || !volume.can_capture_local_flush_map())
     {
         match runtime.try_lock() {
-            Ok(guard) => return flush_standalone_volume(runtime, volume, guard),
+            Ok(guard) => return flush_standalone_volume(runtime, volume, guard, until),
             Err(TryLockError::Poisoned(_)) => return Err(poisoned_pool_owner()),
             Err(TryLockError::WouldBlock) => {}
         }
         // A miss must stay guarded even after it obtains the owner.
         // Do not wait for scratch space or touch the ready slot.
         let Ok(_permit) = runtime.early_serial.try_lock() else {
-            let mut guard = lock_pool_runtime(runtime)?;
-            return volume.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
+            let guard = lock_volume_flush_owner(runtime, until)?;
+            return guarded_standalone_flush(runtime, volume, guard, until);
         };
         if let Some(prepared) = volume.prepare_local_flush() {
-            let mut guard = lock_pool_runtime(runtime)?;
-            if !guard.standalone_checkpoint_closed() && guard.can_protect_coupled_raw_root() {
-                let (next, prepared) = verify_standalone_early_map(runtime, prepared, guard)?;
+            let mut guard = lock_volume_flush_owner(runtime, until)?;
+            if can_prepare_standalone_flush(runtime, &guard) {
+                let (next, prepared) = verify_standalone_early_map(runtime, prepared, guard, until)?;
                 guard = next;
-                if !guard.standalone_checkpoint_closed() && guard.can_protect_coupled_raw_root() {
-                    return publish_standalone_pack(runtime, prepared, guard);
+                if can_prepare_standalone_flush(runtime, &guard) {
+                    return publish_standalone_pack(runtime, prepared, guard, until);
                 }
             }
             // A closed turn or changed roster keeps the guarded path.
-            return volume.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
+            return guarded_standalone_flush(runtime, volume, guard, until);
         }
     }
-    flush_standalone_volume(runtime, volume, lock_pool_runtime(runtime)?)
+    flush_standalone_volume(runtime, volume, lock_volume_flush_owner(runtime, until)?, until)
+}
+
+fn can_prepare_standalone_flush(runtime: &SharedPoolRuntime, owner: &PoolRuntime) -> bool {
+    #[cfg(target_os = "linux")]
+    if runtime.host.get().is_some() { return owner.can_protect_coupled_raw_root(); }
+    let _ = runtime;
+    !owner.standalone_checkpoint_closed() && owner.can_protect_coupled_raw_root()
+}
+
+// A ready slot or serial permit still owns any leaf pack across this read.
+fn pin_standalone_early_map<'owner>(runtime: &'owner SharedPoolRuntime, volume: &PoolVolume,
+    #[allow(unused_mut)] mut guard: MutexGuard<'owner, PoolRuntime>, coupled: bool, until: Instant)
+    -> Result<(MutexGuard<'owner, PoolRuntime>, Option<tidefs_pool_runtime::PinnedLocalFlushMap>), BackendError>
+{
+    #[cfg(target_os = "linux")]
+    if let Some(host) = runtime.host.get() {
+        loop {
+            check_volume_admission_deadline(until)?;
+            match volume.pin_hosted_flush_map(&guard, host).map_err(map_pool_runtime_error)? {
+                std::task::Poll::Ready(Some(pin)) => return Ok((guard, Some(pin))),
+                std::task::Poll::Ready(None) => break,
+                std::task::Poll::Pending => {
+                    drop(guard);
+                    wait_volume_flush_gate(runtime, until)?;
+                    guard = lock_volume_flush_owner(runtime, until)?;
+                }
+            }
+        }
+        // Unsupported hosted shapes keep their guarded publication path.
+        return Ok((guard, None));
+    }
+    let _ = (runtime, until);
+    let pin = if coupled { volume.pin_coupled_local_flush_map(&guard) }
+        else { volume.pin_local_flush_map(&guard) }.map_err(map_pool_runtime_error)?;
+    Ok((guard, pin))
 }
 
 // A ready slot or serial permit still owns the leaf pack across this read.
@@ -1938,11 +2193,21 @@ fn verify_standalone_early_map<'owner, 'volume>(
     runtime: &'owner SharedPoolRuntime,
     prepared: tidefs_pool_runtime::PreparedLocalVolumeFlush<'volume>,
     guard: MutexGuard<'owner, PoolRuntime>,
+    until: Instant,
 ) -> Result<(MutexGuard<'owner, PoolRuntime>, tidefs_pool_runtime::PreparedLocalVolumeFlush<'volume>), BackendError> {
-    let Some(pinned) = prepared.pin_map(&guard).map_err(map_pool_runtime_error)? else {
+    #[cfg(target_os = "linux")]
+    let (guard, pin) = if prepared.needs_flush_map() {
+        pin_standalone_early_map(runtime, prepared.volume(), guard, true, until)?
+    } else { (guard, None) };
+    #[cfg(not(target_os = "linux"))]
+    let (guard, pin) = {
+        let pin = prepared.pin_map(&guard).map_err(map_pool_runtime_error)?;
+        (guard, pin)
+    };
+    let Some(pinned) = pin else {
         return Ok((guard, prepared));
     };
-    read_standalone_early_map(runtime, prepared, guard, pinned)
+    read_standalone_early_map(runtime, prepared, guard, pinned, until)
 }
 
 fn read_standalone_early_map<'owner, 'volume>(
@@ -1950,76 +2215,170 @@ fn read_standalone_early_map<'owner, 'volume>(
     mut prepared: tidefs_pool_runtime::PreparedLocalVolumeFlush<'volume>,
     guard: MutexGuard<'owner, PoolRuntime>,
     pinned: tidefs_pool_runtime::PinnedLocalFlushMap,
+    until: Instant,
 ) -> Result<(MutexGuard<'owner, PoolRuntime>, tidefs_pool_runtime::PreparedLocalVolumeFlush<'volume>), BackendError> {
     let admission = guard.standalone_checkpoint_admission();
+    #[cfg(target_os = "linux")]
+    let host = runtime.host.get();
     drop(guard);
-    let read = pinned.read();
-    admission.read_stage_finished();
+    let read = read_standalone_flush_map(pinned, &admission, until,
+        #[cfg(target_os = "linux")] host)?;
     if let Some(read) = read {
         prepared = prepared.with_read_map(read).map_err(map_pool_runtime_error)?;
     }
-    Ok((lock_pool_runtime(runtime)?, prepared))
+    Ok((lock_volume_flush_owner(runtime, until)?, prepared))
+}
+
+fn read_standalone_flush_map(pinned: tidefs_pool_runtime::PinnedLocalFlushMap,
+    admission: &tidefs_pool_runtime::StandaloneCheckpointAdmission, until: Instant,
+    #[cfg(target_os = "linux")] host: Option<&tidefs_local_object_store::host_io::HostIo>,
+) -> Result<Option<tidefs_pool_runtime::ReadLocalFlushMap>, BackendError> {
+    if Instant::now() >= until {
+        drop(pinned);
+        admission.read_stage_finished();
+        return Err(volume_flush_refused());
+    }
+    #[cfg(target_os = "linux")]
+    let read = if let Some(host) = host {
+        pinned.read_hosted_until(host, until).map(Some)
+    } else { Ok(pinned.read()) };
+    #[cfg(not(target_os = "linux"))]
+    let read: tidefs_pool_runtime::Result<_> = Ok(pinned.read());
+    admission.read_stage_finished();
+    read.map_err(map_pool_runtime_error)
 }
 
 fn flush_standalone_volume<'a>(
     runtime: &'a SharedPoolRuntime,
     volume: &mut PoolVolume,
     mut guard: MutexGuard<'a, PoolRuntime>,
+    until: Instant,
 ) -> Result<(), BackendError> {
     let admission = guard.standalone_checkpoint_admission();
     while volume.clean_flush_waits_for_checkpoint(&guard) {
         drop(guard);
-        admission.wait_open();
-        guard = lock_pool_runtime(runtime)?;
+        if !admission.wait_open_until(until) { return Err(volume_flush_refused()); }
+        guard = lock_volume_flush_owner(runtime, until)?;
     }
-    if !admission.closed() {
-        let pack = volume.can_prepare_local_flush() && guard.can_protect_coupled_raw_root();
+    if can_prepare_standalone_flush(runtime, &guard) {
+        let pack = volume.can_prepare_local_flush();
         let permit = if pack && !guard.can_protect_ordinary_root() {
             // The mirror already paid this preparation permit on the serial
             // path. Holding both read pins does not replace it.
             let Ok(permit) = runtime.early_serial.try_lock() else {
-                return volume.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
+                return guarded_standalone_flush(runtime, volume, guard, until);
             };
             Some(permit)
         } else {
             None
         };
-        let pinned = if permit.is_some() {
-            volume.pin_coupled_local_flush_map(&guard)
-        } else {
-            volume.pin_local_flush_map(&guard)
-        }.map_err(map_pool_runtime_error)?;
+        let (next, pinned) = pin_standalone_early_map(runtime, volume, guard, permit.is_some(), until)?;
+        guard = next;
         if pinned.is_some() || pack {
             let permit = if pinned.is_some() || permit.is_some() {
                 permit
             } else {
                 let Ok(permit) = runtime.early_serial.try_lock() else {
-                    return volume.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
+                    return guarded_standalone_flush(runtime, volume, guard, until);
                 };
                 Some(permit)
             };
+            #[cfg(target_os = "linux")]
+            let host = runtime.host.get();
             drop(guard);
             if let Some(pinned) = pinned {
-                let read = pinned.read();
-                admission.read_stage_finished();
+                let read = read_standalone_flush_map(pinned, &admission, until,
+                    #[cfg(target_os = "linux")] host)?;
                 if let Some(read) = read {
                     let prepared = read.prepare(volume).map_err(map_pool_runtime_error)?;
-                    let guard = lock_pool_runtime(runtime)?;
-                    return publish_standalone_pack(runtime, prepared, guard);
+                    let guard = lock_volume_flush_owner(runtime, until)?;
+                    return publish_standalone_pack(runtime, prepared, guard, until);
                 }
             }
             // A declined map walk dropped its pin. It cannot fund a serial pack.
             let permit = permit.or_else(|| runtime.early_serial.try_lock().ok());
             if let Some(_permit) = permit {
                 if let Some(prepared) = volume.prepare_local_flush() {
-                    let guard = lock_pool_runtime(runtime)?;
-                    return publish_standalone_pack(runtime, prepared, guard);
+                    let guard = lock_volume_flush_owner(runtime, until)?;
+                    return publish_standalone_pack(runtime, prepared, guard, until);
                 }
             }
-            guard = lock_pool_runtime(runtime)?;
+            guard = lock_volume_flush_owner(runtime, until)?;
         }
     }
-    volume.flush_standalone(&mut guard).map_err(map_pool_runtime_error)
+    guarded_standalone_flush(runtime, volume, guard, until)
+}
+
+#[cfg(target_os = "linux")]
+fn with_hosted_read_runtime<T>(owner: &PoolVolumeOwner, deadline: Instant,
+    read: impl FnOnce(&PoolRuntime) -> Result<T, BackendError>,
+) -> Result<T, BackendError> {
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() { return Err(hosted_read_timeout()); }
+        owner.check_volume_host_live()?;
+        match owner {
+            PoolVolumeOwner::Standalone(runtime) => match runtime.try_lock() {
+                Ok(mut guard) => {
+                    runtime.check_host_under_owner(&mut guard)?;
+                    if Instant::now() >= deadline { return Err(hosted_read_timeout()); }
+                    return read(&guard);
+                }
+                Err(std::sync::TryLockError::WouldBlock) => (),
+                Err(std::sync::TryLockError::Poisoned(_)) => return Err(poisoned_pool_owner()),
+            },
+            PoolVolumeOwner::Mounted(shared) => {
+                if let Some(guard) = shared.try_borrow_volume().map_err(map_filesystem_error)? {
+                    if Instant::now() >= deadline { return Err(hosted_read_timeout()); }
+                    return read(guard.pool_runtime());
+                }
+            }
+        }
+        std::thread::sleep(left.min(Duration::from_millis(1)));
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn hosted_read_terminal(error: tidefs_pool_runtime::PoolRuntimeError) -> BackendError {
+    // These are observations after admission, not a lane refusal. Even
+    // WouldBlock from the member is terminal for this specific request.
+    match error {
+        tidefs_pool_runtime::PoolRuntimeError::Bounds => BackendError::OutOfBounds,
+        tidefs_pool_runtime::PoolRuntimeError::Store(tidefs_local_object_store::StoreError::Io { source, .. })
+            if source.kind() == std::io::ErrorKind::TimedOut => hosted_read_timeout(),
+        error => BackendError::Io(std::io::Error::other(error)),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn hosted_read_timeout() -> BackendError {
+    BackendError::Io(std::io::Error::from_raw_os_error(libc::ETIMEDOUT))
+}
+
+fn private_volume_read(owner: &PoolVolumeOwner, volume: &PoolVolume, start: u64, count: u64)
+    -> Result<Option<Vec<u8>>, BackendError>
+{
+    // The local export owns the dirty bytes and the mapless view. Neither
+    // source needs a current Pool turn or a member job to supply the bytes.
+    match volume.read_pending_export_blocks(start, count, matches!(owner, PoolVolumeOwner::Standalone(_)))
+        .map_err(map_pool_runtime_error)? {
+        Some(bytes) => Ok(Some(bytes)),
+        None => volume.read_mapless_export_blocks(start, count).map_err(map_pool_runtime_error),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn reserve_volume_delivery(owner: &PoolVolumeOwner, host: &tidefs_local_object_store::host_io::HostIo,
+    len: usize, deadline: Instant) -> Result<Option<tidefs_local_object_store::host_io::ReadScratch>, BackendError>
+{
+    if len == 0 { return Ok(None); }
+    loop {
+        owner.check_volume_host_live()?;
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() { return Err(hosted_read_timeout()); }
+        if let Some(debit) = host.reserve_read_scratch(len as u64) { return Ok(Some(debit)); }
+        std::thread::sleep(left.min(Duration::from_millis(1)));
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -2029,33 +2388,88 @@ fn hosted_volume_read(
     volume: &PoolVolume,
     start: u64,
     count: u64,
-) -> Result<Option<Vec<u8>>, BackendError> {
-    let (map, admission) = owner.with_hosted_runtime(false, |runtime| {
-        let map = volume.prepare_hosted_map(runtime, start, count).map_err(map_pool_runtime_error)?;
-        Ok((map, owner.standalone_read_admission(runtime)))
-    })?;
-    let Some(map) = map else { return Ok(None); };
-    let released = || {
-        if let Some(admission) = &admission { admission.read_stage_finished(); }
+) -> Result<(Vec<u8>, Option<Arc<tidefs_local_object_store::host_io::ReadScratch>>), BackendError> {
+    use tidefs_pool_runtime::{HostedReadPreflight::*, HostedVolumeSelection};
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let yield_unposted = || std::thread::sleep(deadline.saturating_duration_since(Instant::now()).min(Duration::from_millis(1)));
+    let guarded = || loop {
+        let result = with_hosted_read_runtime(owner, deadline, |runtime| {
+            volume.check_hosted_view(runtime).map_err(hosted_read_terminal)?;
+            if runtime.standalone_checkpoint_closed() || runtime.volume_turn_held() { return Ok(None); }
+            volume.read_blocks(runtime, start, count).map(Some).map_err(hosted_read_terminal)
+        })?;
+        if let Some(bytes) = result { return Ok(bytes); }
+        yield_unposted();
     };
-    let map = map.read_hosted(host);
-    released();
-    owner.ensure_host_live()?;
-    let map = map.map_err(map_hosted_volume_error)?;
-    let payload = owner.with_hosted_runtime(false, |runtime| {
-        map.prepare_hosted_payload(runtime).map_err(map_pool_runtime_error)
-    })?;
-    use tidefs_pool_runtime::HostedVolumeSelection;
-    let payload = match payload {
-        HostedVolumeSelection::Hole(len) => return Ok(Some(vec![0; len])),
-        HostedVolumeSelection::Complete(bytes) => return Ok(Some(bytes)),
-        HostedVolumeSelection::Detached(payload) => payload,
+    // Reject invalid ranges before waiting for bytes. A private read uses
+    // only its output charge; on a miss the Runtime quotes the full read.
+    let geometry = volume.geometry();
+    if start.checked_add(count).is_none_or(|end| end > geometry.block_count()) {
+        return Err(BackendError::OutOfBounds);
+    }
+    let block_size = geometry.block_size_bytes as usize;
+    let range_bytes = |blocks| usize::try_from(blocks).ok().and_then(|n| n.checked_mul(block_size))
+        .ok_or(BackendError::OutOfBounds);
+    range_bytes(start)?;
+    let len = range_bytes(count)?;
+    let debit = reserve_volume_delivery(owner, host, len, deadline)?;
+    if let Some(bytes) = private_volume_read(owner, volume, start, count)? {
+        owner.check_volume_host_live()?;
+        if Instant::now() >= deadline { return Err(hosted_read_timeout()); }
+        return Ok((bytes, debit.map(Arc::new)));
+    }
+    drop(debit);
+
+    let completed = 'request: loop {
+        let (map, admission) = with_hosted_read_runtime(owner, deadline, |runtime| {
+            let map = volume.prepare_hosted_map(runtime, host, start, count, deadline).map_err(hosted_read_terminal)?;
+            Ok((map, owner.standalone_read_admission(runtime)))
+        })?;
+        let map = match map {
+            Ready(map) => map,
+            BusyUnposted | StaleView => { yield_unposted(); continue; }
+            Unsupported => {
+                let debit = reserve_volume_delivery(owner, host, len, deadline)?;
+                break guarded().map(|bytes| (bytes, debit.map(Arc::new)));
+            }
+        };
+        let released = || {
+            if let Some(admission) = &admission { admission.read_stage_finished(); }
+        };
+        let map = map.read_hosted();
+        released();
+        let map = map.map_err(hosted_read_terminal)?;
+        owner.check_volume_host_live()?;
+        let payload = loop {
+            match with_hosted_read_runtime(owner, deadline, |runtime| {
+                map.prepare_hosted_payload(runtime).map_err(hosted_read_terminal)
+            })? {
+                Ready(HostedVolumeSelection::Hole(len)) => break 'request Ok((vec![0; len], Some(map.delivery_debit()))),
+                Ready(HostedVolumeSelection::Complete(bytes)) => break 'request Ok((bytes, Some(map.delivery_debit()))),
+                Ready(HostedVolumeSelection::Detached(payload)) => break payload,
+                BusyUnposted => yield_unposted(),
+                StaleView => { yield_unposted(); continue 'request; }
+                Unsupported => break 'request guarded().map(|bytes| (bytes, Some(map.delivery_debit()))),
+            }
+        };
+        let reply = payload.read();
+        released();
+        let mut reply = reply.map_err(hosted_read_terminal)?;
+        owner.check_volume_host_live()?;
+        loop {
+            match with_hosted_read_runtime(owner, deadline, |runtime| reply.finish(runtime).map_err(hosted_read_terminal))? {
+                Ready(bytes) => break 'request Ok((bytes, Some(map.delivery_debit()))),
+                BusyUnposted => yield_unposted(),
+                StaleView => { yield_unposted(); continue 'request; }
+                Unsupported => break 'request Err(BackendError::Io(std::io::Error::from_raw_os_error(libc::EIO))),
+            }
+        }
     };
-    let reply = payload.read(host);
-    released();
-    owner.ensure_host_live()?;
-    let reply = reply.map_err(map_hosted_volume_error)?;
-    owner.with_hosted_runtime(false, |runtime| reply.finish(runtime).map(Some).map_err(map_pool_runtime_error))
+    completed.and_then(|(bytes, debit)| {
+        owner.check_volume_host_live()?;
+        if Instant::now() >= deadline { return Err(hosted_read_timeout()); }
+        Ok((bytes, debit))
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -2065,46 +2479,41 @@ fn hosted_volume_write(
     volume: &PoolVolume,
     start: u64,
     payload: &[u8],
+    until: Instant,
 ) -> Result<Option<tidefs_local_object_store::pool::HostedVolumeWrite>, BackendError> {
-    use tidefs_local_object_store::{host_io::MAX_IMAGE, pool::prepare_hosted_volume_write};
-    owner.with_hosted_runtime(true, |runtime| {
+    use tidefs_local_object_store::pool::prepare_hosted_volume_write;
+    let private = volume.hosted_write_can_prepare_private(start, payload.len());
+    owner.with_volume_input(private, until, |runtime| {
         volume.check_hosted_write(runtime, start, payload.len()).map_err(map_pool_runtime_error)
     })?;
-    let mut image = None;
-    for chunk in payload.chunks(MAX_IMAGE) {
-        let prepared = prepare_hosted_volume_write(host, chunk);
-        owner.ensure_host_live()?;
-        let prepared = prepared.map_err(map_hosted_volume_io)?;
-        // A large request keeps its original immutable borrow. No partial
-        // edit can enter admission if a later image fails verification.
-        if payload.len() <= MAX_IMAGE { image = Some(prepared); }
-    }
-    Ok(image)
+    let prepared = prepare_volume_input_once(payload, until, |bytes| {
+        prepare_hosted_volume_write(host, bytes, until).map_err(map_hosted_volume_io)
+    });
+    owner.check_volume_host_live()?;
+    prepared
+}
+
+/// The queue's exact user-copy bytes remain exclusively borrowed until the
+/// whole edit consumes them. Prepare only if the resulting single sealed
+/// image can replace that borrow, never several pieces to throw away.
+#[cfg(target_os = "linux")]
+fn prepare_volume_input_once<T>(payload: &[u8], until: Instant,
+    prepare: impl FnOnce(&[u8]) -> Result<T, BackendError>,
+) -> Result<Option<T>, BackendError> {
+    check_volume_admission_deadline(until)?;
+    if payload.len() > tidefs_local_object_store::host_io::MAX_IMAGE { return Ok(None); }
+    prepare(payload).map(Some)
 }
 
 #[cfg(target_os = "linux")]
 fn map_hosted_volume_io(error: std::io::Error) -> BackendError {
-    if error.kind() == std::io::ErrorKind::WouldBlock {
+    if error.kind() == std::io::ErrorKind::TimedOut {
+        BackendError::Io(std::io::Error::from_raw_os_error(libc::ETIMEDOUT))
+    } else if error.kind() == std::io::ErrorKind::WouldBlock {
         BackendError::Io(std::io::Error::from_raw_os_error(libc::EAGAIN))
     } else {
         BackendError::Io(error)
     }
-}
-
-#[cfg(target_os = "linux")]
-fn map_hosted_volume_error(error: tidefs_pool_runtime::PoolRuntimeError) -> BackendError {
-    use tidefs_local_object_store::StoreError;
-    use tidefs_pool_runtime::PoolRuntimeError;
-    match error {
-        PoolRuntimeError::Store(StoreError::Io { source, .. })
-            if source.kind() == std::io::ErrorKind::WouldBlock => map_hosted_volume_io(source),
-        error => map_pool_runtime_error(error),
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn volume_turn_held(runtime: &tidefs_pool_runtime::PoolRuntime) -> bool {
-    runtime.hosted_volume_checkpoint_active() || runtime.pool().host_selector_busy()
 }
 
 // Only the selector gate can yield. Never put an edit, media transfer,
@@ -2116,13 +2525,19 @@ fn wait_volume_admission<T>(
     mut acquire: impl FnMut() -> Result<Option<T>, BackendError>,
 ) -> Result<T, BackendError> {
     loop {
-        if let Some(guard) = acquire()? { return Ok(guard); }
-        let left = until.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Err(map_pool_runtime_error(tidefs_pool_runtime::PoolRuntimeError::volume_selector_busy()));
-        }
-        std::thread::sleep(left.min(Duration::from_millis(1)));
+        check_volume_admission_deadline(until)?;
+        let candidate = acquire()?;
+        check_volume_admission_deadline(until)?;
+        if let Some(guard) = candidate { return Ok(guard); }
+        std::thread::sleep(until.saturating_duration_since(Instant::now()).min(Duration::from_millis(1)));
     }
+}
+
+fn check_volume_admission_deadline(until: Instant) -> Result<(), BackendError> {
+    if Instant::now() >= until {
+        return Err(map_pool_runtime_error(tidefs_pool_runtime::PoolRuntimeError::volume_selector_busy()));
+    }
+    Ok(())
 }
 
 // A detached image or leaf walk retains the same exclusively borrowed
@@ -2130,29 +2545,31 @@ fn wait_volume_admission<T>(
 // the caller still authenticates the exact leaf births before staging.
 fn mounted_volume_owner<'a>(
     owner: &'a tidefs_local_filesystem::SharedPoolDatasetOwner,
-    operation: Option<&'static str>,
+    operation: &'static str,
     local: bool,
+    buffered: bool,
     until: Instant,
-) -> Result<tidefs_local_filesystem::SharedPoolOwnerGuard<'a>, BackendError> {
+) -> Result<(tidefs_local_filesystem::SharedPoolOwnerGuard<'a>, bool), BackendError> {
     let acquire = || -> Result<_, BackendError> {
         #[cfg(target_os = "linux")]
-        owner.ensure_volume_host_live().map_err(map_filesystem_error)?;
+        let Some(guard) = owner.try_borrow_volume().map_err(map_filesystem_error)? else { return Ok(None); };
+        #[cfg(not(target_os = "linux"))]
         let guard = owner.borrow();
-        let authority = operation.map_or(Ok(()), |op| guard.ensure_mutation_allowed(op));
+        guard.ensure_volume_admission(operation).map_err(map_filesystem_error)?;
         #[cfg(target_os = "linux")]
-        if local && matches!(&authority, Ok(()) | Err(tidefs_local_filesystem::FileSystemError::DirtyAdmissionDeferred))
-            && volume_turn_held(guard.pool_runtime())
-        {
-            return Ok(None);
+        if local {
+            return Ok(match guard.pool_runtime().volume_staging_route(buffered) {
+                std::task::Poll::Pending => None,
+                std::task::Poll::Ready(private) => Some((guard, private)),
+            });
         }
-        authority.map_err(map_filesystem_error)?;
-        Ok(Some(guard))
+        Ok(Some((guard, false)))
     };
     #[cfg(target_os = "linux")]
     { wait_volume_admission(until, acquire) }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (local, until);
+        let _ = (local, buffered, until);
         acquire()?.ok_or(BackendError::BackingStoreUnavailable)
     }
 }
@@ -2162,12 +2579,28 @@ fn apply_mounted_volume_edit(
     mut edit: tidefs_pool_runtime::PlannedLocalVolumeEdit<'_, '_>,
     local: bool,
     operation: &'static str,
+    until: Instant,
 ) -> Result<(), BackendError> {
-    let until = Instant::now() + Duration::from_secs(1);
-    let mut guard = mounted_volume_owner(owner, Some(operation), local, until)?;
+    #[cfg(target_os = "linux")]
+    let private = local && edit.can_stage_file_sibling();
+    #[cfg(not(target_os = "linux"))]
+    let private = false;
+    let (mut guard, _private_turn) = mounted_volume_owner(owner, operation, local, private, until)?;
+    #[cfg(target_os = "linux")]
+    if _private_turn {
+        match edit.stage_file_sibling(guard, |guard| guard.pool_runtime()) {
+            Ok(true) => return Ok(()),
+            // File-body funding is an ordinary ledger check. It can
+            // refuse cleanly even though the private route was open.
+            Ok(false) | Err(tidefs_pool_runtime::PoolRuntimeError::PhysicalNoSpace { .. }) => (),
+            Err(error) => return Err(map_pool_runtime_error(error)),
+        }
+        guard = mounted_volume_owner(owner, operation, local, false, until)?.0;
+    }
     if local {
         guard.checkpoint_before_mounted_volume_write(&mut edit).map_err(map_filesystem_error)?;
     }
+    check_volume_admission_deadline(until)?;
     let edit = if local {
         use tidefs_pool_runtime::LocalVolumeLeafAdmission;
         #[cfg(target_os = "linux")]
@@ -2184,15 +2617,15 @@ fn apply_mounted_volume_edit(
                 drop(guard);
                 #[cfg(target_os = "linux")]
                 let read = if let Some(host) = hosted {
-                    let result = pinned.read_hosted(host);
-                    owner.ensure_volume_host_live().map_err(map_filesystem_error)?;
-                    result.map_err(map_pool_runtime_error)?
+                    let result = pinned.read_hosted_until(host, until);
+                    owner.check_volume_host_live().map_err(map_filesystem_error)?;
+                    result.map_err(hosted_read_terminal)?
                 } else {
                     pinned.read()
                 };
                 #[cfg(not(target_os = "linux"))]
                 let read = pinned.read();
-                guard = mounted_volume_owner(owner, Some(operation), local, until)?;
+                guard = mounted_volume_owner(owner, operation, local, false, until)?.0;
                 #[cfg(target_os = "linux")]
                 let edit = if hosted.is_some() {
                     read.finish_hosted(guard.pool_runtime()).map_err(map_pool_runtime_error)?
@@ -2211,11 +2644,12 @@ fn apply_mounted_volume_edit(
         let captured = edit.capture_fresh_leaves(guard.pool_runtime()).map_err(map_pool_runtime_error)?;
         drop(guard);
         let edit = captured.prepare().map_err(map_pool_runtime_error)?;
-        let guard = mounted_volume_owner(owner, Some(operation), local, until)?;
+        let guard = mounted_volume_owner(owner, operation, local, false, until)?.0;
         (guard, edit)
     } else {
         (guard, edit)
     };
+    check_volume_admission_deadline(until)?;
     let guard = match edit.stage_releasing_owner(guard, |guard| guard.pool_runtime()) {
         Err((held, error @ tidefs_pool_runtime::PoolRuntimeError::PhysicalNoSpace { .. })) if local => {
             let mut held = held;
@@ -2226,7 +2660,8 @@ fn apply_mounted_volume_edit(
         }
         result => return result.map_err(|(_, error)| map_pool_runtime_error(error)),
     };
-    guard.ensure_mutation_allowed(operation).map_err(map_filesystem_error)?;
+    guard.ensure_volume_admission(operation).map_err(map_filesystem_error)?;
+    check_volume_admission_deadline(until)?;
     edit.stage_releasing_owner(guard, |guard| guard.pool_runtime())
         .map_err(|(_, error)| map_pool_runtime_error(error))
 }
@@ -2483,6 +2918,35 @@ mod ublk_io_backend_tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn whole_volume_input_never_posts_discarded_images_or_falls_back_after_failure() {
+        use tidefs_local_object_store::host_io::MAX_IMAGE;
+        let payload = vec![0x67; 2 * MAX_IMAGE];
+        let until = Instant::now() + Duration::from_secs(5);
+        let mut posts = 0;
+        let large = prepare_volume_input_once(&payload, until, |_| {
+            posts += 1;
+            Ok(())
+        }).unwrap();
+        assert_eq!(posts, 0);
+        assert!(large.is_none(), "the atomic edit must consume the entire original borrow");
+        let small = prepare_volume_input_once(&payload[..MAX_IMAGE], until, |input| {
+            posts += 1;
+            assert_eq!(input.as_ptr(), payload.as_ptr());
+            assert_eq!(input.len(), MAX_IMAGE);
+            Ok(42)
+        }).unwrap();
+        assert_eq!((small, posts), (Some(42), 1));
+        let failure = prepare_volume_input_once::<()>(&payload[..MAX_IMAGE], until, |_| {
+            posts += 1;
+            Err(BackendError::Io(std::io::Error::from_raw_os_error(libc::EIO)))
+        });
+        assert!(matches!(failure, Err(BackendError::Io(error)) if error.raw_os_error() == Some(libc::EIO)));
+        assert_eq!(posts, 2);
+        assert!(prepare_volume_input_once::<()>(&payload, Instant::now(), |_| panic!("expired input posted")).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn selector_admission_rejoins_without_replaying_io_or_hiding_errors() {
         let mut turns = 0;
         let image = Box::new([0x4bu8; 4096]);
@@ -2521,8 +2985,90 @@ mod ublk_io_backend_tests {
         assert!(matches!(error, BackendError::Io(error) if error.raw_os_error() != Some(libc::EAGAIN)));
     }
 
-    // Real Pool, provider and carrier. Count checkpoint barriers only
-    // after staging, so the WRITE image cannot satisfy this witness.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn idle_treats_busy_as_deferral_but_poison_as_terminal() {
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("member.img");
+        std::fs::File::create(&image).unwrap().set_len(64 << 20).unwrap();
+        let runtime = PoolRuntime::open_block_devices(
+            dir.path(), &[image], "tidefs", Default::default(), &Default::default(),
+        ).unwrap();
+        let runtime = StandalonePoolRuntime::new(runtime);
+        let guard = runtime.lock().unwrap();
+        assert!(runtime.try_service_idle().is_none());
+        drop(guard);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = runtime.lock().unwrap();
+            panic!("poison the exact Pool owner");
+        }));
+        assert!(matches!(runtime.try_service_idle(), Some(Err((
+            tidefs_pool_runtime::PoolRuntimeError::PublicationRequiresReopen, false)))));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires production provider and a settled singleton seed in TIDEFS_TEST_SHARED_REPACK_SEED"]
+    fn standalone_repack_uses_the_pool_plan_and_rebalance_after_contention() {
+        use tidefs_local_object_store::host_io::Lane;
+        let seed = std::env::var_os("TIDEFS_TEST_SHARED_REPACK_SEED").expect("prepared singleton member");
+        assert!(std::fs::metadata(&seed).unwrap().is_file());
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("member.img");
+        std::fs::copy(seed, &image).unwrap();
+        let owner = PoolRuntime::open_block_devices(
+            dir.path(), &[image], "tidefs", Default::default(), &Default::default(),
+        ).unwrap();
+        let claim = std::fs::File::create(dir.path().join("host-claim")).unwrap();
+        rustix::fs::flock(&claim, rustix::fs::FlockOperation::LockShared).unwrap();
+        owner.pool().admit_fixture_host(claim).unwrap();
+        let runtime = StandalonePoolRuntime::new(owner);
+        let host = runtime.join_host_io(true).unwrap().unwrap();
+        let resource = || host.activity().find(|&(lane, ..)| lane == "rebalance").unwrap().3;
+        let generation = {
+            let mut owner = runtime.lock().unwrap();
+            let turn = host.transactions().try_maintenance().unwrap();
+            assert!(owner.prepare_standalone_raw_idle(&turn).unwrap().is_some(), "seed must have an exact idle copy plan");
+            owner.generation()
+        };
+        let before = resource();
+        let busy = host.reserve(Lane::Rebalance).unwrap().unwrap();
+        assert!(runtime.try_service_idle().is_none());
+        assert_eq!(resource(), before);
+        drop(busy);
+        assert!(matches!(runtime.try_service_idle(), Some(Ok(()))));
+        assert!(resource() > before + 1, "source observation alone is not relocation");
+        assert_eq!(runtime.lock().unwrap().generation(), generation);
+        runtime.retire_host_io().unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires isolated Linux root and a running production tidefs-io provider"]
+    fn read_only_registration_leaves_the_raw_runway_cold() {
+        use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("member.img");
+        std::fs::File::create_new(&image).unwrap().set_len(64 << 20).unwrap();
+        // Even a write-capable import must not warm storage on behalf of
+        // a read-only carrier.
+        let runtime = PoolRuntime::open_block_devices(
+            dir.path(), &[image], "trial", PoolRedundancyPolicy::default(), &StoreOptions::default(),
+        ).unwrap();
+        let before = runtime.pool().raw_member_next_records();
+        runtime.pool().admit_fixture_host(std::fs::File::create(dir.path().join("host-claim")).unwrap()).unwrap();
+        let runtime = StandalonePoolRuntime::new(runtime);
+        let host = runtime.join_host_io(false).unwrap().expect("raw singleton import");
+        assert!(!host.lost());
+        let owner = runtime.lock().unwrap();
+        assert_eq!(owner.pool().raw_member_next_records(), before);
+        assert!(!owner.pool().raw_primary_store().raw_hosted_runway_ready(0));
+        drop(owner);
+        runtime.retire_host_io().unwrap();
+    }
+
+    // Real Pool, provider and carrier. Observe the first install and its
+    // later checkpoint barriers separately from preparing the write input.
     #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "requires isolated Linux root and a running production tidefs-io provider"]
@@ -2540,16 +3086,22 @@ mod ublk_io_backend_tests {
         for (byte, name) in [(21, "left"), (22, "right")] {
             runtime.create_volume(name, DatasetId::from_bytes([byte; 16]), 4 << 20, Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local).unwrap();
         }
-        assert!(runtime.warm_host_body().unwrap());
+        assert!(!runtime.pool().raw_primary_store().raw_hosted_runway_ready(0));
         let runtime = Arc::new(StandalonePoolRuntime::new(runtime));
         let fence = std::fs::File::create(directory.join("host-claim")).unwrap();
-        let host = runtime.join_host_io(fence).unwrap().expect("raw singleton import");
+        runtime.owner.lock().unwrap().pool().admit_fixture_host(fence).unwrap();
+        let host = runtime.join_host_io(true).unwrap().expect("raw singleton import");
+        assert!(runtime.owner.lock().unwrap().pool().raw_primary_store().raw_hosted_runway_ready(0),
+            "the real registration, not a fixture warmup, funds the first detached install");
         let mut left = PoolVolumeBackend::open_shared(runtime.clone(), "left", false).unwrap();
         let mut right = PoolVolumeBackend::open_shared(runtime.clone(), "right", false).unwrap();
         let barriers = || host.activity().filter(|row| row.0 == "barrier").map(|row| row.3).sum::<u64>();
         left.write_blocks(0, &[0x4c; 4096], 4096).unwrap();
         let first = barriers();
+        let installs = || host.activity().filter(|row| row.0 == "write").map(|row| row.3).sum::<u64>();
+        let before_install = installs();
         left.flush().unwrap();
+        assert!(installs() > before_install, "first eligible FLUSH must use the detached WRITE, not only a combined barrier");
         assert!(barriers() > first, "a serial dirty FLUSH must reach the registered provider");
         {
             let owner = runtime.lock().unwrap();
@@ -2577,7 +3129,7 @@ mod ublk_io_backend_tests {
                     ReadyVolumeFlush::Paired(peer) => Some(Arc::clone(peer)),
                     _ => None,
                 };
-                if peer.is_some_and(|peer| matches!(*peer.state.lock().unwrap(), VolumeFlushHandoff::Offered(_))) {
+                if peer.is_some_and(|peer| matches!(*peer.state.lock().unwrap(), VolumeFlushHandoff::Offered(..))) {
                     break;
                 }
                 assert!(Instant::now() < until);
@@ -2625,7 +3177,7 @@ mod ublk_io_backend_tests {
         backend.service_writeback(false);
         assert!(matches!(backend.flush(), Err(BackendError::NoSpace)));
         assert_eq!(owner.borrow().pool_runtime().generation(), before);
-        assert_eq!(backend.read_blocks(0, 1, 4096).unwrap().payload.unwrap(), [0x37; 4096]);
+        assert_eq!(&*backend.read_blocks(0, 1, 4096).unwrap().payload.unwrap(), &[0x37; 4096]);
         backend.flush().unwrap();
         assert!(owner.borrow().pool_runtime().generation() > before);
 

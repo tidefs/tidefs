@@ -229,6 +229,31 @@ impl ReclaimQueueDrainPlan {
 #[derive(Clone, Debug)]
 pub struct BPlusTreeReclaimQueue {
     tree: BPlusTree<ObjectKey, ReclaimQueueEntry, LEAF_FANOUT, INTERNAL_FANOUT>,
+    // Per-version edit history, never shared mutably with a fork. The
+    // consumer owns the encoding and proves which image it selected.
+    indexed: Option<([u8; 32], ChangedPrefixes)>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ChangedPrefixes([u64; 4]);
+
+impl ChangedPrefixes {
+    #[must_use]
+    pub fn includes(&self, prefix: u8) -> bool {
+        self.0[usize::from(prefix / 64)] & (1u64 << (prefix % 64)) != 0
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool { self.0 == [0; 4] }
+}
+
+/// A read-only nomination page. Continue from the last visited key, not
+/// just the last match. Neither the page nor its cursor authorizes deletion.
+#[derive(Debug, Default)]
+pub struct ReclaimQueuePeek {
+    pub entries: Vec<(ObjectKey, ReclaimQueueEntry)>,
+    pub visits: usize,
+    pub last_visited: Option<ObjectKey>,
 }
 
 impl BPlusTreeReclaimQueue {
@@ -236,11 +261,55 @@ impl BPlusTreeReclaimQueue {
     pub fn new() -> Self {
         Self {
             tree: BPlusTree::new(),
+            indexed: None,
         }
     }
 
+    /// One immutable root identifies the live queue between an issue and
+    /// its join. Structural checksums alone do not authenticate row values.
+    #[must_use]
+    pub fn shares_version(&self, held: &Self) -> bool {
+        self.tree.shares_version(&held.tree)
+    }
+
+    fn loaded(mut tree: BPlusTree<ObjectKey, ReclaimQueueEntry, LEAF_FANOUT, INTERNAL_FANOUT>) -> Self {
+        tree.retain_versions();
+        Self { tree, indexed: None }
+    }
+
+    /// Start tracking changes to an exact projection of this queue. This
+    /// records the consumer's baseline; it is not evidence of publication.
+    pub fn track_image(&mut self, digest: [u8; 32]) {
+        self.indexed = Some((digest, ChangedPrefixes::default()));
+    }
+
+    #[must_use]
+    pub fn changes_since(&self, image: [u8; 32]) -> Option<ChangedPrefixes> {
+        self.indexed.and_then(|(base, changes)| (base == image).then_some(changes))
+    }
+
+    fn dirty(&mut self, key: &ObjectKey) {
+        if let Some((_, changed)) = &mut self.indexed {
+            let prefix = key.0[0];
+            changed.0[usize::from(prefix / 64)] |= 1u64 << (prefix % 64);
+        }
+    }
+
+    /// Inclusive leading-byte range. The page owner may coalesce adjacent
+    /// changes into one tree walk, including the final all-ones key.
+    pub fn visit_prefixes(&self, first: u8, last: u8, mut visit: impl FnMut(&ReclaimQueueEntry)) {
+        let mut low = ObjectKey([0; 32]);
+        let mut high = ObjectKey([u8::MAX; 32]);
+        low.0[0] = first;
+        high.0[0] = last;
+        self.tree.visit_range(&low, &high, |_, entry| visit(entry));
+    }
+
     pub fn insert_with_outcome(&mut self, entry: ReclaimQueueEntry) -> ReclaimQueueInsertOutcome {
-        match self.tree.insert(entry.object_key, entry) {
+        let previous = self.tree.insert(entry.object_key, entry);
+        self.tree.retain_versions();
+        if previous != Some(entry) { self.dirty(&entry.object_key); }
+        match previous {
             None => ReclaimQueueInsertOutcome::Inserted,
             Some(previous) => ReclaimQueueInsertOutcome::Replaced { previous },
         }
@@ -251,10 +320,12 @@ impl BPlusTreeReclaimQueue {
     }
 
     pub fn delete(&mut self, key: &ObjectKey) -> bool {
-        self.tree.delete(key).is_some()
+        let removed = self.tree.remove_versioned(key).is_some();
+        if removed { self.dirty(key); }
+        removed
     }
 
-    /// Complete a batch of exact queue keys with a single authenticated rebuild.
+    /// Finish exact keys against one fork of the selected queue.
     /// Replace the live tree only after the remaining entries build successfully.
     pub fn delete_batch(&mut self, keys: &BTreeSet<ObjectKey>) -> Result<usize, BTreeError> {
         let Some((next, removed)) = self.prepare_delete_batch(keys)? else {
@@ -270,24 +341,13 @@ impl BPlusTreeReclaimQueue {
         &self,
         keys: &BTreeSet<ObjectKey>,
     ) -> Result<Option<(Self, usize)>, BTreeError> {
-        let removed = keys
-            .iter()
-            .filter(|key| self.tree.contains_key(key))
-            .count();
-        if removed == 0 {
-            return Ok(None);
-        }
-        let retained = self
-            .tree
-            .range_scan(..)
-            .filter(|(key, _)| !keys.contains(key))
-            .map(|(key, entry)| (*key, *entry));
-        let mut next = BPlusTree::new();
-        next.rebuild_compact_from_sorted_iter(self.len() - removed, retained)?;
-        Ok(Some((Self { tree: next }, removed)))
+        let mut next = self.clone();
+        let removed = keys.iter().filter(|key| next.delete(key)).count();
+        Ok((removed != 0).then_some((next, removed)))
     }
 
     pub fn clear(&mut self) {
+        self.indexed = None;
         self.tree.clear();
     }
 
@@ -323,7 +383,7 @@ impl BPlusTreeReclaimQueue {
         match tree.try_rebuild_compact_from_sorted_unknown_len_iter(
             entries.into_iter().map(|entry| entry.map(|entry| (entry.object_key, entry))),
         ) {
-            Ok(_) => Ok(Self { tree }),
+            Ok(_) => Ok(Self::loaded(tree)),
             Err(RebuildFromSortedIterError::Source(error)) => Err(error),
             Err(RebuildFromSortedIterError::Tree(error)) => Err(invalid_tree(error)),
         }
@@ -366,22 +426,47 @@ impl BPlusTreeReclaimQueue {
         self.dequeue_batch_matching(start_after, limit, |_| true)
     }
 
-    /// Peek a bounded number of matching entries without allocating the whole tree.
+    /// Limit matches, not inspections. Explicit non-rotating drains can
+    /// search past any number of ineligible rows to find their batch.
     pub fn dequeue_batch_matching(
         &self,
         start_after: Option<&ObjectKey>,
         limit: usize,
-        mut matches: impl FnMut(&ReclaimQueueEntry) -> bool,
+        matches: impl FnMut(&ReclaimQueueEntry) -> bool,
     ) -> Vec<(ObjectKey, ReclaimQueueEntry)> {
-        let start = start_after
-            .copied()
-            .map_or(Bound::Unbounded, Bound::Excluded);
-        self.tree
-            .range_scan((start, Bound::Unbounded))
-            .filter(|(_, entry)| matches(entry))
-            .take(limit)
-            .map(|(key, entry)| (*key, *entry))
-            .collect()
+        self.peek_matching(start_after, limit, usize::MAX, false, matches).entries
+    }
+
+    /// Spend at most `visit_limit` inspections across the tail and at most
+    /// one wrap. Wrap only if no tail row matched and budget remains; the
+    /// wrapping range ends at the original cursor, so it cannot reread the
+    /// tail. A page with no nominations can still advance the cursor.
+    pub fn peek_matching(
+        &self,
+        start_after: Option<&ObjectKey>,
+        limit: usize,
+        visit_limit: usize,
+        wrap: bool,
+        mut matches: impl FnMut(&ReclaimQueueEntry) -> bool,
+    ) -> ReclaimQueuePeek {
+        let mut page = ReclaimQueuePeek::default();
+        if limit == 0 { return page; }
+        let start = start_after.copied().map_or(Bound::Unbounded, Bound::Excluded);
+        let head = start_after.copied().filter(|_| wrap)
+            .map(|key| (Bound::Unbounded, Bound::Included(key)));
+        for bounds in [Some((start, Bound::Unbounded)), head].into_iter().flatten() {
+            let remaining = visit_limit - page.visits;
+            if remaining == 0 || !page.entries.is_empty() { break; }
+            for (key, entry) in self.tree.range_scan(bounds).take(remaining) {
+                page.visits += 1;
+                page.last_visited = Some(*key);
+                if matches(entry) {
+                    page.entries.push((*key, *entry));
+                    if page.entries.len() == limit { break; }
+                }
+            }
+        }
+        page
     }
 
     #[must_use]
@@ -491,7 +576,9 @@ impl BPlusTreeReclaimQueue {
     }
 
     pub fn compact_if_needed(&mut self, threshold: f64) -> bool {
-        self.tree.maybe_compact(threshold)
+        let compacted = self.tree.maybe_compact(threshold);
+        if compacted { self.tree.retain_versions(); }
+        compacted
     }
 
     #[must_use]
@@ -596,7 +683,7 @@ impl BPlusTreeReclaimQueue {
                 return Err(ReclaimQueueDecodeError::Tree(error));
             }
         }
-        Ok(Self { tree })
+        Ok(Self::loaded(tree))
     }
 
     /// Validate a predecessor before comparing its encoded bytes. Unlike
@@ -611,6 +698,24 @@ impl BPlusTreeReclaimQueue {
             previous = Some(key);
         }
         Ok(())
+    }
+
+    /// Compare a legacy queue while checking every encoded row, even when
+    /// an early difference already makes equality impossible.
+    pub fn matches_encoded(&self, data: &[u8]) -> Result<bool, ReclaimQueueDecodeError> {
+        let encoded = Self::encoded_rows(data)?;
+        let mut same = self.len() == encoded.len();
+        let mut live = self.tree.range_scan(..);
+        let mut previous = None;
+        for entry in encoded {
+            let entry = entry?;
+            if previous.is_some_and(|prior| prior >= entry.object_key) {
+                return Err(ReclaimQueueDecodeError::Tree(BTreeError::KeyOrderViolation));
+            }
+            previous = Some(entry.object_key);
+            same &= live.next().is_some_and(|(_, row)| *row == entry);
+        }
+        Ok(same)
     }
 
     fn encoded_rows(
@@ -978,6 +1083,31 @@ mod tests {
         assert_eq!(batch.delete_batch(&rest).unwrap(), 3072);
         batch.validate().unwrap();
         assert!(batch.is_empty());
+    }
+
+    #[test]
+    fn rotating_peek_charges_ineligible_rows_and_wraps_only_with_remaining_visits() {
+        let mut queue = BPlusTreeReclaimQueue::new();
+        for id in 1..=5 {
+            let delta = if id == 2 { -1 } else { 1 };
+            queue.insert(ReclaimQueueEntry::new(key(id), delta, QueueFamily::Extent));
+        }
+        let first = queue.peek_matching(Some(&key(3)), 1, 1, true, |row| row.is_decrement());
+        assert!(first.entries.is_empty());
+        assert_eq!((first.visits, first.last_visited), (1, Some(key(4))));
+
+        // Key 5 spends the first visit; only key 1 may be visited after wrap.
+        let wrapped = queue.peek_matching(first.last_visited.as_ref(), 1, 2, true, |row| row.is_decrement());
+        assert!(wrapped.entries.is_empty());
+        assert_eq!((wrapped.visits, wrapped.last_visited), (2, Some(key(1))));
+
+        let next = queue.peek_matching(wrapped.last_visited.as_ref(), 1, 1, true, |row| row.is_decrement());
+        assert_eq!(next.entries[0].0, key(2));
+        assert_eq!((next.visits, next.last_visited), (1, Some(key(2))));
+        let misses = queue.peek_matching(Some(&key(3)), 1, 100, true, |_| false);
+        assert_eq!((misses.visits, misses.last_visited), (5, Some(key(3))));
+        let stopped = queue.peek_matching(Some(&key(3)), 1, 0, true, |_| panic!("no visits funded"));
+        assert_eq!((stopped.visits, stopped.last_visited), (0, None));
     }
 
     #[test]

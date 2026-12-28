@@ -2,7 +2,7 @@
 //! Real host worker, disposable member, independently observed sector cuts.
 //! Use the installed tidefs-io service in an isolated Linux test environment.
 use super::*;
-use crate::ObjectLocation;
+use crate::{host_io::Lane, ObjectLocation};
 use rustix::event::{poll, PollFd, PollFlags, Timespec};
 use rustix::fs::{flock, FlockOperation};
 use std::fs::{File, OpenOptions};
@@ -23,32 +23,45 @@ impl Fixture {
     }
 
     fn without_runway() -> (Self, Pool) {
+        Self::with_members(1)
+    }
+
+    fn with_members(count: u8) -> (Self, Pool) {
         let dir = tempfile::tempdir().unwrap();
-        let member = dir.path().join("member.img");
-        File::create(&member).unwrap().set_len(64 << 20).unwrap();
-        let config = PoolConfig {
-            name: "hosted-body-physical".into(),
-            root_path: dir.path().join("metadata"),
-            devices: vec![DeviceConfig {
+        let devices = (0..count).map(|i| {
+            let member = dir.path().join(format!("member-{i}.img"));
+            File::create(&member).unwrap().set_len(64 << 20).unwrap();
+            DeviceConfig {
                 path: member.clone(), backing: DeviceBacking::RegularFileDev,
                 kind: DeviceKind::Block { path: member }, class: DeviceClass::Data,
                 media_class: Default::default(), encryption: None, compression: None,
-            }],
+            }
+        }).collect();
+        let config = PoolConfig {
+            name: "hosted-body-physical".into(),
+            root_path: dir.path().join("metadata"),
+            devices,
         };
-        let properties = PoolProperties { redundancy_policy: PoolRedundancyPolicy::replicated(1), ..Default::default() };
+        let properties = PoolProperties { redundancy_policy: PoolRedundancyPolicy::replicated(count), ..Default::default() };
         let options = StoreOptions::default();
         let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
         let payload = b"unchanged canonical root for hosted physical placement tests";
-        let mut started = false;
-        pool.put_canonical_root_with_dependencies(&[], payload.len(), None, &mut started, |_| payload.to_vec()).unwrap();
-        assert!(started);
+        if count == 1 {
+            let mut started = false;
+            pool.put_canonical_root_with_dependencies(&[], payload.len(), None, &mut started, |_| payload.to_vec()).unwrap();
+            assert!(started);
+        } else {
+            pool.put_with_receipt(IoClass::Data, Pool::canonical_root_key(), payload).unwrap();
+            pool.sync_all().unwrap();
+        }
         (Self { dir, config, properties, options }, pool)
     }
 
-    fn host(&self) -> HostIo {
+    fn host(&self, pool: &Pool) -> HostIo {
         let fence = File::create(self.dir.path().join("fixture-claim")).unwrap();
         flock(&fence, FlockOperation::LockShared).unwrap();
-        HostIo::join(fence, Some(1), crate::worker_budget::WorkerBudget::unlimited()).unwrap()
+        pool.admit_fixture_host(fence).unwrap();
+        pool.join_host_io(Some(1)).unwrap()
     }
 
     fn member(&self) -> File {
@@ -62,6 +75,88 @@ impl Fixture {
 
 fn await_worker(handle: &PendingHostBody) {
     await_completion(handle.readiness());
+}
+
+#[test]
+#[ignore = "requires isolated Linux root and a running production tidefs-io provider"]
+fn mirrored_prefix_rejects_foreign_claim_and_retains_barrier_for_both_members() {
+    use std::os::fd::AsRawFd;
+    let (fixture, mut pool) = Fixture::with_members(2);
+    assert!(pool.has_host_mirror_file_layout());
+    assert!(pool.warm_host_body(2 << 20).unwrap());
+    let (other, other_pool) = Fixture::without_runway();
+    let foreign = other.host(&other_pool);
+    let parent = key(b"mirrored file lease");
+    let original = pool.raw_member_next_records();
+    assert!(pool.post_host_file_batch(&foreign, &[], parent, 1 << 20, |_| {
+        panic!("a foreign registration must not reach graph encoding")
+    }).is_err());
+    assert_eq!(pool.raw_member_next_records(), original);
+
+    let host = fixture.host(&pool);
+    let mut body = pool.post_host_file_batch(&host, &[], parent, 1 << 20, |_| b"mirrored prefix".to_vec()).unwrap().unwrap();
+    let port = body.readiness().as_raw_fd();
+    assert!(pool.devices.iter().all(|member| member.store().version_locations(parent).is_empty()));
+    await_worker(&body);
+    assert!(pool.collect_host_body(&mut body).unwrap().is_none());
+    assert!(pool.devices.iter().all(|member| member.store().version_locations(parent).is_empty()));
+    assert_eq!(body.readiness().as_raw_fd(), port);
+    assert!(host.reserve(Lane::Barrier).unwrap().is_none());
+    await_worker(&body);
+    let receipt = pool.collect_host_body(&mut body).unwrap().unwrap();
+    assert_eq!(receipt.object_key, parent);
+    assert!(pool.devices.iter().all(|member| member.store().version_locations(parent).len() == 1));
+    assert!(host.reserve(Lane::Barrier).unwrap().is_some());
+    assert_eq!(pool.get_with_current_receipt(IoClass::Data, parent).unwrap().unwrap().0.as_slice(), b"mirrored prefix");
+}
+
+#[test]
+fn mirror_prefix_cancels_only_a_proved_first_leg_refusal() {
+    for (fail_at, proved) in [(1, true), (1, false), (2, true)] {
+        let (fixture, mut pool) = Fixture::with_members(2);
+        assert!(pool.warm_host_body(2 << 20).unwrap());
+        let clean = fail_at == 1 && proved;
+        let (host, worker) = crate::host_io::prefix_refusal_fixture(if clean { 3 } else { fail_at }, fail_at, proved);
+        pool.raw_store_mutation_allowed.bind_test_host(&host);
+        let parent = key(b"refused mirror prefix");
+        let next = key(b"independent mirror file");
+        let before = pool.raw_member_next_records();
+        let receipt_generation = pool.next_placement_receipt_generation;
+        let mut body = pool.post_host_file_batch(&host, &[], parent, 1 << 20, |_| b"not selected".to_vec()).unwrap().unwrap();
+        if fail_at == 2 {
+            await_worker(&body);
+            assert!(pool.collect_host_body(&mut body).unwrap().is_none());
+        }
+        await_worker(&body);
+        let error = pool.collect_host_body(&mut body).unwrap_err();
+        assert!(!body.volume_in_flight());
+        assert_eq!(pool.mutation_requires_reopen(), !clean);
+        assert_eq!(pool.raw_member_next_records(), before);
+        assert_eq!(pool.next_placement_receipt_generation, receipt_generation + 1);
+        assert!(pool.devices.iter().all(|member| member.store().version_locations(parent).is_empty()));
+        drop(body);
+        if clean {
+            assert!(matches!(error, StoreError::Io { operation: "write hosted prefix", source, .. }
+                if source.kind() == std::io::ErrorKind::Other));
+            let mut independent = pool.post_host_file_batch(&host, &[], next, 1 << 20, |_| b"still writable".to_vec()).unwrap().unwrap();
+            await_worker(&independent);
+            assert!(pool.collect_host_body(&mut independent).unwrap().is_none());
+            await_worker(&independent);
+            assert_eq!(pool.collect_host_body(&mut independent).unwrap().unwrap().object_key, next);
+        } else {
+            assert!(pool.post_host_file_batch(&host, &[], next, 1 << 20, |_| panic!("fenced body must not encode")).is_err());
+        }
+        let _peer = worker.join().unwrap();
+        drop(pool);
+        let cold = fixture.reopen().unwrap();
+        // A written first leg can replay on its own member, but never
+        // constitutes a complete receipted mirror or a canonical change.
+        assert!(cold.devices[1].store().version_locations(parent).is_empty());
+        if clean {
+            assert!(cold.devices[0].store().version_locations(parent).is_empty());
+            assert_eq!(cold.get_with_current_receipt(IoClass::Data, next).unwrap().unwrap().0.as_slice(), b"still writable");
+        }
+    }
 }
 
 fn await_completion(fd: std::os::fd::BorrowedFd<'_>) {
@@ -78,7 +173,7 @@ fn expired_read_retires_waiting_success_and_error_without_revoking_import() {
         let key = ObjectKey::from_name(b"deadline read custody");
         pool.put_with_receipt(IoClass::Data, key, b"ordinary body").unwrap();
         let source = Arc::new(pool.hosted_member_source().unwrap().unwrap());
-        let host = fixture.host();
+        let host = fixture.host(&pool);
         let mut read = source.pin_hosted().unwrap();
         if !terminal_ok {
             // The selected birth is still indexed. Force the provider to
@@ -86,7 +181,7 @@ fn expired_read_retires_waiting_success_and_error_without_revoking_import() {
             fixture.member().set_len(0).unwrap();
         }
         assert!(matches!(read.post(&host, key, None).unwrap(), HostedMemberPost::Posted));
-        await_completion(read.readiness());
+        await_completion(read.readiness().unwrap());
         let drained = read.drain_returned();
         if terminal_ok { assert!(matches!(drained, Ok(true))); }
         else { assert!(drained.is_err()); }
@@ -146,7 +241,7 @@ fn held_hosted_prefix_refuses_direct_appends_and_tail_writes() {
     }
 
     let (fixture, mut pool) = Fixture::new();
-    let host = fixture.host();
+    let host = fixture.host(&pool);
     let provider = host.provider_pid().to_string();
     let tids: Vec<_> = std::fs::read_dir(format!("/proc/{provider}/task")).unwrap()
         .flatten().filter(|task| std::fs::read_to_string(task.path().join("comm"))
@@ -227,7 +322,7 @@ fn encode_witnesses(rows: impl IntoIterator<Item = (u64, u64)>) -> Vec<u8> {
 #[ignore = "requires isolated Linux root and a running production tidefs-io provider"]
 fn detached_file_follower_of_prefix_stays_held_across_later_volume_cut() {
     let (fixture, mut pool) = Fixture::new();
-    let host = fixture.host();
+    let host = fixture.host(&pool);
     let a = key(b"A: ordinary file prefix");
     let b = key(b"B: detached file follower");
     let c = key(b"C: unrelated volume dependency");
@@ -235,7 +330,7 @@ fn detached_file_follower_of_prefix_stays_held_across_later_volume_cut() {
     let mut prefix = pool.post_host_file_batch(&host, &[], a, 1 << 20,
         |_| b"prefix file manifest".to_vec()).unwrap().unwrap();
     assert!(matches!(prefix.posted.as_ref().unwrap().placement, Placement::Prefix(_)));
-    assert!(!host.checkpoint_active() && pool.host_selector_busy());
+    assert!(!host.transactions().checkpoint_active() && pool.host_selector_busy());
     let mut file = pool.post_host_file_batch(&host, &[], b, 1 << 20,
         |_| b"held file manifest".to_vec()).unwrap().unwrap();
     let held = locations(&file);
@@ -244,16 +339,16 @@ fn detached_file_follower_of_prefix_stays_held_across_later_volume_cut() {
     invisible(&pool, &held);
     await_worker(&prefix);
     assert_eq!(pool.collect_host_body(&mut prefix).unwrap().unwrap().object_key, a);
-    assert!(pool.try_host_volume_checkpoint(&host).is_none(), "A has not returned its install turn");
+    assert!(pool.try_host_checkpoint(&host, None).is_none(), "A has not returned its install turn");
     drop(prefix);
     let before = pool.raw_member_next_records();
     let generation = pool.next_placement_receipt_generation;
     let selectors = pool.raw_primary_store().test_hosted_span_copies();
 
-    let refuse = pool.try_host_volume_checkpoint(&host).expect("sole live prior WRITE");
+    let refuse = pool.try_host_checkpoint(&host, None).expect("sole live prior WRITE");
     assert!(!refuse.belongs_to(&host), "a prior file cut is not guarded fallback authority");
     for (dependency, floor) in [(b, 0), (c, u64::MAX)] {
-        assert!(pool.post_host_checkpoint(&host, &[(dependency, b"volume map")], successor.len(), floor,
+        assert!(pool.post_host_checkpoint::<Vec<u8>>(&refuse, crate::pool::CheckpointProtection::Selected, &[(dependency, b"volume map")], successor.len(), floor,
             |_| panic!("a held name or an unfunded closure must refuse before staging")).unwrap().is_none());
         assert_eq!(pool.raw_member_next_records(), before);
         assert_eq!(pool.next_placement_receipt_generation, generation);
@@ -262,11 +357,11 @@ fn detached_file_follower_of_prefix_stays_held_across_later_volume_cut() {
         assert!(!file.drain().unwrap(), "even a refused reverse cut still owns HELD");
     }
     drop(refuse);
-    assert!(!host.checkpoint_active() && host.installing());
-    assert!(host.try_checkpoint().is_none());
+    assert!(!host.transactions().checkpoint_active() && host.transactions().installing());
+    assert!(host.transactions().try_checkpoint().is_none());
 
-    let turn = pool.try_host_volume_checkpoint(&host).expect("refusal did not consume B");
-    let mut checkpoint = pool.post_host_checkpoint(&host, &[(c, b"volume map")], successor.len(), 1 << 20,
+    let turn = pool.try_host_checkpoint(&host, None).expect("refusal did not consume B");
+    let mut checkpoint = pool.post_host_checkpoint(&turn, crate::pool::CheckpointProtection::Selected, &[(c, b"volume map")], successor.len(), 1 << 20,
         |_| successor.to_vec()).unwrap().unwrap();
     let paid = pool.raw_member_next_records();
     assert_ne!(before, paid);
@@ -287,7 +382,7 @@ fn detached_file_follower_of_prefix_stays_held_across_later_volume_cut() {
     assert!(!pool.try_reuse_hosted_full_sync(&mut checkpoint).unwrap(), "one terminal witness");
     assert!(!file.drain().unwrap(), "canonical completion alone does not return HELD");
     drop(turn);
-    assert!(host.installing() && !host.checkpoint_active());
+    assert!(host.transactions().installing() && !host.transactions().checkpoint_active());
     invisible(&pool, &held);
     let file_receipt = finish(&mut pool, &mut file);
     assert_eq!(file_receipt.object_key, b);
@@ -304,13 +399,13 @@ fn detached_file_follower_of_prefix_stays_held_across_later_volume_cut() {
 #[ignore = "requires isolated Linux root and a running production tidefs-io provider"]
 fn canonical_follower_receipts_are_charged_once_and_next_cut_keeps_original_write() {
     let (fixture, mut pool) = Fixture::new();
-    let host = fixture.host();
+    let host = fixture.host(&pool);
     let a = key(b"first canonical dependency");
     let b = key(b"file manifest during canonical prepare");
     let c = key(b"next canonical dependency");
     let before = pool.next_placement_receipt_generation;
-    let turn = host.try_checkpoint().unwrap();
-    let mut checkpoint = pool.post_host_checkpoint(&host, &[(a, b"map A")], 6, 1 << 20,
+    let turn = host.transactions().try_checkpoint().unwrap();
+    let mut checkpoint = pool.post_host_checkpoint(&turn, crate::pool::CheckpointProtection::Selected, &[(a, b"map A")], 6, 1 << 20,
         |_| b"root A".to_vec()).unwrap().unwrap();
     let mut file = pool.post_host_file_batch(&host, &[], b, 1 << 20,
         |_| b"detached file".to_vec()).unwrap().unwrap();
@@ -321,7 +416,7 @@ fn canonical_follower_receipts_are_charged_once_and_next_cut_keeps_original_writ
     assert!(file.reap_install().unwrap());
     assert!(file.reap_install().unwrap(), "reaping is idempotent and must not pop a second status");
     assert!(file.completion_readiness().is_none());
-    assert!(host.installing());
+    assert!(host.transactions().installing());
     assert!(!file.drain().unwrap(), "the older checkpoint may still rely on the exact grant");
     let write = host.reserve(crate::host_io::Lane::Write).unwrap().expect("returned original WRITE port");
     drop(write);
@@ -335,9 +430,9 @@ fn canonical_follower_receipts_are_charged_once_and_next_cut_keeps_original_writ
         assert_eq!(pool.collect_host_checkpoint(&mut checkpoint).unwrap(), joined);
     }
     drop(turn);
-    let turn = pool.try_host_volume_checkpoint(&host).expect("generation charge is not a second live install");
+    let turn = pool.try_host_checkpoint(&host, None).expect("generation charge is not a second live install");
     assert!(pool.try_reuse_hosted_full_sync(&mut checkpoint).is_err(), "earlier terminal cannot cover a later turn");
-    let mut checkpoint = pool.post_host_checkpoint(&host, &[(c, b"map C")], 6, 1 << 20,
+    let mut checkpoint = pool.post_host_checkpoint(&turn, crate::pool::CheckpointProtection::Selected, &[(c, b"map C")], 6, 1 << 20,
         |_| b"root C".to_vec()).unwrap().unwrap();
     assert_eq!(pool.next_placement_receipt_generation, before + 5);
     for joined in [false, true] {
@@ -358,7 +453,7 @@ fn canonical_follower_receipts_are_charged_once_and_next_cut_keeps_original_writ
 #[ignore = "requires isolated Linux root and a running production tidefs-io provider"]
 fn physical_graph_joins_exact_receipts_while_independent_write_passes_parked_selector() {
     let (fixture, mut pool) = Fixture::new();
-    let host = fixture.host();
+    let host = fixture.host(&pool);
     let leaf = [key(b"leaf A"), key(b"leaf B")];
     let payload = [&b"leaf A bytes"[..], &b"leaf B bytes"[..]];
     let parent = key(b"parent manifest");
@@ -435,7 +530,7 @@ fn physical_graph_joins_exact_receipts_while_independent_write_passes_parked_sel
 fn physical_cut_before_and_after_each_provider_barrier_has_exact_cold_visibility() {
     for phase in 0usize..4 {
         let (fixture, mut pool) = Fixture::new();
-        let host = fixture.host();
+        let host = fixture.host(&pool);
         let expected = key(b"cut body");
         let mut body = pool.post_host_body(&host, IoClass::Data, expected, b"cut payload").unwrap().unwrap();
         let rows = locations(&body);
@@ -463,7 +558,7 @@ fn physical_cut_before_and_after_each_provider_barrier_has_exact_cold_visibility
 fn physical_body_mismatch_refuses_prepared_barrier_and_selected_corruption_refuses_reopen() {
     for selected in [false, true] {
         let (fixture, mut pool) = Fixture::new();
-        let host = fixture.host();
+        let host = fixture.host(&pool);
         let object = key(b"damaged placement");
         let mut body = pool.post_host_body(&host, IoClass::Data, object, b"original bytes").unwrap().unwrap();
         let rows = locations(&body);
@@ -493,7 +588,7 @@ fn physical_body_mismatch_refuses_prepared_barrier_and_selected_corruption_refus
 #[ignore = "requires isolated Linux root and a running production tidefs-io provider"]
 fn physical_drain_ends_custody_and_reuses_space_with_new_births() {
     let (fixture, mut pool) = Fixture::new();
-    let host = fixture.host();
+    let host = fixture.host(&pool);
     let dropped = key(b"drained physical reservation");
     let mut first = pool.post_host_body(&host, IoClass::Data, dropped, b"01234567").unwrap().unwrap();
     let abandoned = locations(&first);
@@ -523,7 +618,7 @@ fn physical_drain_ends_custody_and_reuses_space_with_new_births() {
 fn physical_chain_saturates_without_foreground_fold_then_warm_recovers_credit() {
     for (bytes, limit) in [(16, Some(128)), (500 * 1024, None)] {
         let (fixture, mut pool) = Fixture::new();
-        let host = fixture.host();
+        let host = fixture.host(&pool);
         let frame = vec![0x4c; bytes];
         let before = pool.raw_member_next_records();
         let window = pool.raw_primary_store().test_hosted_replay_window();
@@ -594,7 +689,9 @@ fn retaining_inventory_rollover_reuses_paid_births_without_another_fold() {
     let held = key(b"burned prior birth");
     let batch = store.reserve_raw_body_batch(&[(held, b"body", b"receipt")]).unwrap().unwrap();
     let burned = batch.test_frame_locations().last().unwrap().sequence;
+    assert!(!store.hosted_runway_quiescent());
     drop(batch);
+    assert!(store.hosted_runway_quiescent());
     let old_span = store.test_hosted_span_copies();
     let (_, old_append) = store.pool_member_append_capacity().unwrap();
     let ceiling = store.raw_member_next_record().unwrap();
@@ -619,24 +716,24 @@ fn retaining_inventory_rollover_reuses_paid_births_without_another_fold() {
 fn pressure_reserves_one_turn_after_the_last_install_and_relinquishes_it_on_stop() {
     use std::sync::{Arc, Condvar, Mutex};
     let (fixture, mut pool) = Fixture::new();
-    let host = fixture.host();
-    let watch = host.watch_refills(Arc::new((Mutex::new(()), Condvar::new()))).unwrap();
+    let host = fixture.host(&pool);
+    let watch = host.transactions().watch_refills(Arc::new((Mutex::new(()), Condvar::new()))).unwrap();
     let mut folds = 0;
     for number in 0u64..140 {
         let object = key(&number.to_le_bytes());
         let mut pending = pool.post_host_body(&host, IoClass::Data, object, &number.to_le_bytes()).unwrap().unwrap();
         assert_eq!(finish(&mut pool, &mut pending).object_key, object);
-        if host.refill_notified() {
+        if host.transactions().refill_notified() {
             // The final receipt has arrived but the caller has not yet
             // released the physical turn. Nothing may cut over it.
-            assert!(host.try_refill().is_none());
+            assert!(host.transactions().try_refill().is_none());
             drop(pending);
-            host.request_refill(); // coalesced with the outstanding notice
-            assert!(host.refill_notified() && host.refill_pending());
-            let cut = host.try_refill().unwrap();
-            assert!(!host.refill_requested() && !host.refill_pending());
-            assert!(host.try_refill().is_none());
-            assert!(host.begin_install().is_none());
+            host.transactions().request_refill(); // coalesced with the outstanding notice
+            assert!(host.transactions().refill_notified() && host.transactions().refill_pending());
+            let cut = host.transactions().try_refill().unwrap();
+            assert!(host.transactions().refill_pending());
+            assert!(host.transactions().try_refill().is_none());
+            assert!(host.transactions().begin_install(crate::pool::transactions::Placement::Independent).is_none());
             let previous = pool.raw_primary_store().test_hosted_span_copies();
             let frontier = pool.raw_member_next_records();
             let canonical = pool.raw_canonical_selection().unwrap();
@@ -647,12 +744,12 @@ fn pressure_reserves_one_turn_after_the_last_install_and_relinquishes_it_on_stop
             assert!(pool.host_body_pressure(2 << 20) && pool.host_body_refill_due(2 << 20));
             assert!(!pool.warm_host_body(2 << 20).unwrap(), "inline warm must not consume a read pin");
             drop(cut);
-            host.defer_refill();
-            assert!(host.try_checkpoint().is_some());
-            assert!(!host.refill_notified() && host.refill_pending());
+            host.transactions().defer_refill();
+            assert!(host.transactions().try_checkpoint().is_some());
+            assert!(!host.transactions().refill_notified() && host.transactions().refill_pending());
             watch.retry_deferred();
-            assert!(host.refill_notified());
-            let cut = host.try_refill().unwrap();
+            assert!(host.transactions().refill_notified());
+            let cut = host.transactions().try_refill().unwrap();
             if folds == 0 {
                 // Pre-transfer no-fit is a typed result, not a lost I/O
                 // completion. Re-price only after a real floor change.
@@ -696,20 +793,21 @@ fn pressure_reserves_one_turn_after_the_last_install_and_relinquishes_it_on_stop
             drop(pin);
             let selected = pool.raw_primary_store().test_hosted_span_copies();
             assert!(pool.prepare_host_body_refill(2 << 20, &cut).unwrap().is_none(), "the steady state needs no second fold");
-            pool.warm_host_body_without_refill(2 << 20).unwrap();
+            pool.warm_host_body_without_refill(2 << 20, &cut).unwrap();
+            cut.acknowledge_refill();
             assert_eq!(pool.raw_primary_store().test_hosted_span_copies(), selected);
             folds += 1;
             drop(cut);
-            assert!(host.try_checkpoint().is_some());
+            assert!(host.transactions().try_checkpoint().is_some());
         }
     }
     assert_eq!(folds, 1);
-    host.request_refill();
-    assert!(host.refill_pending());
+    host.transactions().request_refill();
+    assert!(host.transactions().refill_pending());
     drop(watch);
-    host.request_refill();
-    assert!(host.try_checkpoint().is_some());
-    assert!(!host.refill_requested() && !host.refill_pending());
+    host.transactions().request_refill();
+    assert!(host.transactions().try_checkpoint().is_some());
+    assert!(!host.transactions().refill_requested() && !host.transactions().refill_pending());
     drop(pool);
     let cold = fixture.reopen().unwrap();
     for number in 0u64..140 {
@@ -724,7 +822,7 @@ fn selected_retirement_reuses_detached_pair_address_only_with_fresh_births() {
     // This is the Pool side of filesystem retirement. The test owns its
     // nominations; a mounted snapshot/protection walk belongs in F, not here.
     let (fixture, mut pool) = Fixture::new();
-    let host = fixture.host();
+    let host = fixture.host(&pool);
     let retired = key(b"first detached lifetime");
     let retained = key(b"still-reachable detached lifetime");
     let replacement = key(b"new detached lifetime");
@@ -751,14 +849,14 @@ fn selected_retirement_reuses_detached_pair_address_only_with_fresh_births() {
 
     pool.sync_all().unwrap();
     assert!(pool.raw_primary_store().hosted_runway_quiescent());
-    let turn = host.try_checkpoint().unwrap();
+    let turn = host.transactions().try_checkpoint().unwrap();
     let mut released = Vec::new();
     let store = pool.raw_primary_store();
     let selector = store.test_hosted_span_copies();
     let names = [(retired, placement_receipt_object_key(retired))];
     // Exact retained ranges outrank the nomination; a partial omission of
     // either body or receipt must not donate the old address.
-    let pinned = store.plan_raw_checkpoint_projection(&old, true, &[], &names, None, false,
+    let pinned = store.plan_raw_checkpoint_projection(None, &old, true, &[], &names, None, false,
         store.raw_mirror_omissions().clone(), &std::collections::BTreeMap::new(), None, &[], None, true).unwrap();
     assert!(pinned.is_none_or(|plan| plan.omitted_keys().is_empty()));
     let refused = pool.plan_raw_checkpoint_retirement(None, &std::collections::BTreeSet::new(), None,
@@ -766,6 +864,33 @@ fn selected_retirement_reuses_detached_pair_address_only_with_fresh_births() {
     assert!(refused.is_none_or(|(plan, _)| plan.omitted_keys().is_empty()));
     assert_eq!(pool.raw_primary_store().test_hosted_span_copies(), selector);
     assert_eq!(pool.get_with_current_receipt(IoClass::Data, retired).unwrap().unwrap().1, first_receipt);
+
+    let named = std::collections::BTreeSet::from([retained]);
+    let file_keys = [guard, retired];
+    let impossible = crate::store::RawCheckpointFloor {
+        data: u64::MAX,
+        allow_first_inventory_debit: false,
+        discard_rescue: false,
+        serial_discard_rescue: false,
+    };
+    assert!(pool.plan_raw_checkpoint_retirement(None, &named, None, &file_keys,
+        |_, _| panic!("a no-fit named or file quote must not verify omissions"),
+        Some(impossible)).unwrap().is_none());
+
+    // Reserve the named key as the live auxiliary root. The combined
+    // quote cannot honor that nomination and must not read the file
+    // witnesses until its independent fallback has passed the fit gate.
+    let mut verified = std::collections::BTreeSet::new();
+    let (fallback, named_batch) = pool.plan_raw_checkpoint_retirement(None, &named, Some(retained), &file_keys,
+        |key, bytes| {
+            assert!(verified.insert(key), "each file witness is read once");
+            (key == guard && bytes == padding) || (key == retired && bytes == first)
+        }, None).unwrap().expect("funded file-only fallback");
+    assert!(!named_batch);
+    let expected = std::collections::BTreeSet::from(file_keys);
+    assert_eq!(verified, expected);
+    assert!(fallback.omitted_keys().iter().copied().eq(expected.iter().copied()));
+    assert_eq!(pool.raw_primary_store().test_hosted_span_copies(), selector);
 
     // Install the same receipt-verifying plan used by the bounded caller.
     // Skip only the pressure gate so this fixture does not need unrelated debt.
@@ -812,16 +937,19 @@ fn selected_retirement_reuses_detached_pair_address_only_with_fresh_births() {
 #[ignore = "requires isolated Linux root and a running production tidefs-io provider"]
 fn canonical_derivative_has_two_protected_appends_and_keeps_paid_follower() {
     let (fixture, mut pool) = Fixture::new();
-    let host = fixture.host();
+    let host = fixture.host(&pool);
     let dep = key(b"derivative canonical dependency");
     let marker = key(b"fresh selected marker");
     let follower = key(b"paid file during canonical prepare");
     let payload = b"exact one-row marker fixture";
     let next_root = b"canonical successor with a fresh derivative";
-    let turn = host.try_checkpoint().unwrap();
+    let turn = host.transactions().try_checkpoint().unwrap();
     let room = pool.quote_hosted_post_selection_pair(marker, payload.len() as u64, 1).unwrap().unwrap();
-    let mut job = pool.post_host_checkpoint_with_derivative(&host, &[(dep, b"map")], next_root.len(),
-        room + (1 << 20), (marker, payload.len() as u64), |_| next_root.to_vec()).unwrap().unwrap();
+    let mut job = pool.post_host_checkpoint(&turn,
+        crate::pool::CheckpointProtection::WithDerivative { key: marker, bytes: payload.len() as u64 },
+        &[(dep, b"map")], next_root.len(), 1 << 20, |_| next_root.to_vec()).unwrap().unwrap();
+    let barrier_fd = std::os::fd::AsRawFd::as_raw_fd(&job.readiness());
+    assert_eq!(job.protected_tail(), room);
     assert!(pool.post_host_file_batch(&host, &[], marker, 1 << 20, |_| b"alias".to_vec()).unwrap().is_none());
     let mut file = pool.post_host_file_batch(&host, &[], follower, 1 << 20, |_| b"held file".to_vec()).unwrap().unwrap();
     let held = locations(&file);
@@ -834,6 +962,9 @@ fn canonical_derivative_has_two_protected_appends_and_keeps_paid_follower() {
     for joined in [false, true] {
         await_completion(job.readiness());
         assert_eq!(pool.collect_host_checkpoint(&mut job).unwrap(), joined);
+        assert!(host.reserve(Lane::Barrier).unwrap().is_none());
+        assert_eq!(host.retire().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(!host.lost());
         assert!(pool.raw_retirement_slots_empty(marker));
         invisible(&pool, &held);
     }
@@ -841,6 +972,7 @@ fn canonical_derivative_has_two_protected_appends_and_keeps_paid_follower() {
     let before = pool.raw_member_next_records();
     let member = *before.keys().next().unwrap();
     pool.post_hosted_derivative(&mut job, marker, payload).unwrap();
+    assert_eq!(std::os::fd::AsRawFd::as_raw_fd(&job.readiness()), barrier_fd);
     assert_append_busy(pool.raw_primary_store_mut().put_direct(marker, b"cannot replace marker"));
     assert!(file.waiting_on_selector() && !file.drain().unwrap());
     assert!(pool.post_host_file_batch(&host, &[], key(b"no new follower"), 1 << 20,
@@ -848,6 +980,7 @@ fn canonical_derivative_has_two_protected_appends_and_keeps_paid_follower() {
     await_completion(job.readiness());
     assert!(pool.raw_retirement_slots_empty(marker), "provider readiness is not owner join");
     assert!(!pool.collect_hosted_derivative(&mut job).unwrap());
+    assert_eq!(std::os::fd::AsRawFd::as_raw_fd(&job.readiness()), barrier_fd);
     assert_append_busy(pool.raw_primary_store_mut().put_direct(
         placement_receipt_object_key(marker), b"cannot replace derivative receipt"));
     assert!(file.waiting_on_selector());
@@ -856,6 +989,7 @@ fn canonical_derivative_has_two_protected_appends_and_keeps_paid_follower() {
     assert!(pool.raw_primary_store().location_of(placement_receipt_object_key(marker)).is_none());
     await_completion(job.readiness());
     assert!(pool.collect_hosted_derivative(&mut job).unwrap());
+    assert!(host.reserve(Lane::Barrier).unwrap().is_some());
     let mate = pool.raw_primary_store().location_of(placement_receipt_object_key(marker)).unwrap();
     assert_eq!(mate.sequence, frame.sequence + 1);
     assert_eq!(mate.record_offset, frame.record_offset + LocalObjectStore::checked_record_total_len_u64(frame.payload_len));
@@ -880,13 +1014,14 @@ fn canonical_derivative_has_two_protected_appends_and_keeps_paid_follower() {
 #[ignore = "requires isolated Linux root and a running production tidefs-io provider"]
 fn wrong_tail_after_canonical_selection_fences_without_writing_a_marker() {
     let (fixture, mut pool) = Fixture::new();
-    let host = fixture.host();
+    let host = fixture.host(&pool);
     let marker = key(b"promised marker");
     let other = key(b"not the promised marker");
     let root = b"selected despite a refused derivative";
-    let turn = host.try_checkpoint().unwrap();
-    let mut job = pool.post_host_checkpoint_with_derivative(&host, &[(key(b"dependency"), b"row")], root.len(),
-        1 << 20, (marker, 1), |_| root.to_vec()).unwrap().unwrap();
+    let turn = host.transactions().try_checkpoint().unwrap();
+    let mut job = pool.post_host_checkpoint(&turn,
+        crate::pool::CheckpointProtection::WithDerivative { key: marker, bytes: 1 },
+        &[(key(b"dependency"), b"row")], root.len(), 1 << 20, |_| root.to_vec()).unwrap().unwrap();
     for joined in [false, true] {
         await_completion(job.readiness());
         assert_eq!(pool.collect_host_checkpoint(&mut job).unwrap(), joined);
@@ -906,13 +1041,47 @@ fn wrong_tail_after_canonical_selection_fences_without_writing_a_marker() {
 
 #[test]
 #[ignore = "requires isolated Linux root and a running production tidefs-io provider"]
+fn explicit_abort_revokes_prepare_or_unpaid_derivative_before_releasing_work() {
+    for selected in [false, true] {
+        let (fixture, mut pool) = Fixture::new();
+        let host = fixture.host(&pool);
+        let marker = key(b"abandoned derivative");
+        let root = b"selected root before derivative abandonment";
+        let turn = host.transactions().try_checkpoint().unwrap();
+        let mut job = pool.post_host_checkpoint(&turn,
+            crate::pool::CheckpointProtection::WithDerivative { key: marker, bytes: 1 },
+            &[(key(b"dependency before abort"), b"row")], root.len(), 1 << 20, |_| root.to_vec()).unwrap().unwrap();
+        if selected {
+            for joined in [false, true] {
+                await_completion(job.readiness());
+                assert_eq!(pool.collect_host_checkpoint(&mut job).unwrap(), joined);
+            }
+        }
+        job.abort();
+        assert!(host.lost() && pool.mutation_requires_reopen());
+        assert!(host.transactions().checkpoint_active(), "aborting WORK cannot release the caller's turn");
+        job.abort();
+        assert!(pool.collect_host_checkpoint(&mut job).is_err());
+        drop(turn);
+        assert!(!host.transactions().checkpoint_active());
+        drop(pool);
+        if selected {
+            let cold = fixture.reopen().unwrap();
+            assert_eq!(cold.get_with_current_receipt(IoClass::Metadata, Pool::canonical_root_key()).unwrap().unwrap().0.as_slice(), root);
+            assert!(cold.get_with_current_receipt(IoClass::Data, marker).unwrap().is_none());
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires isolated Linux root and a running production tidefs-io provider"]
 fn retaining_refill_rejects_lost_activation_and_drop_fences_the_original_owner() {
     use std::sync::{Arc, Condvar, Mutex};
     for (corrupt, revoke) in [(false, false), (true, false), (false, true)] {
         let (fixture, mut pool) = Fixture::without_runway();
-        let host = fixture.host();
-        let _watch = host.watch_refills(Arc::new((Mutex::new(()), Condvar::new()))).unwrap();
-        let cut = host.try_refill().unwrap();
+        let host = fixture.host(&pool);
+        let _watch = host.transactions().watch_refills(Arc::new((Mutex::new(()), Condvar::new()))).unwrap();
+        let cut = host.transactions().try_refill().unwrap();
         let before = pool.raw_member_next_records();
         let mut work = pool.prepare_host_body_refill(2 << 20, &cut).unwrap().unwrap();
         if corrupt {
@@ -1027,7 +1196,7 @@ fn strict_prefix_declines_duplicate_names_without_staging_on_either_side_of_inli
 #[ignore = "requires isolated Linux root and a running production tidefs-io provider"]
 fn adjacent_read_checks_every_frame_and_the_manifest_generation() {
     let (fixture, mut pool) = Fixture::new();
-    let host = fixture.host();
+    let host = fixture.host(&pool);
     let leaf = key(b"one leaf");
     let parent = key(b"one manifest");
     let payload = b"verified one-leaf bytes";
@@ -1053,8 +1222,14 @@ fn adjacent_read_checks_every_frame_and_the_manifest_generation() {
         let space = host.reserve_read_result().unwrap();
         let before = host.read_terminals();
         assert!(matches!(read.post_parent(&host, parent, 8, leaf, size, &space).unwrap(), HostedMemberPost::Posted));
-        await_completion(read.readiness());
-        let result = read.collect();
+        let mut slot = Some(space);
+        let result = loop {
+            if let Some(fd) = read.readiness() { await_completion(fd); }
+            match read.collect_paid(&mut slot) {
+                Ok(None) => continue,
+                result => break result,
+            }
+        };
         assert_eq!(host.read_terminals(), (before.0 + 1, before.1));
         if matches!(corrupt, Some(2 | 3)) {
             assert!(result.is_err(), "damaged parent exposed");
@@ -1084,4 +1259,108 @@ fn adjacent_read_checks_every_frame_and_the_manifest_generation() {
         if let Some(slot) = corrupt { file.write_all_at(&original, offsets[slot]).unwrap(); }
     }
     host.retire().unwrap();
+}
+
+#[test]
+#[ignore = "requires isolated Linux root and a running production tidefs-io provider"]
+fn funded_group_returns_write_port_while_barrier_is_unavailable() {
+    for abandon in [false, true] {
+        let (fixture, mut pool) = Fixture::new();
+        let host = fixture.host(&pool);
+        let barrier = host.reserve(Lane::Barrier).unwrap().unwrap();
+        assert!(host.reserve(Lane::Barrier).unwrap().is_none());
+        let leaf = key(b"group A leaf");
+        let a = key(b"group A manifest");
+        let b = key(b"group B sparse manifest");
+        let leaves = [(leaf, &b"group leaf"[..])];
+        let parents = [PrepublicationParent { key: a, leaves: 0..1 }, PrepublicationParent { key: b, leaves: 1..1 }];
+        let encode = |i: usize, rows: &[PrepublicationLeaf]| {
+            assert_eq!(rows.len(), usize::from(i == 0));
+            vec![i as u8; 32]
+        };
+        let start = pool.raw_member_next_records();
+        let next = pool.next_placement_receipt_generation;
+        let write = host.write_terminals();
+        assert!(pool.post_host_file_group(&host, &leaves, &parents, &[2 << 20, 0], encode).unwrap().is_none());
+        assert!(pool.post_host_file_group(&host, &leaves, &parents, &[0, 2 << 20], encode).unwrap().is_none());
+        let too_wide = [(leaf, &b"group leaf"[..]), (key(b"group B leaf"), &b"second leaf"[..])];
+        let too_many = [PrepublicationParent { key: a, leaves: 0..1 }, PrepublicationParent { key: b, leaves: 1..2 }];
+        let Err(error) = pool.post_host_file_group(&host, &too_wide, &too_many, &[1 << 20; 2],
+            |_, _| vec![0; 32]) else { panic!("a prefix-only group must wait for BARRIER"); };
+        let prefix_wait = FileBodyWait::from_error(&error).expect("not a geometry decline");
+        assert!(!prefix_wait.ready(&host).unwrap(), "idle WRITE cannot carry the oversized delta");
+        assert_eq!(pool.next_placement_receipt_generation, next);
+        assert_eq!(host.write_terminals(), write);
+        let mut group = pool.post_host_file_group(&host, &leaves, &parents, &[1 << 20; 2], encode).unwrap().unwrap();
+        let rows = locations(&group);
+        assert_eq!(rows.len(), 6);
+        await_completion(group.install_readiness().unwrap());
+        assert!(pool.collect_host_graph(&mut group).unwrap().is_none());
+        assert!(group.completion_readiness().is_none());
+        assert_eq!(host.write_terminals(), (write.0, write.1 + 1));
+        let write_port = host.reserve(Lane::Write).unwrap().expect("returned original WRITE port");
+        drop(write_port);
+        assert!(host.transactions().installing());
+        assert!(pool.try_host_checkpoint(&host, None).is_none());
+        invisible(&pool, &rows);
+        assert_eq!(pool.raw_member_next_records(), start);
+        drop(barrier);
+        if abandon {
+            drop(group);
+            assert!(pool.mutation_requires_reopen());
+            invisible(&pool, &rows);
+        } else {
+            assert!(pool.collect_host_graph(&mut group).unwrap().is_none());
+            for choice in [false, false, true] {
+                await_worker(&group);
+                let joined = pool.collect_host_graph(&mut group).unwrap();
+                assert_eq!(joined.is_some(), choice);
+                if let Some(joined) = joined {
+                    assert_eq!(joined.iter().map(|r| r.object_key).collect::<Vec<_>>(), [leaf, a, b]);
+                } else {
+                    invisible(&pool, &rows);
+                }
+            }
+            drop(group);
+            assert_eq!(host.write_terminals(), (write.0, write.1 + 1));
+            drop(pool);
+            let cold = fixture.reopen().unwrap();
+            assert_eq!(cold.get_with_current_receipt(IoClass::Data, a).unwrap().unwrap().0, vec![0; 32]);
+            assert_eq!(cold.get_with_current_receipt(IoClass::Data, b).unwrap().unwrap().0, vec![1; 32]);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires isolated Linux root and a running production tidefs-io provider"]
+fn file_port_refusal_changes_neither_frontier_nor_provider_custody() {
+    let (fixture, mut pool) = Fixture::new();
+    let host = fixture.host(&pool);
+    let barrier = host.reserve(Lane::Barrier).unwrap().unwrap();
+    let write = host.reserve(Lane::Write).unwrap().unwrap();
+    let before = pool.raw_member_next_records();
+    let generation = pool.next_placement_receipt_generation;
+    let parent = key(b"port wait solo manifest");
+    assert!(pool.post_host_file_batch(&host, &[], parent, 0, |_| vec![1; 32]).unwrap().is_none());
+    let Err(error) = pool.post_host_file_batch(&host, &[], parent, 1 << 20, |_| vec![1; 32]) else {
+        panic!("a fitting solo prefix must return its blocked port");
+    };
+    let solo = FileBodyWait::from_error(&error).unwrap();
+    let parents = [PrepublicationParent { key: parent, leaves: 0..0 },
+        PrepublicationParent { key: key(b"port wait sibling manifest"), leaves: 0..0 }];
+    let Err(error) = pool.post_host_file_group(&host, &[], &parents, &[1 << 20; 2], |_, _| vec![2; 32]) else {
+        panic!("both group routes must report a port wait");
+    };
+    let group = FileBodyWait::from_error(&error).unwrap();
+    assert!(!solo.ready(&host).unwrap() && !group.ready(&host).unwrap());
+    assert_eq!(pool.raw_member_next_records(), before);
+    assert_eq!(pool.next_placement_receipt_generation, generation);
+    assert!(!host.transactions().installing());
+    drop(write);
+    assert!(!solo.ready(&host).unwrap() && group.ready(&host).unwrap());
+    drop(barrier);
+    assert!(solo.ready(&host).unwrap());
+    let mut body = pool.post_host_file_batch(&host, &[], parent, 1 << 20, |_| vec![1; 32]).unwrap().unwrap();
+    await_worker(&body);
+    assert_eq!(pool.collect_host_body(&mut body).unwrap().unwrap().object_key, parent);
 }

@@ -45,6 +45,7 @@ name = "tidefs-block-volume-adapter-daemon"
 path = "src/main.rs"
 
 [dev-dependencies]
+tidefs-local-object-store = { workspace = true, features = ["host-claim-fixture"] }
 rustix = { version = "1", features = ["fs"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 rcgen = { version = "0.13", default-features = false, features = ["ring", "crypto"] }

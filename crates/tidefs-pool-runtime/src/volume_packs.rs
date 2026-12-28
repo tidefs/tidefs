@@ -220,7 +220,7 @@ impl PoolRuntime {
         if volume_retirement::named_pack_is_reachable(self, key)? {
             return Err(PoolRuntimeError::InvalidVolume("named pack is retained by a selected root or open reader"));
         }
-        let current = *blake3::hash(&encode_pool_root(&self.root)).as_bytes();
+        let current = self.selected_canonical_predecessor_digest()?;
         Ok(self.pool.retire_unreferenced_named_pack(current, key)?)
     }
 
@@ -578,10 +578,10 @@ mod tests {
         let mut writer = owner.open_volume_export("volume").unwrap();
         writer.write_blocks(&owner, 0, &live).unwrap();
         writer.flush(&mut owner).unwrap();
-        let before = *owner.dataset_root(id).unwrap();
+        let before = owner.dataset_root(id).unwrap();
         owner.configure_named_pack_directory(packs.path()).unwrap();
         assert!(writer.move_named_pack(&mut owner, 0).unwrap());
-        assert_ne!(*owner.dataset_root(id).unwrap(), before);
+        assert_ne!(owner.dataset_root(id).unwrap(), before);
         assert!(!writer.move_named_pack(&mut owner, 0).unwrap());
         assert_eq!(writer.read_blocks(&owner, 0, 16).unwrap(), live);
         assert_eq!(pinned.read_blocks(&owner, 0, 16).unwrap(), old);

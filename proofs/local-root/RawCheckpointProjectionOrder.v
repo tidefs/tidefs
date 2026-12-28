@@ -57,3 +57,23 @@ Section Projection.
     - rewrite Forall_forall in *. firstorder.
   Qed.
 End Projection.
+
+(* The same cut is consumed by inline and detached selection. Matching
+   geometry alone cannot replace the original settled authority. *)
+Record Predecessor := {
+  import_id : nat;
+  selector_id : nat;
+  frontier_id : nat;
+  receipt_id : nat;
+  pin_epoch : nat;
+}.
+
+Definition can_adopt (quoted live : Predecessor) (settled mate : bool) :=
+  quoted = live /\ settled = true /\ mate = true.
+
+Theorem same_geometry_cannot_replace_pin_authority q p s m :
+  pin_epoch q <> pin_epoch p -> ~ can_adopt q p s m.
+Proof. intros changed [E _]. subst. contradiction. Qed.
+
+Theorem a_draft_never_adopts q p m : ~ can_adopt q p false m.
+Proof. intros [_ [E _]]. discriminate E. Qed.

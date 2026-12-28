@@ -294,7 +294,7 @@ pub(super) fn decode<'a>(pool: &'a Pool, identity: IngestStartupRootIdentity, by
                 stream,
                 terminal: head,
             };
-            IngestGraphRead { pool, predecessor: *base, successor, target, closure, ordered, dependencies: declared, checked, budget,
+            IngestGraphRead { pool, predecessor: base, successor, target, closure, ordered, dependencies: declared, checked, budget,
                 selected_reclaim: root.filesystem_reclaim_indexes.contains_key(&dataset) }
         })
     } else { None };
@@ -399,7 +399,7 @@ mod tests {
         let inspect = || open_closed_pool().unwrap();
 
         let composition = owner.root.clone();
-        let base = composition.dataset_roots[&dataset];
+        let base = composition.dataset_roots.get(&dataset).unwrap();
         let canonical = canonical_pool_root_key();
         let inner = encode_pool_root(&composition);
 
@@ -745,7 +745,7 @@ mod tests {
         let before = image();
         let unused = open_closed().unwrap();
         let selected = unused.ingest_startup_root_identity().unwrap();
-        assert_eq!(unused.dataset_root(dataset), Some(&base));
+        assert_eq!(unused.dataset_root(dataset), Some(base));
         drop(unused);
         let result = crate::PoolRuntime::inspect_ingest_graph(inspect(), |_: IngestGraphRead<'_>| -> Result<()> {
             panic!("unused landing must not expose an installed graph")
@@ -772,7 +772,7 @@ mod tests {
         let before = image();
         let installed = open_closed().unwrap();
         assert_eq!(installed.ingest_startup_root_identity(), Some(selected));
-        assert_eq!(installed.dataset_root(dataset), Some(&base));
+        assert_eq!(installed.dataset_root(dataset), Some(base));
         assert_eq!(image(), before);
         drop(installed);
         let result = crate::PoolRuntime::inspect_ingest_graph(inspect(), |mut graph| -> Result<_> {

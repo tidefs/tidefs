@@ -297,6 +297,8 @@ pub use hosted_close::{HostedClose, HostedClosePoll, HostedClosePost};
 #[cfg(target_os = "linux")]
 mod hosted_sync;
 #[cfg(target_os = "linux")]
+pub mod file_order;
+#[cfg(target_os = "linux")]
 mod rename_undo;
 #[cfg(all(test, target_os = "linux"))]
 mod hosted_retirement_tests;
@@ -305,7 +307,7 @@ mod hosted_sibling_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod hosted_rename_tests;
 #[cfg(target_os = "linux")]
-pub use hosted_sync::{HostedAccess, HostedMetadata, HostedStep, HostedSync};
+pub use hosted_sync::{FileBoundary, FileRequirement, HostedAccess, HostedMetadata, HostedStep, HostedSync};
 #[cfg(target_os = "linux")]
 pub use hosted_reads::{HostedOverlay, HostedRead, HostedReadData, HostedReadPoll, HostedReadPost};
 pub mod crash_hooks;
@@ -364,6 +366,7 @@ mod scrub_repair_integration;
 #[cfg(feature = "replication-io")]
 mod send_receive;
 mod snapshot;
+mod snapshot_table;
 #[cfg(feature = "replication-io")]
 pub mod vfssend2_bridge;
 
@@ -473,7 +476,7 @@ use background_orphan_reclamation::BackgroundOrphanReclamation;
 use extent_map_store_adapter::FilesystemExtentMapStore;
 #[cfg(feature = "data-policy")]
 use tidefs_online_defrag::{DefragStats, OnlineDefragService};
-use tidefs_reclaim_queue_core::BPlusTreeReclaimQueue;
+use tidefs_reclaim_queue_core::{BPlusTreeReclaimQueue, ReclaimQueuePeek};
 pub use tidefs_recovery_loop::RecoveryPolicy;
 #[cfg(feature = "data-policy")]
 use tidefs_types_incremental_job_core::JobId;
@@ -674,16 +677,24 @@ fn pending_legacy_filesystem_reclaim_queue(
     keyspace: FilesystemObjectKeyspace,
     queue: &BPlusTreeReclaimQueue,
 ) -> Result<Option<(ObjectKey, Vec<u8>)>> {
-    let encoded = queue.encode();
+    Ok(legacy_reclaim_queue_changed(pool, keyspace, queue)?.then(|| {
+        (keyspace.scope(filesystem_reclaim_queue_object_key()), queue.encode())
+    }))
+}
+
+fn legacy_reclaim_queue_changed(
+    pool: &Pool,
+    keyspace: FilesystemObjectKeyspace,
+    queue: &BPlusTreeReclaimQueue,
+) -> Result<bool> {
     let key = keyspace.scope(filesystem_reclaim_queue_object_key());
-    let changed = match pool.get_with_current_receipt(DeviceIoClass::Data, key)? {
-        Some((bytes, _)) => {
-            validate_legacy_reclaim_queue_bytes(&bytes)?;
-            bytes != encoded
-        }
-        None => !queue.is_empty(),
-    };
-    Ok(changed.then_some((key, encoded)))
+    match pool.get_with_current_receipt(DeviceIoClass::Data, key)? {
+        Some((bytes, _)) => queue.matches_encoded(&bytes).map(|same| !same)
+            .map_err(|_| FileSystemError::CorruptState {
+                reason: "mounted filesystem reclaim queue failed integrity-checked decode",
+            }),
+        None => Ok(!queue.is_empty()),
+    }
 }
 
 /// Derive the exact content keys named by one inode record. Chunk keys come
@@ -987,7 +998,7 @@ pub fn check_detached_filesystem_destroy(
         runtime, dataset_id, root_authentication_key,
     )?;
     // The catalog can omit a retained snapshot that the signed root still owns.
-    if state.snapshots.values().any(snapshot::snapshot_record_retains_data) {
+    if state.snapshots.retains_data() {
         return Err(FileSystemError::CorruptState {
             reason: "authenticated filesystem still retains snapshots or clones; reconcile snapshot authority before destroy",
         });
@@ -1359,7 +1370,7 @@ struct MutationDelta {
     old_inodes: BTreeMap<InodeId, InodeRecord>,
     removed_bindings: BTreeMap<InodeId, RemovedMetadataBinding>,
     old_directories: BTreeMap<InodeId, DirectoryTable>,
-    old_snapshots: BTreeMap<Vec<u8>, SnapshotRecord>,
+    old_snapshots: snapshot_table::Snapshots,
     old_lifecycle: DatasetLifecycle,
     old_generation: u64,
     old_inode_authority: DatasetInodeAuthority,
@@ -1487,7 +1498,7 @@ pub(crate) struct FileSystemState {
     generation: u64,
     inodes: Arc<BTreeMap<InodeId, InodeRecord>>,
     directories: Arc<BTreeMap<InodeId, DirectoryTable>>,
-    snapshots: BTreeMap<Vec<u8>, SnapshotRecord>,
+    snapshots: snapshot_table::Snapshots,
     dirty_content: BTreeSet<InodeId>,
     dirty_inodes: BTreeSet<InodeId>,
     dirty_dirs: BTreeSet<InodeId>,
@@ -2567,6 +2578,9 @@ pub struct PoolDatasetOwner {
     idle_reclaim: bool,
     #[cfg(target_os = "linux")]
     create_pressure: Option<hosted_sync::CreatePressure>,
+    // One scheduler opportunity, not a second copy of the retirement queue.
+    #[cfg(target_os = "linux")]
+    queue_service: SoftQueueService,
     #[cfg(target_os = "linux")]
     member_service: Option<tidefs_local_object_store::host_io::HostIo>,
     #[cfg(target_os = "linux")]
@@ -2575,6 +2589,8 @@ pub struct PoolDatasetOwner {
     preparing_file: Option<([u8; 16], InodeId, tidefs_local_object_store::pool::PreparingFile)>,
     #[cfg(target_os = "linux")]
     selecting: Option<hosted_sync::Selecting>,
+    #[cfg(target_os = "linux")]
+    file_drain_ticket: Option<FileDrainAccess>,
     write_chunk_workers: content::WriteChunkLimits,
     worker_budget: WorkerBudget,
 }
@@ -2652,14 +2668,25 @@ struct IdleReclaimPreparation {
     keys: HashSet<ObjectKey>,
 }
 
-struct IdleReclaimEnvelope {
+struct ReclaimObservation<T> {
+    dataset: [u8; 16],
     generation: u64,
     cursor: Arc<()>,
-    root: CommittedRootSummary,
     keyspace: FilesystemObjectKeyspace,
-    key: RootAuthenticationKey,
-    births: [RawReceiptIdentity; 2],
-    read: PreparedMemberMetadata<2>,
+    input: T,
+}
+
+enum ReclaimRequest {
+    Head { root: CommittedRootSummary, key: RootAuthenticationKey,
+        births: [RawReceiptIdentity; 2], read: PreparedMemberMetadata<2> },
+    #[cfg(target_os = "linux")]
+    Page { position: recovery::ReclaimPage, birth: RawReceiptIdentity, read: PreparedMemberMetadata },
+}
+
+enum ReclaimReturn {
+    Head { root: CommittedRootSummary, births: [RawReceiptIdentity; 2], walk: recovery::CanonicalReclaimWalk },
+    #[cfg(target_os = "linux")]
+    Page { position: recovery::ReclaimPage, birth: RawReceiptIdentity, bytes: Vec<u8> },
 }
 
 #[cfg(target_os = "linux")]
@@ -2685,39 +2712,110 @@ fn cold_file_payload_matches(scope: FilesystemObjectKeyspace, key: ObjectKey, by
     Ok(false)
 }
 
-/// Worker-owned reclaim rotation and at most one authenticated, pin-free
-/// envelope awaiting adoption. Dropping the cursor loses no selected debt.
+enum ReclaimCapture {
+    Ordinary,
+    Wait,
+    Ready(ReclaimObservation<ReclaimRequest>),
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Default)]
+struct SoftQueueService {
+    queued: Option<[u8; 16]>,
+    running: Arc<AtomicBool>,
+}
+
+#[cfg(target_os = "linux")]
+struct QueueServiceClaim(Arc<AtomicBool>);
+
+#[cfg(target_os = "linux")]
+impl Drop for QueueServiceClaim {
+    fn drop(&mut self) { self.0.store(false, Ordering::Release); }
+}
+
+#[cfg(target_os = "linux")]
+impl SoftQueueService {
+    fn idle(&self) -> bool { self.queued.is_none() && !self.running.load(Ordering::Acquire) }
+
+    // Both runners use this under the same Pool owner. The lease spans
+    // detached observation, but owns no lock or raw publication authority.
+    fn claim(&mut self, active: bool) -> Option<(Option<[u8; 16]>, QueueServiceClaim)> {
+        if self.queued.is_some() != active || self.running.swap(true, Ordering::AcqRel) { return None; }
+        Some((self.queued.take(), QueueServiceClaim(Arc::clone(&self.running))))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MountedReclaimService { None, Soft, Hard(usize) }
+
+/// Worker-owned rotation and at most one verified, pin-free return.
+/// Dropping the cursor loses no selected reclaim debt.
 #[derive(Default)]
 pub struct MountedIdleReclaimCursor {
     after: Option<[u8; 16]>,
-    pending: Option<VerifiedIdleReclaimEnvelope>,
+    pending: Option<ReclaimObservation<ReclaimReturn>>,
     #[cfg(target_os = "linux")]
     next_hosted_refill: Option<Instant>,
     #[cfg(target_os = "linux")]
     yield_after_cold_file: bool,
 }
 
-struct VerifiedIdleReclaimEnvelope {
-    dataset: [u8; 16],
-    generation: u64,
-    cursor: Arc<()>,
-    root: CommittedRootSummary,
-    keyspace: FilesystemObjectKeyspace,
-    births: [RawReceiptIdentity; 2],
-    walk: recovery::CanonicalReclaimWalk,
+impl ReclaimObservation<ReclaimRequest> {
+    fn observe(self, service: &SharedPoolDatasetOwner) -> Result<Option<ReclaimObservation<ReclaimReturn>>> {
+        let Self { dataset, generation, cursor, keyspace, input } = self;
+        #[cfg(not(target_os = "linux"))]
+        let _ = service;
+        let input = match input {
+            ReclaimRequest::Head { root, key, births, read } => {
+                #[cfg(target_os = "linux")]
+                let bytes = if let Some(host) = service.host_io() {
+                    read.read_reclaim_envelope(host)?
+                } else { read.read_pair()? };
+                #[cfg(not(target_os = "linux"))]
+                let bytes = read.read_pair()?;
+                let Some(bytes) = bytes else { return Ok(None); };
+                let walk = recovery::CanonicalReclaimWalk::from_envelope(&root, keyspace, key, bytes)?;
+                ReclaimReturn::Head { root, births, walk }
+            }
+            #[cfg(target_os = "linux")]
+            ReclaimRequest::Page { position, birth, read } => {
+                let Some(host) = service.host_io() else { return Ok(None); };
+                let Some(bytes) = read.read_reclaim_page(host)? else { return Ok(None); };
+                ReclaimReturn::Page { position, birth, bytes }
+            }
+        };
+        Ok(Some(ReclaimObservation { dataset, generation, cursor, keyspace, input }))
+    }
 }
 
-impl VerifiedIdleReclaimEnvelope {
+impl ReclaimObservation<ReclaimReturn> {
     fn adopt(self, owner: &mut SharedPoolOwnerGuard<'_>) {
-        owner.with_idle_reclaim_dataset(self.dataset, |owner| {
-            let engine = &mut owner.owner.owner;
-            if !engine.idle_reclaim_envelope_current(self.generation, &self.cursor, &self.root, self.keyspace, self.births) {
-                return;
+        let Self { dataset, generation, cursor, keyspace, input } = self;
+        owner.with_idle_reclaim_dataset(dataset, |owner| {
+            let engine: &mut PoolDatasetOwner = &mut owner.owner;
+            if engine.store.generation() != generation || engine.object_keyspace() != keyspace
+                || engine.store.publication_requires_reopen() || !engine.has_idle_reclaim_work() { return; }
+            let Some(plan) = engine.filesystem.idle_reclaim_preparation.as_mut() else { return; };
+            if plan.pool_generation != generation || !Arc::ptr_eq(&plan.identity, &cursor) { return; }
+            let current = |key, birth| engine.store.pool().raw_receipt_identity(DeviceIoClass::Metadata, key) == Some(birth);
+            match input {
+                ReclaimReturn::Head { root, births, walk } => {
+                    if plan.current_walk.is_some() || plan.roots.as_slice().first() != Some(&root)
+                        || !PoolDatasetOwner::idle_reclaim_envelope_keys(&root, keyspace).into_iter()
+                            .zip(births).all(|(key, birth)| current(key, birth)) { return; }
+                    plan.roots.next();
+                    walk.protect_envelope(&mut plan.keys);
+                    plan.current_walk = Some(walk);
+                }
+                #[cfg(target_os = "linux")]
+                ReclaimReturn::Page { position, birth, bytes } => {
+                    if !current(position.key, birth) { return; }
+                    let Some(walk) = &mut plan.current_walk else { return; };
+                    if let Err(error) = walk.observe_page(position, bytes, &mut plan.keys) {
+                        engine.discard_idle_reclaim_protection(&error);
+                    }
+                }
             }
-            let cursor = engine.filesystem.idle_reclaim_preparation.as_mut().expect("checked current cursor");
-            cursor.roots.next();
-            self.walk.protect_envelope(&mut cursor.keys);
-            cursor.current_walk = Some(self.walk);
         });
     }
 }
@@ -2736,6 +2834,7 @@ enum IdleReclaimTrigger {
 enum ReclaimHandoff {
     Required,
     Maintenance,
+    Emergency,
 }
 
 /// One mounted maintenance slice. Planning does not delete any objects.
@@ -2869,6 +2968,12 @@ pub struct FilesystemDatasetEngine {
     /// repair scheduling and dispatch.
     scrub_corruption_detected: Option<Arc<AtomicBool>>,
     pending_orphan_deletions: Arc<Mutex<Vec<u64>>>,
+    #[cfg(target_os = "linux")]
+    departing_orphans: Arc<Mutex<BTreeSet<InodeId>>>,
+    // Set only by a successful DESTROY settlement. Retiring this carrier
+    // consumes it, after checking the actual remaining obligations again.
+    #[cfg(target_os = "linux")]
+    carrier_settled: bool,
     reclaim_queue: Arc<Mutex<BPlusTreeReclaimQueue>>,
     /// Deferred rewrite extent trims: (old_key, new_key) pairs where the
     /// old extent should be reclaimed once the replacement receipt is
@@ -3298,6 +3403,16 @@ impl Deref for PoolOwnerTurn<'_> {
     }
 }
 
+/// Lifetime is the current owner turn. Materialization must be able to
+/// finish an ordinary guarded commit; a later writer may only buffer.
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+enum FileDrainAccess {
+    Materialize(u64),
+    VolumePeer(InodeId),
+    Buffer { inode: InodeId, edit: tidefs_pool_runtime::DrainEdit },
+}
+
 impl DerefMut for PoolOwnerTurn<'_> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.changed = true;
@@ -3307,6 +3422,8 @@ impl DerefMut for PoolOwnerTurn<'_> {
 
 impl Drop for PoolOwnerTurn<'_> {
     fn drop(&mut self) {
+        #[cfg(target_os = "linux")]
+        { self.owner.file_drain_ticket = None; }
         if self.changed && !std::thread::panicking() {
             self.owner.publish_dataset_space(self.published);
         }
@@ -3414,6 +3531,19 @@ impl SharedPoolOwnerGuard<'_> {
         let result = enabled.then(|| work(self));
         self.owner.owner.select_attached_filesystem(primary);
         result
+    }
+
+    fn capture_queue_step(&mut self, dataset: [u8; 16], hosted: bool) -> ReclaimCapture {
+        self.with_idle_reclaim_dataset(dataset, |owner| {
+            let engine = &mut owner.owner.owner;
+            match engine.capture_reclaim_observation(dataset, hosted) {
+                Ok(capture) => capture,
+                Err(error) => {
+                    engine.discard_idle_reclaim_protection(&error);
+                    ReclaimCapture::Wait
+                }
+            }
+        }).unwrap_or(ReclaimCapture::Ordinary)
     }
 
     /// Project the same counters as FUSE statfs with the owner already held.
@@ -3592,8 +3722,7 @@ impl SharedPoolOwnerGuard<'_> {
         // The small non-retiring repack remains safe with a retained view.
         // Its queue may never empty, so offer it before an ineffective
         // retirement turn can spend the shared checkpoint attempt.
-        let retained_view = owner.filesystem.state.snapshots.values()
-            .any(crate::snapshot::snapshot_record_retains_data);
+        let retained_view = owner.filesystem.state.snapshots.retains_data();
         let mut queued_repack = retained_view;
         // Each successful publication can invalidate the walk, so count
         // preparation turns as well as retirements against this limit.
@@ -3742,6 +3871,13 @@ impl PreparationCredits {
         self.admit(&mut state)
     }
 
+    fn try_volume_permit(&self) -> Option<PreparationPermit<'_>> {
+        let mut state = self.state.try_lock().ok()?;
+        if state.held == self.limit || state.serving != state.next { return None; }
+        state.held += 1;
+        Some(PreparationPermit(self))
+    }
+
     fn admit(&self, state: &mut PreparationState) -> PreparationPermit<'_> {
         state.held += 1;
         state.serving = state.serving.wrapping_add(1);
@@ -3774,11 +3910,15 @@ impl Drop for PreparationPermit<'_> {
 pub struct SharedPoolDatasetOwner {
     owner: Arc<Mutex<PoolDatasetOwner>>,
     #[cfg(target_os = "linux")]
+    dependencies: tidefs_pool_runtime::FileDependencies,
+    #[cfg(target_os = "linux")]
     host_io: Arc<std::sync::OnceLock<tidefs_local_object_store::host_io::HostIo>>,
     // Per attachment, shared by clones. Only a hint: the selected engine's
     // exact group under the owner determines the obligation.
     #[cfg(target_os = "linux")]
     recheck_close: Arc<AtomicBool>,
+    #[cfg(target_os = "linux")]
+    departing_orphans: Arc<Mutex<BTreeSet<InodeId>>>,
     read_wake: MountedReadWake,
     published_dataset_space: Arc<RwLock<PublishedDatasetSpace>>,
     missing_member_reads: Arc<RwLock<Option<Arc<vfs_engine_impl::MountedMissingMemberReads>>>>,
@@ -3831,9 +3971,13 @@ impl SharedPoolDatasetOwner {
         owner.publish_dataset_space(&published_dataset_space);
         Self {
             #[cfg(target_os = "linux")]
+            dependencies: owner.store.file_dependencies(),
+            #[cfg(target_os = "linux")]
             host_io: Arc::default(),
             #[cfg(target_os = "linux")]
             recheck_close: Arc::new(AtomicBool::new(owner.filesystem.forced_group.is_some())),
+            #[cfg(target_os = "linux")]
+            departing_orphans: Arc::clone(&owner.filesystem.departing_orphans),
             worker_budget: owner.worker_budget.clone(),
             published_dataset_space,
             missing_member_reads: Arc::default(),
@@ -3856,8 +4000,7 @@ impl SharedPoolDatasetOwner {
     /// Join once before publishing the root carrier. All sibling adapters,
     /// including mounts attached later, borrow the same reservations.
     #[cfg(target_os = "linux")]
-    pub fn join_host_io(&self, fence: std::fs::File, cap: Option<u8>, writable: bool) -> std::io::Result<()> {
-        let host = tidefs_local_object_store::host_io::HostIo::join(fence, cap, self.worker_budget.clone())?;
+    pub fn join_host_io(&self, cap: Option<u8>, writable: bool) -> std::io::Result<()> {
         let mut owner = self.borrow_mut();
         if self.host_io.get().is_some() { return Err(std::io::Error::other("duplicate host registration")); }
         if writable {
@@ -3870,10 +4013,21 @@ impl SharedPoolDatasetOwner {
                 owner.cold_file_scan = owner.store.pool().raw_member_next_records().into_values().next()
                     .map(|cutoff| ColdFileScan { cutoff, after: None });
             }
-            owner.store.warm_host_body().map_err(std::io::Error::other)?;
         }
-        owner.member_service = Some(host.clone());
-        self.host_io.set(host).map_err(|_| std::io::Error::other("duplicate host registration"))
+        let host = owner.store.register_serving_host(cap, writable)?;
+        if let Err(duplicate) = self.host_io.set(host.clone()) {
+            duplicate.retire()?;
+            return Err(std::io::Error::other("duplicate host registration"));
+        }
+        owner.member_service = Some(host);
+        Ok(())
+    }
+
+    /// Called only after the filesystem and every frontend have closed.
+    #[cfg(target_os = "linux")]
+    pub fn retire_host_io(&self) -> std::io::Result<()> {
+        if let Some(host) = self.host_io.get() { return host.retire(); }
+        self.lock_selected().store.pool().retire_unspent_host_io()
     }
 
     #[cfg(target_os = "linux")]
@@ -4205,7 +4359,7 @@ impl SharedPoolDatasetOwner {
         bytes: &[u8],
         timestamp: tidefs_inode_attributes::timestamp::TimestampPolicy,
     ) -> Result<()> {
-        self.write_handle_input(inode, offset, append, WriteInput::Borrowed(bytes), timestamp)
+        self.write_handle_input(inode, offset, append, WriteInput::Borrowed(bytes), timestamp).map(drop)
     }
 
     fn write_handle_input(
@@ -4215,7 +4369,7 @@ impl SharedPoolDatasetOwner {
         append: bool,
         input: WriteInput<'_>,
         timestamp: tidefs_inode_attributes::timestamp::TimestampPolicy,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         use tidefs_inode_attributes::timestamp::TimestampUpdate;
         let bytes = input.bytes();
         enum MirrorAdmission {
@@ -4235,11 +4389,14 @@ impl SharedPoolDatasetOwner {
         // A selecting checkpoint can hide raw receipts. Do not start a
         // speculative manifest read or a maintenance turn in that window.
         #[cfg(target_os = "linux")]
-        if owner.store.hosted_exclusive_writer() || owner.current_group_owes_close() {
+        let volume_peer = owner.store.hosted_volume_checkpoint_active() && owner.store.can_admit_checkpoint_successor();
+        #[cfg(target_os = "linux")]
+        if (owner.store.hosted_exclusive_writer() && !volume_peer) || owner.current_group_owes_close() {
+            if matches!(input, WriteInput::Shared(_)) { return Ok(false); }
             return Err(FileSystemError::DirtyAdmissionDeferred);
         }
         #[cfg(target_os = "linux")]
-        let selecting = owner.selecting.is_some();
+        let selecting = volume_peer || owner.selecting.is_some() || self.dependencies.materializing(self.dataset);
         #[cfg(not(target_os = "linux"))]
         let selecting = false;
         if !selecting && !bytes.is_empty() {
@@ -4380,9 +4537,29 @@ impl SharedPoolDatasetOwner {
         };
         self.scoped_file_change_locked(owner.owner, Some(inode), false, false, |owner| {
             #[cfg(target_os = "linux")]
+            let younger = {
+                use tidefs_pool_runtime::FileAdmission;
+                match self.dependencies.file_admission(self.dataset) {
+                    FileAdmission::Open if volume_peer && matches!(&input, WriteInput::Shared(_))
+                        && owner.successor_overwrite(inode, *offset, append, bytes.len() as u64)? => {
+                        owner.file_drain_ticket = Some(FileDrainAccess::VolumePeer(inode));
+                        true
+                    }
+                    FileAdmission::Open if !volume_peer => false,
+                    FileAdmission::Disjoint(edit) if matches!(&input, WriteInput::Shared(_))
+                        && owner.drain_overwrite(&edit, inode, *offset, append, bytes.len() as u64)? => {
+                        owner.file_drain_ticket = Some(FileDrainAccess::Buffer { inode, edit });
+                        true
+                    }
+                    _ if matches!(input, WriteInput::Shared(_)) => return Ok(false),
+                    _ => return Err(FileSystemError::DirtyAdmissionDeferred),
+                }
+            };
+            #[cfg(target_os = "linux")]
             if owner.selecting.is_some() && (append || !matches!(input, WriteInput::Shared(_))
                 || !owner.successor_overwrite(inode, *offset, append, bytes.len() as u64)?)
             {
+                if matches!(input, WriteInput::Shared(_)) { return Ok(false); }
                 return Err(FileSystemError::DirtyAdmissionDeferred);
             }
             // Select EOF and admit the write under the same owner guard.
@@ -4397,6 +4574,16 @@ impl SharedPoolDatasetOwner {
                 cut.admitting = true;
             }
             let result = owner.write_file_by_inode_with_manifest(inode, *offset, input, retained);
+            #[cfg(target_os = "linux")]
+            if younger {
+                // No flush, append or killpriv is possible in this branch.
+                // A declined grant has restored both capacity and permits.
+                owner.file_drain_ticket = None;
+                if matches!(&result, Err(FileSystemError::DirtyAdmissionDeferred)) {
+                    owner.ensure_write_fence("return unconsumed disjoint write")?;
+                    return Ok(false);
+                }
+            }
             if result.is_ok() && !bytes.is_empty() {
                 let _ = owner.apply_deferred_timestamp_update(inode, TimestampUpdate::Write, timestamp);
             }
@@ -4407,7 +4594,7 @@ impl SharedPoolDatasetOwner {
                     cut.admitted_writes = cut.admitted_writes.saturating_add(1);
                 }
             }
-            result.map(drop)
+            result.map(|_| true)
         })
     }
 
@@ -4925,8 +5112,9 @@ impl SharedPoolDatasetOwner {
     pub fn writeback_mounted_volume_if_due(
         &self, volume: &mut tidefs_pool_runtime::PoolVolume, idle: bool,
     ) -> Result<()> {
-        if volume.take_mounted_writeback_turn(idle) && self.borrow().pool_runtime().mounted_volume_writeback_due() {
-            let result = self.flush_mounted_volume_until(volume, Instant::now());
+        let due = self.try_borrow_mut().is_some_and(|owner| owner.pool_runtime().mounted_volume_writeback_due());
+        if due && volume.take_mounted_writeback_turn(idle) {
+            let result = self.flush_mounted_volume_until(volume, Instant::now() + Duration::from_secs(1), false);
             // A background turn can yield to another publisher; an explicit
             // FLUSH must report the same refusal and keep its dirty image.
             #[cfg(target_os = "linux")]
@@ -4941,38 +5129,62 @@ impl SharedPoolDatasetOwner {
     /// Publish a mounted ublk flush under the selected authority. Eligible
     /// flushes wait for a preparation credit without holding the Pool owner.
     pub fn flush_mounted_volume(&self, volume: &mut tidefs_pool_runtime::PoolVolume) -> Result<()> {
-        self.flush_mounted_volume_until(volume, Instant::now() + Duration::from_secs(1))
+        self.flush_mounted_volume_until(volume, Instant::now() + Duration::from_secs(1), true)
     }
 
     // Rejoin only before publication. Keep the same borrowed export, map
     // and preparation permit. A posted body has its own collector below;
     // never replay a barrier, including after a deadline or an uncertain I/O.
-    fn mounted_flush_owner(&self, until: Instant) -> Result<PoolOwnerTurn<'_>> {
+    fn mounted_flush_owner(&self, until: Instant, wait: bool, publication: bool) -> Result<PoolOwnerTurn<'_>> {
         #[cfg(not(target_os = "linux"))]
-        { let _ = until; Ok(self.lock_selected()) }
+        { let _ = (until, wait, publication); Ok(self.lock_selected()) }
         #[cfg(target_os = "linux")]
         loop {
-            self.ensure_volume_host_live()?;
-            let mut owner = self.lock_selected();
-            match owner.volume_runtime_mut("flush Pool volume") {
-                Ok(runtime) if !runtime.pool().host_selector_busy()
-                    && !self.host_io().is_some_and(|host| host.checkpoint_active()) => return Ok(owner),
-                Ok(_) => (),
-                Err(FileSystemError::PoolRuntime(error)) if error.is_volume_selector_busy() => (),
-                Err(error) => return Err(error),
+            use tidefs_pool_runtime::PoolRuntimeError;
+            if self.host_io().is_some_and(|host| host.lost()) {
+                return Err(PoolRuntimeError::PublicationRequiresReopen.into());
             }
-            drop(owner);
-            let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() { return Err(tidefs_pool_runtime::PoolRuntimeError::volume_selector_busy().into()); }
-            std::thread::sleep(left.min(Duration::from_millis(1)));
+            if Instant::now() >= until { return Err(PoolRuntimeError::volume_selector_busy().into()); }
+            match self.try_borrow_checked() {
+                Ok(guard) => {
+                    let mut owner = guard.owner;
+                    if !publication {
+                        owner.ensure_volume_admission("prepare mounted volume flush")?;
+                        return Ok(owner);
+                    }
+                    match owner.volume_runtime_mut("flush Pool volume") {
+                        Ok(runtime) if self.host_io().map_or_else(|| !runtime.volume_turn_held(),
+                            |host| !runtime.volume_publication_waiting(host, false)) => return Ok(owner),
+                        Ok(_) => (),
+                        Err(FileSystemError::PoolRuntime(error)) if error.is_volume_selector_busy() => (),
+                        Err(error) => return Err(error),
+                    }
+                }
+                Err(tidefs_types_vfs_core::Errno::EBUSY) => (),
+                Err(_) => return Err(PoolRuntimeError::PublicationRequiresReopen.into()),
+            }
+            self.wait_volume_admission(until, wait)?;
         }
     }
 
+    #[cfg(target_os = "linux")]
+    fn wait_volume_admission(&self, until: Instant, wait: bool) -> Result<()> {
+        use tidefs_pool_runtime::PoolRuntimeError;
+        if !wait || Instant::now() >= until { return Err(PoolRuntimeError::volume_selector_busy().into()); }
+        if let Some(host) = self.host_io() {
+            if host.wait_volume_event(None, until).is_err() {
+                return Err(if host.lost() { PoolRuntimeError::PublicationRequiresReopen }
+                    else { PoolRuntimeError::volume_selector_busy() }.into());
+            }
+        } else {
+            std::thread::sleep(until.saturating_duration_since(Instant::now()).min(Duration::from_millis(1)));
+        }
+        Ok(())
+    }
+
     fn flush_mounted_volume_until(
-        &self, volume: &mut tidefs_pool_runtime::PoolVolume, until: Instant,
+        &self, volume: &mut tidefs_pool_runtime::PoolVolume, until: Instant, wait: bool,
     ) -> Result<()> {
-        #[cfg(target_os = "linux")]
-        self.ensure_volume_host_live()?;
         let mut withdraw = || self.open_file_reads.lock().unwrap().fill(None);
         let on_owner_error = |error: &FileSystemError| {
             #[cfg(target_os = "linux")]
@@ -4981,14 +5193,42 @@ impl SharedPoolDatasetOwner {
         };
         if volume.can_prepare_local_flush() {
             let credits = &self.volume_preparation;
-            let (ticket, permit) = credits.reserve();
-            let _permit = permit.unwrap_or_else(|| credits.wait(ticket));
+            #[cfg(target_os = "linux")]
+            let _permit = loop {
+                if Instant::now() >= until { self.wait_volume_admission(until, wait)?; }
+                if let Some(permit) = credits.try_volume_permit() { break permit; }
+                self.wait_volume_admission(until, wait)?;
+            };
+            #[cfg(not(target_os = "linux"))]
+            let _permit = {
+                let (ticket, permit) = credits.reserve();
+                permit.unwrap_or_else(|| credits.wait(ticket))
+            };
             // This callback holds the volume exclusively through the wait.
             let can_capture = volume.can_capture_local_flush_map();
             let needs_map = can_capture || volume.can_pin_two_path_flush_map();
             let mut prepared = volume.prepare_local_flush().expect("unchanged flush image");
+            #[cfg(target_os = "linux")]
+            let needs_map = if let Some(host) = self.host_io().filter(|_| needs_map) {
+                loop {
+                    let owner = self.mounted_flush_owner(until, wait, false).inspect_err(on_owner_error)?;
+                    let pin = prepared.volume().pin_hosted_flush_map(owner.pool_runtime(), host);
+                    drop(owner);
+                    match pin.inspect_err(|_| withdraw()).map_err(FileSystemError::PoolRuntime)? {
+                        std::task::Poll::Ready(Some(pinned)) => {
+                            let read = pinned.read_hosted_until(host, until)
+                                .inspect_err(|_| withdraw()).map_err(FileSystemError::PoolRuntime)?;
+                            prepared = prepared.with_read_map(read)
+                                .inspect_err(|_| withdraw()).map_err(FileSystemError::PoolRuntime)?;
+                            break false;
+                        }
+                        std::task::Poll::Ready(None) => break true,
+                        std::task::Poll::Pending => self.wait_volume_admission(until, wait)?,
+                    }
+                }
+            } else { needs_map };
             if needs_map {
-                let mut owner = self.mounted_flush_owner(until).inspect_err(on_owner_error)?;
+                let mut owner = self.mounted_flush_owner(until, wait, true).inspect_err(on_owner_error)?;
                 let runtime = owner.volume_runtime_mut("flush Pool volume").inspect_err(on_owner_error)?;
                 let pinned = prepared.pin_map(runtime)
                     .inspect_err(|_| withdraw()).map_err(FileSystemError::PoolRuntime)?;
@@ -4998,8 +5238,7 @@ impl SharedPoolDatasetOwner {
                     drop(owner);
                     #[cfg(target_os = "linux")]
                     let read = if let Some(host) = hosted {
-                        let read = pinned.read_hosted(host);
-                        self.ensure_volume_host_live()?;
+                        let read = pinned.read_hosted_until(host, until);
                         Some(read.inspect_err(|_| withdraw()).map_err(FileSystemError::PoolRuntime)?)
                     } else {
                         pinned.read()
@@ -5023,7 +5262,7 @@ impl SharedPoolDatasetOwner {
                 } else if can_capture {
                     let mut owner = match owner {
                         Some(owner) => owner,
-                        None => self.mounted_flush_owner(until).inspect_err(on_owner_error)?,
+                        None => self.mounted_flush_owner(until, wait, true).inspect_err(on_owner_error)?,
                     };
                     let runtime = owner.volume_runtime_mut("flush Pool volume").inspect_err(on_owner_error)?;
                     let captured = prepared.capture_map(runtime)
@@ -5033,105 +5272,85 @@ impl SharedPoolDatasetOwner {
                         .inspect_err(|_| withdraw()).map_err(FileSystemError::PoolRuntime)?;
                 }
             }
-            let mut owner = self.mounted_flush_owner(until).inspect_err(on_owner_error)?;
-            let inventory_retirement_active = owner.mounted_mirror_owns_predecessors();
-            let runtime = owner.volume_runtime_mut("flush Pool volume").inspect_err(on_owner_error)?;
             #[cfg(target_os = "linux")]
             if let Some(host) = self.host_io() {
                 use tidefs_pool_runtime::HostVolumeTurn;
-                match prepared.post_volume_install(runtime, host, inventory_retirement_active).inspect_err(|error| {
-                    if !error.is_volume_selector_busy() { withdraw(); }
-                })
-                    .map_err(FileSystemError::PoolRuntime)? {
-                    HostVolumeTurn::Guarded(guarded) => prepared = guarded,
-                    HostVolumeTurn::Posted(pending) => {
-                        drop(owner);
-                        return self.finish_hosted_volume_install(pending, &mut withdraw);
+                loop {
+                    let mut owner = self.mounted_flush_owner(until, wait, true).inspect_err(on_owner_error)?;
+                    let inventory = owner.mounted_mirror_owns_predecessors();
+                    let runtime = owner.volume_runtime_mut("flush Pool volume").inspect_err(on_owner_error)?;
+                    match prepared.post_volume_install_until(runtime, host, inventory, until, &mut withdraw).inspect_err(|error| {
+                        if !error.is_volume_selector_busy() { withdraw(); }
+                    }).map_err(FileSystemError::PoolRuntime)? {
+                        HostVolumeTurn::Complete => return Ok(()),
+                        HostVolumeTurn::Deferred(original) => {
+                            prepared = original;
+                            drop(owner);
+                            self.wait_volume_admission(until, wait)?;
+                        }
+                        HostVolumeTurn::Posted(pending) => {
+                            drop(owner);
+                            return self.finish_hosted_volume_install(pending, until, &mut withdraw);
+                        }
                     }
                 }
             }
+            let mut owner = self.mounted_flush_owner(until, wait, true).inspect_err(on_owner_error)?;
+            let inventory_retirement_active = owner.mounted_mirror_owns_predecessors();
+            let runtime = owner.volume_runtime_mut("flush Pool volume").inspect_err(on_owner_error)?;
             #[cfg(target_os = "linux")]
-            let _turn = self.volume_checkpoint_turn(runtime)?;
+            let _turn = runtime.guarded_volume_turn(self.host_io())?;
             // A verified singleton append changes only this volume's binding.
             // The read generation still fences physical reuse independently.
             return prepared.flush_with_withdrawal(runtime, inventory_retirement_active, &mut withdraw)
                 .map_err(FileSystemError::PoolRuntime);
         }
-        let mut owner = self.mounted_flush_owner(until).inspect_err(on_owner_error)?;
-        let inventory_retirement_active = owner.mounted_mirror_owns_predecessors();
-        let runtime = owner.volume_runtime_mut("flush Pool volume").inspect_err(on_owner_error)?;
-        #[cfg(target_os = "linux")]
-        let _turn = self.volume_checkpoint_turn(runtime)?;
-        volume.flush_local_with_withdrawal(runtime, inventory_retirement_active, &mut withdraw)
-            .map_err(FileSystemError::PoolRuntime)
+        loop {
+            let mut owner = self.mounted_flush_owner(until, wait, true).inspect_err(on_owner_error)?;
+            let inventory_retirement_active = owner.mounted_mirror_owns_predecessors();
+            let runtime = owner.volume_runtime_mut("flush Pool volume").inspect_err(on_owner_error)?;
+            #[cfg(target_os = "linux")]
+            let _turn = match runtime.guarded_volume_turn(self.host_io()) {
+                Ok(turn) => turn,
+                Err(error) if error.is_volume_selector_busy() => {
+                    drop(owner);
+                    self.wait_volume_admission(until, wait)?;
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            };
+            return volume.flush_local_with_withdrawal(runtime, inventory_retirement_active, &mut withdraw)
+                .map_err(FileSystemError::PoolRuntime);
+        }
     }
 
-    #[cfg(target_os = "linux")]
-    fn volume_checkpoint_turn(&self, runtime: &PoolRuntime)
-        -> Result<Option<tidefs_local_object_store::host_io::CheckpointTurn>>
-    {
-        use tidefs_pool_runtime::PoolRuntimeError;
-        if runtime.pool().host_selector_busy() { return Err(PoolRuntimeError::volume_selector_busy().into()); }
-        let Some(host) = self.host_io() else { return Ok(None); };
-        if host.lost() { return Err(PoolRuntimeError::PublicationRequiresReopen.into()); }
-        host.try_checkpoint().map(Some).ok_or_else(|| PoolRuntimeError::volume_selector_busy().into())
-    }
 
     #[cfg(target_os = "linux")]
     fn finish_hosted_volume_install(
-        &self, mut pending: tidefs_pool_runtime::PendingVolumeInstall<'_>, withdraw: &mut dyn FnMut(),
+        &self, pending: tidefs_pool_runtime::PendingVolumeInstall<'_>, deadline: Instant, withdraw: &mut dyn FnMut(),
     ) -> Result<()> {
-        use tidefs_pool_runtime::PoolRuntimeError;
+        use tidefs_pool_runtime::{PoolRuntimeError, VolumeCollectStep};
         use tidefs_types_vfs_core::Errno;
-        let deadline = Instant::now() + Duration::from_secs(30);
-        let progress = (|| -> Result<bool> {
-            while Instant::now() < deadline {
-                // Keep the original volume and payment, never the Pool
-                // owner, across worker readiness or sibling contention.
-                if let Some(fd) = pending.checkpoint_readiness() {
-                    use rustix::event::{poll, PollFd, PollFlags, Timespec};
-                    let left = deadline.saturating_duration_since(Instant::now());
-                    let timeout = Timespec { tv_sec: left.as_secs() as _, tv_nsec: left.subsec_nanos() as _ };
-                    let mut sockets = [PollFd::new(&fd, PollFlags::IN)];
-                    match poll(&mut sockets, Some(&timeout)) {
-                        Err(rustix::io::Errno::INTR) | Ok(0) => continue,
-                        Err(error) => return Err(PoolRuntimeError::Io {
-                            operation: "wait for hosted volume checkpoint",
-                            path: std::path::PathBuf::from("Pool volume"), source: error.into(),
-                        }.into()),
-                        Ok(_) => (),
-                    }
-                } else {
-                    match pending.wait_ready(deadline) {
-                        Ok(()) => {},
-                        Err(PoolRuntimeError::Io { source, .. }) if source.kind() == std::io::ErrorKind::TimedOut => return Ok(false),
-                        Err(error) => return Err(error.into()),
-                    }
+        let result = pending.drive_until(deadline, FileSystemError::from, |flight| {
+            let mut owner = match self.try_borrow_checked() {
+                Ok(guard) => guard.owner,
+                Err(Errno::EBUSY) => return Ok(VolumeCollectStep::OwnerBusy),
+                Err(_) => return Err(PoolRuntimeError::PublicationRequiresReopen.into()),
+            };
+            owner.ensure_mounted_fence("join hosted volume install")?;
+            Ok(if flight.collect_until(&mut owner.store, deadline, withdraw)? {
+                VolumeCollectStep::Complete
+            } else { VolumeCollectStep::Pending })
+        }, |flight| {
+            match self.try_borrow_checked() {
+                Ok(owner) => flight.cancel_with_owner(Some(&owner.store)),
+                Err(Errno::EBUSY) => flight.cancel_at_deadline(),
+                Err(_) => {
+                    drop(flight);
+                    PoolRuntimeError::PublicationRequiresReopen
                 }
-                if Instant::now() >= deadline { break; }
-                let mut owner = match self.try_borrow_checked() {
-                    Ok(guard) => guard.owner,
-                    Err(Errno::EBUSY) => {
-                        std::thread::sleep(deadline.saturating_duration_since(Instant::now()).min(Duration::from_millis(1)));
-                        continue;
-                    }
-                    Err(_) => return Err(PoolRuntimeError::PublicationRequiresReopen.into()),
-                };
-                // This is the one collector allowed through its own cut.
-                // A competing file selector can park a paid prefix, but
-                // must not cause another publication or a premature error.
-                owner.ensure_mounted_fence("join hosted volume install")?;
-                if pending.collect(&mut owner.store, withdraw)? { return Ok(true); }
             }
-            Ok(false)
-        })();
-        // A paid graph has no provider custody to abandon. If a transfer
-        // is outstanding, drain only a known terminal install; its Drop
-        // otherwise fences the same physical import before credit returns.
-        let result = match progress {
-            Ok(false) => Err(pending.cancel_at_deadline().into()),
-            other => { drop(pending); other.map(|_| ()) }
-        };
+        });
         if result.as_ref().is_err_and(|error| {
             !matches!(error, FileSystemError::PoolRuntime(error) if error.is_volume_selector_busy())
         }) {
@@ -5159,26 +5378,142 @@ impl SharedPoolDatasetOwner {
         Ok(())
     }
 
-    /// After joining the carrier's requests, exclude inventory turnover
-    /// through its final sync. Announce first, then sample the credit under
-    /// the same owner lock as maintenance admission. Never wait with the
-    /// lock held: the detached work must return through that lock.
+    /// Nonblocking admission for a deadline-bound volume callback. A
+    /// poisoned owner is terminal, not a pending turn. A lost host is
+    /// itself a sticky import fence even if this caller cannot lock it.
     #[cfg(target_os = "linux")]
-    pub fn pause_for_carrier_drain(&self, timeout: Duration) -> std::result::Result<
-        Option<tidefs_local_object_store::host_io::MaintenancePause>, tidefs_types_vfs_core::Errno,
-    > {
+    pub fn try_borrow_volume(&self) -> Result<Option<SharedPoolOwnerGuard<'_>>> {
         use tidefs_types_vfs_core::Errno;
-        let Some(host) = self.host_io() else { return Ok(None); };
-        let pause = host.pause_maintenance();
-        let start = Instant::now();
-        loop {
-            match self.try_borrow_checked() {
-                Ok(owner) if !owner.store.hosted_exclusive_writer() => return Ok(Some(pause)),
-                Ok(_) | Err(Errno::EBUSY) => (),
-                Err(error) => return Err(error),
+        let lost = self.host_io().is_some_and(|host| host.lost());
+        match self.try_borrow_checked() {
+            Ok(mut guard) if lost || self.host_io().is_some_and(|host| host.lost()) => {
+                guard.arm_mutation_reopen_fence();
+                Err(FileSystemError::MutationRequiresReopen { operation: "hosted volume I/O" })
             }
-            if start.elapsed() >= timeout { return Err(Errno::EBUSY); }
-            std::thread::sleep(Duration::from_millis(1));
+            Ok(guard) => Ok(Some(guard)),
+            Err(Errno::EBUSY) if !lost => Ok(None),
+            Err(_) => Err(FileSystemError::MutationRequiresReopen { operation: "borrow hosted volume owner" }),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn check_volume_host_live(&self) -> Result<()> {
+        if self.host_io().is_some_and(|host| host.lost()) {
+            // Never wait behind the owner just to mirror a sticky HostIo
+            // loss into its local fence. The next owner also sees the loss.
+            let _ = self.try_borrow_volume();
+            return Err(FileSystemError::MutationRequiresReopen { operation: "hosted volume I/O" });
+        }
+        Ok(())
+    }
+
+    /// Reconcile the hosted callback's last accepted edits before returning
+    /// DESTROY. Registry retirement is separate; a callback cannot consume
+    /// its own thread handle or discard its engine on failure.
+    #[cfg(target_os = "linux")]
+    pub fn settle_departing_carrier(&self, timeout: Duration, read_only: bool)
+        -> std::result::Result<(), tidefs_types_vfs_core::Errno>
+    {
+        self.finish_attachment(timeout, read_only, None, true, None)
+            .map_err(|error| vfs_engine_impl::map_errno(&error))
+    }
+
+    /// After carriers have joined, finish the root's outstanding duties
+    /// before the terminal owner is allowed to seal and retire the import.
+    #[cfg(target_os = "linux")]
+    pub fn close_joined_pool(&self, timeout: Duration, export: bool) -> Result<()> {
+        self.finish_attachment(timeout, false, None, false, Some(export))
+    }
+
+    /// Only a joined carrier may return its engine. The third argument to
+    /// finish_attachment names the dataset to leave selected on retirement.
+    #[cfg(target_os = "linux")]
+    pub fn retire_joined_filesystem(&self, joined: &Self, read_only: bool, timeout: Duration) -> Result<()> {
+        assert!(Arc::ptr_eq(&self.owner, &joined.owner));
+        joined.finish_attachment(timeout, read_only, Some(self.dataset), false, None)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn finish_attachment(&self, timeout: Duration, read_only: bool, return_to: Option<[u8; 16]>, adapter_reconciles: bool, terminal: Option<bool>) -> Result<()> {
+        use tidefs_types_vfs_core::Errno;
+        let start = Instant::now();
+        let operation = "retire filesystem carrier";
+        let lost = || FileSystemError::MutationRequiresReopen { operation };
+        loop {
+            // Collectors need this same mutex. Never park on the gate, a
+            // FileDrain or a retry deadline with the owner in hand.
+            let attempt = (|| {
+                let mut owner = match self.try_borrow_checked() {
+                    Ok(owner) => owner,
+                    Err(Errno::EBUSY) => return Ok(false),
+                    Err(_) => return Err(lost()),
+                };
+                owner.ensure_mounted_fence(operation)?;
+                if self.dependencies.materializing(self.dataset) { return Ok(false); }
+                let secondary = return_to.is_some_and(|id| id != self.dataset);
+                let writable = !read_only && owner.filesystem.recovery_policy.allows_any_mutation();
+                // A read-only adapter must not dispose of a writable engine's
+                // unreturned obligations by claiming a no-write handoff.
+                if !writable && !owner.departing_work_is_clean()? {
+                    return Err(lost());
+                }
+                let settled = owner.filesystem.carrier_settled && owner.departing_work_is_clean()?;
+                let turn = match self.host_io() {
+                    Some(host) if writable && (!settled || terminal.is_some()) => {
+                        if owner.selecting.is_some() { return Ok(false); }
+                        let Some(turn) = owner.store.try_carrier_drain(host, self.dataset)? else { return Ok(false); };
+                        Some((host, turn))
+                    }
+                    _ => None,
+                };
+                if let Some((host, turn)) = &turn {
+                    if !turn.current(host) { return Err(lost()); }
+                }
+                if let Some(error) = owner.filesystem.idle_reclaim_error.take() {
+                    owner.arm_mutation_reopen_fence();
+                    return Err(error);
+                }
+                if writable && !settled {
+                    owner.filesystem.carrier_settled = false;
+                    if let Err(error) = owner.finish_departing_file_work() {
+                        if matches!(error, FileSystemError::DirtyAdmissionDeferred) && !owner.mutation_requires_reopen() {
+                            return Ok(false);
+                        }
+                        owner.arm_mutation_reopen_fence();
+                        return Err(error);
+                    }
+                    if self.dependencies.owes_file_drain(self.dataset) { return Ok(false); }
+                    if !adapter_reconciles { owner.retire_departing_writeback_ranges()?; }
+                }
+                if turn.as_ref().is_some_and(|(host, turn)| !turn.current(host)) || owner.mutation_requires_reopen() {
+                    owner.arm_mutation_reopen_fence();
+                    return Err(lost());
+                }
+                if let Some(export) = terminal {
+                    owner.filesystem.carrier_settled = writable;
+                    if export { owner.close_mounted_for_export()?; } else { owner.close_mounted()?; }
+                    return Ok(true);
+                }
+                let Some(previous) = return_to else {
+                    owner.filesystem.carrier_settled = writable;
+                    return Ok(true);
+                };
+                owner.filesystem.carrier_settled = writable;
+                owner.release_all_locks_for_mount();
+                if secondary {
+                    owner.stop_background_scheduler();
+                    owner.arm_mutation_reopen_fence();
+                    owner.select_attached_filesystem(previous);
+                    self.remove_joined_engine(&mut owner);
+                } else {
+                    owner.release_joined_root_caches();
+                }
+                Ok(true)
+            })()?;
+            if attempt { return Ok(()); }
+            let left = timeout.saturating_sub(start.elapsed());
+            if left.is_zero() { return Err(FileSystemError::DirtyAdmissionDeferred); }
+            std::thread::sleep(left.min(Duration::from_millis(1)));
         }
     }
 
@@ -5192,40 +5527,161 @@ impl SharedPoolDatasetOwner {
             Ok(owner) => owner,
             // Contention on a quiet periodic probe alone cannot create a
             // preference. An outstanding edge stays visible through retry.
-            Err(tidefs_types_vfs_core::Errno::EBUSY) => return Ok(!host.refill_notified()),
+            Err(tidefs_types_vfs_core::Errno::EBUSY) => return Ok(!host.transactions().refill_notified()),
             Err(_) => return Err(FileSystemError::MutationRequiresReopen { operation: "host body pressure" }),
         };
-        if host.lost() {
+        if host.lost() || self.dependencies.fenced() {
             owner.arm_mutation_reopen_fence();
             return Err(FileSystemError::MutationRequiresReopen { operation: "host body pressure" });
         }
+        if let Some((dataset, group)) = self.dependencies.abandoned_drain() {
+            // Pay detached publication debt even when its receiver is idle.
+            // Refill still runs below if an ordinary turn is not available.
+            if let Some(_turn) = host.transactions().try_checkpoint() {
+                let prior = owner.filesystem.mounted_dataset_id;
+                if prior != dataset && !owner.parked_filesystems.contains_key(&dataset) {
+                    owner.abandon_hosted_checkpoint();
+                    return Err(FileSystemError::CorruptState { reason: "detached filesystem lost its drain duty" });
+                }
+                owner.owner.owner.select_attached_filesystem(dataset);
+                let result = if owner.filesystem.commit_group.last_commit_log.as_ref()
+                    .is_some_and(|log| log.commit_group.0 >= group)
+                {
+                    // A publication log proves the root, not the last
+                    // all-member barrier owed by the abandoned request.
+                    owner.finish_mounted_sync().map(|()| owner.filesystem.sync_gate.notify_synced())
+                } else if owner.filesystem.commit_group.current_commit_group().0 == group {
+                    owner.fsync_all()
+                } else {
+                    owner.abandon_hosted_checkpoint();
+                    Err(FileSystemError::CorruptState { reason: "abandoned drain advanced without publication" })
+                };
+                owner.owner.owner.select_attached_filesystem(prior);
+                if matches!(&result, Err(FileSystemError::DirtyAdmissionDeferred)) {
+                    return Ok(false);
+                }
+                result?;
+                self.dependencies.complete_abandoned_drain(dataset, group);
+                return Ok(false);
+            }
+        }
         if !owner.idle_reclaim { return Ok(true); }
-        if host.maintenance_paused() { return Ok(!host.refill_notified()); }
-        // Do not advance the publication ticket on a quiet poll. A
-        // request, including an expired preference, always gets repriced.
-        if !host.refill_notified() && !owner.store.host_body_pressure() { return Ok(true); }
-        let Some(turn) = host.try_refill() else { return Ok(false); };
+        // A selected cursor owes a bounded turn even when private volume
+        // writes keep the idle scheduler preempted. Do not retry a refused
+        // hint at foreground frequency, and never displace a real refill.
+        if owner.queue_service.queued.is_none() && !host.transactions().refill_notified()
+            && !owner.store.host_body_pressure()
+        {
+            if owner.selecting.is_none() && owner.store.has_private_volume_release_work() {
+                if let Some(turn) = host.transactions().try_maintenance() {
+                    let operation = "resume private-volume release cursor";
+                    if owner.ensure_mutation_allowed(operation).is_ok() {
+                        if let Err(error) = owner.store.resume_hosted_private_volume_release(&turn, 16) {
+                            if owner.store.publication_requires_reopen() {
+                                owner.filesystem.idle_reclaim_error = Some(error.into());
+                                owner.arm_mutation_reopen_fence();
+                                return Err(FileSystemError::MutationRequiresReopen { operation });
+                            }
+                            eprintln!("background-reclaim: keeping private-volume release pending: {error}");
+                        }
+                    }
+                }
+            }
+            return Ok(true);
+        }
         if owner.selecting.is_some() || owner.store.hosted_exclusive_writer() { return Ok(false); }
+        let Some(turn) = host.transactions().try_refill() else { return Ok(false); };
         // A metadata request may have ceded this cut before it bought
         // space. Service it under the same ticket, then reprice the body.
         if owner.service_create_pressure() {
             // Record the debt under the owner and ticket. A retried create
             // cannot slip between this handoff and the management poll.
             // As with a pinned reprice, yield both without a preference.
-            host.defer_refill();
+            host.transactions().defer_refill();
             return Ok(false);
         }
         if owner.mutation_requires_reopen() { return Ok(true); }
-        let owner = self.refill_physical_workspace(owner, &turn)?;
-        // Clear only when satisfied or the unchanged quote is impossible.
-        // This catches both early pins and the later read-generation CAS.
-        Ok(!owner.store.host_body_pressure())
+        // A true capacity shortage wins. On a soft wake, give the selected
+        // retirement queue one turn even when requests keep arriving.
+        if !owner.store.host_body_pressure() {
+            if let Some((Some(dataset), _lease)) = owner.queue_service.claim(true) {
+                turn.acknowledge_refill();
+                self.service_queue_turn(owner, dataset, turn)?;
+                return Ok(true);
+            }
+        }
+        let (_owner, satisfied) = self.refill_physical_workspace(owner, &turn)?;
+        if !satisfied { host.transactions().defer_refill(); }
+        Ok(satisfied)
+    }
+
+    // The caller holds a fresh exclusive maintenance turn. A wake is
+    // never authority to spend the prior checkpoint's physical credit.
+    #[cfg(target_os = "linux")]
+    fn service_queue_turn(&self, mut owner: SharedPoolOwnerGuard<'_>, dataset: [u8; 16],
+        turn: tidefs_local_object_store::pool::transactions::CheckpointTurn,
+    ) -> Result<()> {
+        let eligible = owner.with_idle_reclaim_dataset(dataset, |fs| {
+            Ok::<_, FileSystemError>(fs.mounted_reclaim_service()? == MountedReclaimService::Soft
+                && fs.has_idle_reclaim_work() && !fs.repair_service_due()
+                && fs.filesystem.deferred_rewrite_trims.is_empty()
+                && !fs.store.has_mounted_volume_reclaim_work())
+        }).transpose()?;
+        if eligible != Some(true) { return Ok(()); }
+        match owner.capture_queue_step(dataset, true) {
+            ReclaimCapture::Wait => (),
+            ReclaimCapture::Ready(plan) => {
+                // The manager's pressure loop is outside the idle scheduler
+                // mutex. Drop the owner and the read-only planning cut, too.
+                drop(owner);
+                drop(turn);
+                let observed = plan.observe(self);
+                self.ensure_volume_host_live()?;
+                match observed {
+                    Ok(Some(verified)) => {
+                        if let Some(mut current) = self.try_borrow_mut() {
+                            let host = self.host_io().expect("observed hosted reclaim");
+                            if let Some(_adopt) = host.transactions().try_maintenance() {
+                                verified.adopt(&mut current);
+                            }
+                        }
+                    }
+                    Ok(None) => (),
+                    Err(error) => eprintln!("background-reclaim: member observation refused: {error}"),
+                }
+            }
+            ReclaimCapture::Ordinary => {
+                // No inline root walk or unrelated volume/repack service.
+                // Only an already verified walk can fund this short handoff.
+                owner.with_idle_reclaim_dataset(dataset, |fs| {
+                    let engine = &mut fs.owner.owner;
+                    if engine.filesystem.idle_reclaim_preparation.as_ref().is_some_and(|plan| {
+                        plan.pool_generation == engine.store.generation()
+                            && plan.roots.as_slice().is_empty()
+                            && plan.current_walk.as_ref().is_none_or(recovery::CanonicalReclaimWalk::is_complete)
+                    }) {
+                        engine.seal_idle_reclaim_protection();
+                    }
+                    let keys = engine.filesystem.idle_reclaim_protection.as_ref()
+                        .filter(|plan| plan.pool_generation == engine.store.generation())
+                        .map(|plan| Arc::clone(&plan.keys));
+                    if let Some(keys) = keys {
+                        let views = fs.open_reads;
+                        fs.owner.handoff_idle_reclaim(MOUNTED_RECLAIM_COMMIT_SLICE,
+                            SOFT_RECLAIM_STRICT_CHECKS, IdleReclaimTrigger::MountedScheduler,
+                            keys, || views.lock().unwrap().fill(None))?;
+                    }
+                    Ok::<_, FileSystemError>(())
+                }).transpose()?;
+            }
+        }
+        Ok(())
     }
 
     #[cfg(target_os = "linux")]
     fn refill_physical_workspace<'a>(&'a self, mut owner: SharedPoolOwnerGuard<'a>,
-        turn: &tidefs_local_object_store::host_io::CheckpointTurn,
-    ) -> Result<SharedPoolOwnerGuard<'a>> {
+        turn: &tidefs_local_object_store::pool::transactions::CheckpointTurn,
+    ) -> Result<(SharedPoolOwnerGuard<'a>, bool)> {
         if owner.store.host_body_refill_due() {
             owner.ensure_mounted_fence("refill hosted workspace")?;
             // The calling maintenance loop runs the retaining fold. It has
@@ -5245,15 +5701,17 @@ impl SharedPoolDatasetOwner {
             // This call is never allowed to start another retaining fold.
             owner.store.service_hosted_markers(turn)?;
         }
-        Ok(owner)
+        let satisfied = !owner.store.host_body_pressure();
+        if satisfied { turn.acknowledge_refill(); }
+        Ok((owner, satisfied))
     }
 
     #[cfg(target_os = "linux")]
-    pub fn watch_host_body_pressure(&self, wake: tidefs_local_object_store::host_io::RefillWake)
-        -> Option<tidefs_local_object_store::host_io::RefillWatch>
+    pub fn watch_host_body_pressure(&self, wake: tidefs_local_object_store::pool::transactions::RefillWake)
+        -> Option<tidefs_local_object_store::pool::transactions::RefillWatch>
     {
         if !self.borrow().idle_reclaim { return None; }
-        self.host_io()?.watch_refills(wake)
+        self.host_io()?.transactions().watch_refills(wake)
     }
 
     /// One scheduler turn in the existing Pool rotation. Reading an
@@ -5266,10 +5724,22 @@ impl SharedPoolDatasetOwner {
         // while the hosted cut owns the original queue.
         #[cfg(target_os = "linux")]
         if owner.selecting.is_some() || owner.store.hosted_exclusive_writer()
-            || self.host_io().is_some_and(|host| host.maintenance_paused())
+            || self.host_io().is_some_and(|host| host.transactions().maintenance_paused())
         { return Ok(None); }
+        #[cfg(target_os = "linux")]
+        let _queue_claim = if max_items != 0 && self.host_io().is_some() {
+            let Some((_, lease)) = owner.queue_service.claim(false) else { return Ok(None); };
+            Some(lease)
+        } else { None };
         let preparing = IdleReclaimSlice { preparing: true, ..IdleReclaimSlice::default() };
         if max_items != 0 {
+            #[cfg(target_os = "linux")]
+            let _adoption = if cursor.pending.is_some() {
+                if let Some(host) = self.host_io() {
+                    let Some(turn) = host.transactions().try_maintenance() else { return Ok(None); };
+                    Some(turn)
+                } else { None }
+            } else { None };
             if let Some(verified) = cursor.pending.take() {
                 // The original turn already moved rotation past this dataset.
                 verified.adopt(&mut owner);
@@ -5289,8 +5759,8 @@ impl SharedPoolDatasetOwner {
             if owner.idle_reclaim && cursor.next_hosted_refill.is_none_or(|at| Instant::now() >= at)
                 && owner.store.host_body_refill_due()
             {
-                if let Some(turn) = host.try_checkpoint() {
-                    owner = self.refill_physical_workspace(owner, &turn)?;
+                if let Some(turn) = host.transactions().try_refill() {
+                    owner = self.refill_physical_workspace(owner, &turn)?.0;
                     // Bound expensive attempts even when small ordinary
                     // appends keep changing the failed quote's frontier.
                     cursor.next_hosted_refill = Some(Instant::now() + Duration::from_millis(500));
@@ -5302,7 +5772,7 @@ impl SharedPoolDatasetOwner {
             if !std::mem::take(&mut cursor.yield_after_cold_file) && owner.cold_file_scan_due()
                 && max_checks >= SOFT_RECLAIM_STRICT_CHECKS && !max_check_time.is_zero()
             {
-                if let Some(_turn) = host.try_checkpoint() {
+                if let Some(_turn) = host.transactions().try_maintenance() {
                     let views_clear = self.open_file_reads.try_lock().is_ok_and(|views| views.iter().all(Option::is_none));
                     if views_clear {
                         if let Some(slice) = owner.owner.cold_file_retirement_slice(max_items, || {
@@ -5317,45 +5787,77 @@ impl SharedPoolDatasetOwner {
             // Only the primary's empty-queue turn can move the Pool
             // window. A secondary turn services its own nonempty queue.
             let can_move = |fs: &PoolDatasetOwner| {
-                dataset == fs.mounted_dataset_id() && fs.has_idle_reclaim_work()
+                dataset == self.dataset && self.dataset == ROOT_DATASET_ID
+                    && dataset == fs.mounted_dataset_id()
+                    && fs.has_reclaim_work_for(IdleReclaimTrigger::MountedScheduler)
                     && fs.reclaim_queue_depth() == 0 && !fs.store.has_idle_named_volume_retirement_work()
                     && !fs.store.has_mounted_volume_reclaim_work() && !has_raw_filesystem_root_slots(fs.store.pool())
                     && !fs.store.publication_requires_reopen() && !fs.store.hosted_exclusive_writer()
                     && fs.selecting.is_none()
             };
-            let source = if can_move(&owner) { owner.store.prepare_consolidate_raw_idle_window()? } else { None };
-            if let Some(plan) = source {
-                let generation = owner.store.generation();
+            if can_move(&owner) && owner.store.has_raw_idle_consolidation_work(RawRepack::Idle) {
+                // The hosted candidate must not fall through to an inline
+                // Idle repack merely because a pin or paid turn was refused.
+                let Some(plan) = owner.store.prepare_consolidate_raw_idle_window()? else {
+                    return Ok(Some((preparing, true)));
+                };
                 let space = owner.object_keyspace();
                 drop(owner);
                 let read = plan.read(host);
-                self.ensure_volume_host_live()?;
+                self.check_volume_host_live()?;
                 cursor.after = next;
-                let Ok(observed) = read else { return Ok(Some((preparing, true))); };
-                let Some(mut current) = self.try_borrow_mut() else { return Ok(None); };
-                if !can_move(&current) || current.store.generation() != generation || current.object_keyspace() != space {
-                    return Ok(Some((preparing, current.has_pool_idle_reclaim_work())));
-                }
-                let Some(turn) = host.try_checkpoint() else { return Ok(Some((preparing, true))); };
-                current.ensure_mutation_allowed("consolidate mounted raw member")?;
-                // Taking mutable access to the Store withdraws open views.
-                // After the reservation, a busy owner cannot cancel join.
-                let result = match current.store.reserve_consolidate_raw_idle_window(observed, turn) {
-                    Ok(None) => return Ok(Some((preparing, current.has_pool_idle_reclaim_work()))),
+                if matches!(&read, Ok(None)) { return Ok(Some((preparing, true))); }
+                let mut current = match self.try_borrow_checked() {
+                    Ok(owner) => owner,
+                    Err(tidefs_types_vfs_core::Errno::EBUSY) => {
+                        return read.map(|_| None).map_err(Into::into);
+                    }
+                    Err(_) => return Err(FileSystemError::MutationRequiresReopen { operation: "reserve mounted relocation" }),
+                };
+                let result = match read {
                     Err(error) => Err(error),
-                    Ok(Some(mut work)) => {
-                        drop(current);
-                        work.run();
-                        current = self.borrow_mut();
-                        if current.mounted_dataset_id() != dataset || current.object_keyspace() != space {
-                            current.abandon_hosted_checkpoint();
-                            return Err(FileSystemError::MutationRequiresReopen { operation: "join mounted relocation" });
+                    Ok(None) => unreachable!("handled pre-effect refusal"),
+                    Ok(Some(observed)) => {
+                        if !can_move(&current) || current.object_keyspace() != space {
+                            return Ok(Some((preparing, current.has_pool_idle_reclaim_work())));
                         }
-                        current.store.finish_consolidate_raw_idle_window(work)
+                        let Some(turn) = host.transactions().try_maintenance() else { return Ok(Some((preparing, true))); };
+                        current.ensure_mutation_allowed("consolidate mounted raw member")?;
+                        // Taking mutable access to the Store withdraws open
+                        // views. A busy owner cannot cancel the paid join.
+                        match current.store.reserve_consolidate_raw_idle_window(observed, turn) {
+                            Ok(None) => return Ok(Some((preparing, current.has_pool_idle_reclaim_work()))),
+                            Err(error) => Err(error),
+                            Ok(Some(mut work)) => {
+                                drop(current);
+                                work.run();
+                                let mut owner = match self.owner.lock() {
+                                    Ok(owner) => owner,
+                                    Err(poisoned) => {
+                                        drop(work);
+                                        poisoned.into_inner().abandon_hosted_checkpoint();
+                                        return Err(FileSystemError::MutationRequiresReopen { operation: "join poisoned mounted relocation" });
+                                    }
+                                };
+                                owner.select_attached_filesystem(self.dataset);
+                                current = SharedPoolOwnerGuard {
+                                    owner: PoolOwnerTurn { owner, _wake: WakeAfterUnlock(&self.read_wake, &self.missing_member_wake),
+                                        published: &self.published_dataset_space, changed: false },
+                                    open_reads: &self.open_file_reads,
+                                };
+                                if current.mounted_dataset_id() != dataset || current.object_keyspace() != space {
+                                    drop(work);
+                                    current.abandon_hosted_checkpoint();
+                                    return Err(FileSystemError::MutationRequiresReopen { operation: "join mounted relocation" });
+                                }
+                                current.store.finish_consolidate_raw_idle_window(work)
+                            }
+                        }
                     }
                 };
                 let fs = &mut current.owner.owner;
                 let slice = match result {
+                    Ok(0) => IdleReclaimSlice::default(),
                     Ok(checkpoint_bytes) => {
                         fs.filesystem.checkpoint_retries = 0;
                         fs.filesystem.idle_reclaim_turn_owed = false;
@@ -5374,67 +5876,58 @@ impl SharedPoolDatasetOwner {
                 return Ok(Some((slice, current.has_pool_idle_reclaim_work())));
             }
         }
-        let plan = if max_items != 0 {
-            owner.with_idle_reclaim_dataset(dataset, |owner| {
-                owner.owner.owner.capture_idle_reclaim_envelope().filter(|plan| {
-                    // The detached constructor only supplies inline walks.
-                    // Do not fetch a paged head before the strict reader.
-                    !persistence::manifest_requires_pages(plan.root.manifest_entry_count)
-                })
-            }).flatten()
-        } else {
-            None
-        };
-        let Some(IdleReclaimEnvelope { generation, cursor: identity, root, keyspace, key, births, read }) = plan else {
+        #[cfg(target_os = "linux")]
+        let hosted = self.host_io().is_some();
+        #[cfg(not(target_os = "linux"))]
+        let hosted = false;
+        let capture = if max_items != 0 && max_checks != 0 && !max_check_time.is_zero() {
+            owner.capture_queue_step(dataset, hosted)
+        } else { ReclaimCapture::Ordinary };
+        let plan = match capture {
+            ReclaimCapture::Ready(plan) => plan,
+            ReclaimCapture::Wait => {
+                cursor.after = next;
+                return Ok(Some((preparing, true)));
+            }
+            ReclaimCapture::Ordinary => {
+            #[cfg(target_os = "linux")]
+            let _maintenance = if let Some(host) = self.host_io() {
+                let Some(turn) = host.transactions().try_maintenance() else { return Ok(None); };
+                Some(turn)
+            } else { None };
             let slice = owner.idle_reclaim_pool_slice(&mut cursor.after, max_items, max_checks, max_check_time)?;
             return Ok(Some((slice, owner.has_pool_idle_reclaim_work())));
+            }
         };
         drop(owner);
-        // A busy maintenance port defers this turn, not an instruction to
-        // compete with foreground reads or to perform the walk under lock.
-        #[cfg(target_os = "linux")]
-        let bytes = if let Some(host) = self.host_io() {
-            let observed = read.read_reclaim_envelope(host);
-            self.ensure_volume_host_live()?;
-            match observed {
-                Ok(Some(bytes)) => Some(bytes),
-                // No evidence, no cursor advancement and no release. Keep the
-                // rotation fair even when this particular member is busy.
-                Err(_) => {
-                    cursor.after = next;
-                    return Ok(Some((preparing, true)));
-                }
-                Ok(None) => None,
-            }
-        } else {
-            read.read_pair().ok().flatten()
-        };
-        #[cfg(not(target_os = "linux"))]
-        let bytes = read.read_pair().ok().flatten();
-        let walk = bytes.and_then(|bytes| {
-            recovery::CanonicalReclaimWalk::from_inline_envelope(&root, keyspace, key, bytes)
-        });
         cursor.after = next;
+        let result = plan.observe(self);
+        #[cfg(target_os = "linux")]
+        if hosted { self.ensure_volume_host_live()?; }
+        // Never repeat a sent read down the ordinary foreground path. A
+        // refusal cannot move the protection cursor or retire a single key.
+        let verified = match result {
+            Ok(Some(verified)) => verified,
+            Ok(None) => return Ok(Some((preparing, true))),
+            Err(error) => {
+                eprintln!("background-reclaim: member observation refused: {error}");
+                return Ok(Some((preparing, true)));
+            }
+        };
         let Some(mut current) = self.try_borrow_mut() else {
-            cursor.pending = walk.map(|walk| VerifiedIdleReclaimEnvelope {
-                dataset, generation, cursor: identity, root, keyspace, births, walk,
-            });
+            cursor.pending = Some(verified);
             return Ok(Some((preparing, true)));
         };
-        if let Some(walk) = walk {
-            VerifiedIdleReclaimEnvelope { dataset, generation, cursor: identity, root, keyspace, births, walk }
-                .adopt(&mut current);
-            return Ok(Some((preparing, current.has_pool_idle_reclaim_work())));
-        }
-        // A verification refusal passes no bytes to the strict walk.
-        let guarded = current.with_idle_reclaim_dataset(dataset, |owner| {
-            if !owner.owner.owner.idle_reclaim_envelope_current(generation, &identity, &root, keyspace, births) {
-                return None;
-            }
-            Some(owner.idle_reclaim_slice(max_items, max_checks, max_check_time))
-        }).flatten();
-        let slice = guarded.transpose()?.unwrap_or(preparing);
-        Ok(Some((slice, current.has_pool_idle_reclaim_work())))
+        #[cfg(target_os = "linux")]
+        let _maintenance = if let Some(host) = self.host_io() {
+            let Some(turn) = host.transactions().try_maintenance() else {
+                cursor.pending = Some(verified);
+                return Ok(Some((preparing, true)));
+            };
+            Some(turn)
+        } else { None };
+        verified.adopt(&mut current);
+        Ok(Some((preparing, current.has_pool_idle_reclaim_work())))
     }
 
     /// Idle services must yield rather than queue behind foreground I/O.
@@ -5499,23 +5992,31 @@ impl SharedPoolDatasetOwner {
         }
     }
 
-    /// Close and remove an attached secondary filesystem. The carrier must
-    /// already have joined; its scoped handle is consumed before removal.
+    /// Close only after the carrier is joined. On refusal the attached
+    /// engine and its credits remain owned by this Pool.
     pub fn detach_filesystem(&self, secondary: Self) -> Result<()> {
         assert!(Arc::ptr_eq(&self.owner, &secondary.owner));
         assert_ne!(self.dataset, secondary.dataset);
-        let mut owner = self.borrow_mut();
-        let previous = owner.mounted_dataset_id();
-        owner.select_attached_filesystem(secondary.dataset);
-        let result = owner.close_selected_filesystem(false);
-        owner.select_attached_filesystem(previous);
-        if let Some(engine) = owner.parked_filesystems.remove(&secondary.dataset) {
+        #[cfg(target_os = "linux")]
+        { self.retire_joined_filesystem(&secondary, false, Duration::from_secs(1)) }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let mut owner = self.borrow_mut();
+            owner.select_attached_filesystem(secondary.dataset);
+            let result = owner.close_selected_filesystem(false);
+            owner.select_attached_filesystem(self.dataset);
+            result?;
+            secondary.remove_joined_engine(&mut owner);
+            Ok(())
+        }
+    }
+
+    fn remove_joined_engine(&self, owner: &mut PoolDatasetOwner) {
+        if let Some(engine) = owner.parked_filesystems.remove(&self.dataset) {
             owner.retired_inode_activity.include(&engine.inode_cache.borrow());
         }
-        // Joining the carrier and closing its engine have released all its views.
-        let retired = self.direct_manifest_stats.lock().unwrap().datasets.remove(&secondary.dataset);
+        let retired = self.direct_manifest_stats.lock().unwrap().datasets.remove(&self.dataset);
         debug_assert!(retired.is_some_and(|stats| stats.retained_entries == 0 && stats.retained_bytes == 0));
-        result
     }
 
     /// Open an independent filesystem against this same live Pool runtime.
@@ -5523,12 +6024,19 @@ impl SharedPoolDatasetOwner {
         let mut owner = self.borrow_mut();
         let dataset = owner.attach_filesystem_engine(path, read_only, &self.read_cache_budget)?;
         self.direct_manifest_stats.lock().unwrap().datasets.insert(dataset, DirectManifestCacheStats::default());
+        #[cfg(target_os = "linux")]
+        let departing_orphans = Arc::clone(&owner.parked_filesystems.get(&dataset)
+            .expect("new attachment").departing_orphans);
         Ok(Self {
             owner: Arc::clone(&self.owner),
+            #[cfg(target_os = "linux")]
+            dependencies: self.dependencies.clone(),
             #[cfg(target_os = "linux")]
             host_io: Arc::clone(&self.host_io),
             #[cfg(target_os = "linux")]
             recheck_close: Arc::default(),
+            #[cfg(target_os = "linux")]
+            departing_orphans,
             read_wake: self.read_wake.clone(),
             published_dataset_space: Arc::clone(&self.published_dataset_space),
             missing_member_reads: Arc::clone(&self.missing_member_reads),
@@ -6864,6 +7372,7 @@ impl PoolDatasetOwner {
         match error {
             // The refusing check already excluded other writers' claims and
             // protected grants. A fresh capacity query has lost that context.
+            PoolRuntimeError::FileSuccessorDeferred => FileSystemError::DirtyAdmissionDeferred,
             PoolRuntimeError::PhysicalNoSpace { requested_bytes, available_bytes } => self.content_no_space(
                 requested_bytes,
                 available_bytes,
@@ -7001,7 +7510,7 @@ impl PoolDatasetOwner {
         self.filesystem.metadata_base = None;
         let current_root = self.selected_committed_root_summary()?;
         let transaction_id =
-            next_mounted_commit_transaction_id(self.filesystem.state.generation, &current_root)?;
+            next_mounted_commit_transaction_id(self.filesystem.state.snapshots.transaction_floor(self.filesystem.state.generation)?, &current_root)?;
         let publication = persist_state_with_runtime_at_vacant_successor(
             &mut self.store,
             &self.filesystem.state,
@@ -7367,18 +7876,14 @@ impl PoolDatasetOwner {
         Ok(&mut self.store)
     }
 
-    /// Apply the mounted reopen fence before staging a sibling volume edit.
-    pub fn pool_volume_staging_runtime(&self) -> Result<&PoolRuntime> {
-        self.ensure_mounted_fence("stage mounted volume edit")?;
-        #[cfg(target_os = "linux")]
-        if self.selecting.is_some() || self.store.hosted_exclusive_writer() {
-            return Err(PoolRuntimeError::volume_selector_busy().into());
-        }
-        Ok(&self.store)
+    /// A volume owns a different dataset. It shares the import and
+    /// read-only fence, not a filesystem's inode-drain permission.
+    pub fn ensure_volume_admission(&self, operation: &'static str) -> Result<()> {
+        self.ensure_write_fence(operation)
     }
 
     fn volume_runtime_mut(&mut self, operation: &'static str) -> Result<&mut PoolRuntime> {
-        self.ensure_mounted_fence(operation)?;
+        self.ensure_volume_admission(operation)?;
         #[cfg(target_os = "linux")]
         if self.selecting.is_some() || self.store.hosted_exclusive_writer() {
             return Err(PoolRuntimeError::volume_selector_busy().into());
@@ -7870,14 +8375,47 @@ impl PoolDatasetOwner {
                 return Err(error);
             }
             if !self.filesystem.recovery_policy.allows_any_mutation() {
+                #[cfg(target_os = "linux")]
+                if !self.departing_work_is_clean()? {
+                    return Err(FileSystemError::MutationRequiresReopen { operation: "close read-only filesystem with pending work" });
+                }
                 return Ok(());
             }
+            #[cfg(target_os = "linux")]
+            {
+                if !(self.filesystem.carrier_settled && self.departing_work_is_clean()?) {
+                    loop {
+                        match self.finish_departing_file_work() {
+                            // Another bounded orphan batch is safe only when
+                            // the previous call demonstrably retired one.
+                            Err(FileSystemError::DirtyAdmissionDeferred) if self.filesystem.carrier_settled => {
+                                self.filesystem.carrier_settled = false;
+                            }
+                            result => { result?; self.retire_departing_writeback_ranges()?; break; }
+                        }
+                    }
+                }
+                // A joined hosted carrier has already settled its final
+                // duty; never start another publication on its behalf.
+                // An unhosted clean close may still spend the existing
+                // bounded, funded retirement cut, with no serial fallback.
+                if drain_idle_reclaim && self.member_service.is_none()
+                    && self.mounted_mutation_quiescence_failure().is_none()
+                    && self.can_batch_close_reclaim()?
+                {
+                    let batch = self.peek_reclaim_batch(LOCAL_RECLAIM_BATCH, LOCAL_RECLAIM_BATCH, false);
+                    self.drain_persisted_reclaim_queue(batch, false, None, true, false)?;
+                }
+                return Ok(());
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
             let quiescent = self.mounted_mutation_quiescence_failure().is_none();
             if quiescent {
                 if !self.store.pool().has_data_placement_width()? {
                     return self.sync_retaining_reclaim_queue();
                 }
-                self.store.pool_mut().sync_all()?;
+                self.finish_mounted_sync()?;
                 if drain_idle_reclaim
                     && self.store.pool().has_complete_raw_protection_mirror()
                     && self.filesystem.deferred_rewrite_trims.is_empty()
@@ -7902,6 +8440,7 @@ impl PoolDatasetOwner {
                 )?;
             }
             Ok(())
+            }
         })();
         self.arm_mutation_reopen_fence();
         result
@@ -7916,6 +8455,13 @@ impl PoolDatasetOwner {
     /// writeback tracker detaches every clone previously handed to the POSIX
     /// adapter from the live mounted state.
     fn arm_mutation_reopen_fence(&mut self) {
+        self.filesystem.sync_gate.fence();
+        #[cfg(target_os = "linux")]
+        if self.store.file_dependencies().fenced() {
+            for filesystem in self.parked_filesystems.values() {
+                filesystem.sync_gate.fence();
+            }
+        }
         self.filesystem.mutation_requires_reopen = true;
         self.filesystem.replicated_repair_retry_only = false;
         self.filesystem.writeback_range_tracker = Arc::new(Mutex::new(
@@ -8968,11 +9514,15 @@ impl PoolDatasetOwner {
             preparing_file: None,
             #[cfg(target_os = "linux")]
             selecting: None,
+            #[cfg(target_os = "linux")]
+            file_drain_ticket: None,
             write_chunk_workers: content::WriteChunkLimits::with_budget(options.worker_budget.clone()),
             worker_budget: options.worker_budget.clone(),
             idle_reclaim: false,
             #[cfg(target_os = "linux")]
             create_pressure: None,
+            #[cfg(target_os = "linux")]
+            queue_service: SoftQueueService::default(),
         };
         fs.apply_write_worker_policy();
 
@@ -9303,12 +9853,7 @@ impl PoolDatasetOwner {
         // Clear any export holds that survived a crash. Export sessions
         // cannot survive pool reopen, so any remaining export-tagged
         // holds are stale and must be released.
-        for record in state.snapshots.values_mut() {
-            if record.hold_tag.as_deref() == Some("export") {
-                record.hold_count = record.hold_count.saturating_sub(1);
-                record.hold_tag = None;
-            }
-        }
+        state.snapshots.release_stale_exports();
 
         // Load intent log for operational use (crash replay was already
         // handled by load_latest_committed_state above).
@@ -9537,6 +10082,10 @@ impl PoolDatasetOwner {
             feature_read_only: false,
             content_compression_policy: ContentCompressionPolicy::default(),
             pending_orphan_deletions: Arc::new(Mutex::new(Vec::new())),
+            #[cfg(target_os = "linux")]
+            departing_orphans: Arc::default(),
+            #[cfg(target_os = "linux")]
+            carrier_settled: false,
             #[cfg(feature = "data-policy")]
             extent_maps_shared: Some(extent_maps_shared), // Arc::clone of state.extent_maps
             #[cfg(feature = "data-policy")]
@@ -9979,29 +10528,74 @@ impl PoolDatasetOwner {
         }
     }
 
-    /// Persist the exact mounted reclaim queue through current Pool receipt
-    /// authority. The encoded queue is compared before writing so ordinary
-    /// commits do not manufacture replacement placements for unchanged state.
-    ///
-    /// When `durability_required` is true, `sync_all` runs even if the queue
-    /// bytes were already current. Reclaim uses that mode to order redirect
-    /// deletion/refcount handoff before completed original entries disappear.
-    fn persist_local_reclaim_queue(&mut self, durability_required: bool) -> Result<bool> {
-        let pending = self.pending_reclaim_queue_publication()?;
+    /// Queue-only authority. The held version remains live until selection
+    /// and the handoff barrier both succeed. `None` is a clean, optional
+    /// refusal; `Some(false)` already had the required durable image.
+    fn commit_local_reclaim_queue(
+        &mut self,
+        completed: Option<&BTreeSet<ReclaimObjectKey>>,
+        optional: bool,
+        durability_required: bool,
+    ) -> Result<Option<bool>> {
+        // A filesystem transaction owns its pending debt and its undo.
+        // A queue-only selector must not publish that debt independently.
+        if self.filesystem.mutation_delta.is_some() {
+            return if optional { Ok(None) } else { Err(FileSystemError::DirtyAdmissionDeferred) };
+        }
+        let keyspace = self.object_keyspace();
+        let queue = Arc::clone(&self.filesystem.reclaim_queue);
+        let mut live = queue.lock().unwrap();
+        let next = match completed {
+            Some(keys) => live.prepare_delete_batch(keys).map_err(|_| FileSystemError::CorruptState {
+                reason: "mounted filesystem reclaim queue failed to stage completed handoffs",
+            })?,
+            None => None,
+        };
+        let candidate = next.as_ref().map_or(&*live, |(queue, _)| queue);
+        let pending = self.pending_reclaim_queue(candidate)?;
         let changed = pending.is_some();
         if let Some(pending) = pending {
-            let keyspace = self.object_keyspace();
-            if let Err(error) = pending.persist(&mut self.store, keyspace) {
+            let mut preflight_refused = false;
+            let result = match &pending {
+                reclaim_persistence::PendingQueue::Inline(key, bytes)
+                    if optional && self.store.pool().has_single_raw_checkpoint_inventory() =>
+                {
+                    self.store.pool_mut().put_inline_reclaim_with_preflight(
+                        *key, bytes, &mut preflight_refused,
+                    ).map_err(FileSystemError::from)
+                }
+                _ => pending.persist(&mut self.store, keyspace),
+            };
+            if let Err(error) = result {
+                if optional && (preflight_refused || pending.refused_before_write(&self.store, &error)) {
+                    return Ok(None);
+                }
                 if self.store.publication_requires_reopen() {
+                    drop(live);
                     self.arm_mutation_reopen_fence();
                 }
                 return Err(error);
             }
         }
+        // Even a verified no-op must order an earlier redirect/refcount
+        // handoff. A failed barrier after a write cannot choose either tree.
         if durability_required {
-            self.store.pool_mut().sync_all()?;
+            if let Err(error) = self.store.pool_mut().sync_all() {
+                drop(live);
+                if changed || self.store.publication_requires_reopen() {
+                    self.arm_mutation_reopen_fence();
+                    return Err(tidefs_pool_runtime::PoolRuntimeError::PublicationOutcomeUncertain(error).into());
+                }
+                return Err(error.into());
+            }
         }
-        Ok(changed)
+        if let Some((next, _)) = next { *live = next; }
+        reclaim_persistence::bind_selected(&self.store, keyspace, &mut live);
+        Ok(Some(changed))
+    }
+
+    fn persist_local_reclaim_queue(&mut self, durability_required: bool) -> Result<bool> {
+        Ok(self.commit_local_reclaim_queue(None, false, durability_required)?.unwrap_or(false))
     }
 
     /// Record reclaim deltas for freed content objects into the shared
@@ -10399,27 +10993,14 @@ impl PoolDatasetOwner {
         )
     }
 
-    fn idle_reclaim_slice_with_barrier(
-        &mut self,
-        max_items: usize,
-        max_checks: usize,
-        max_visits: usize,
-        max_check_time: Duration,
-        trigger: IdleReclaimTrigger,
-        mut before_mutation: impl FnMut(),
-    ) -> Result<IdleReclaimSlice> {
-        if max_items == 0 || !self.has_reclaim_work_for(trigger)
-            || self.store.raw_mirror_checkpoint_waits_for_payload_claims()
-        {
-            return Ok(IdleReclaimSlice::default());
-        }
+    fn service_release_cursor(&mut self, max_items: usize, mut before_mutation: impl FnMut()) -> Result<usize> {
         if self.store.has_mounted_volume_reclaim_work() {
             let operation = "resume mounted volume release";
             self.ensure_mutation_allowed(operation)?;
             before_mutation();
             match self.store.resume_mounted_volume_reclaim(max_items) {
                 Ok(entries_drained) if entries_drained != 0 => {
-                    return Ok(IdleReclaimSlice { entries_drained, ..IdleReclaimSlice::default() });
+                    return Ok(entries_drained);
                 }
                 Ok(_) => {}
                 Err(error) if self.store.publication_requires_reopen() => {
@@ -10432,6 +11013,25 @@ impl PoolDatasetOwner {
                     eprintln!("background-reclaim: keeping mounted volume release pending: {error}");
                 }
             }
+        }
+        Ok(0)
+    }
+
+    fn idle_reclaim_slice_with_barrier(
+        &mut self,
+        max_items: usize,
+        max_checks: usize,
+        max_visits: usize,
+        max_check_time: Duration,
+        trigger: IdleReclaimTrigger,
+        mut before_mutation: impl FnMut(),
+    ) -> Result<IdleReclaimSlice> {
+        if max_items == 0 || !self.has_reclaim_work_for(trigger) {
+            return Ok(IdleReclaimSlice::default());
+        }
+        let entries_drained = self.service_release_cursor(max_items, &mut before_mutation)?;
+        if entries_drained != 0 || self.store.raw_mirror_checkpoint_waits_for_payload_claims() {
+            return Ok(IdleReclaimSlice { entries_drained, ..IdleReclaimSlice::default() });
         }
         // A compatibility root ring has independent publication authority.
         // Leave those durable obligations to the existing synchronous path
@@ -10451,8 +11051,7 @@ impl PoolDatasetOwner {
         let truncate_repack = matches!(trigger, IdleReclaimTrigger::AfterSyncedTruncate { queued_repack }
             if !queue_pending || queued_repack);
         let repack = if truncate_repack {
-            Some(if queue_pending && self.filesystem.state.snapshots.values()
-                .any(crate::snapshot::snapshot_record_retains_data) {
+            Some(if queue_pending && self.filesystem.state.snapshots.retains_data() {
                 RawRepack::Idle
             } else {
                 RawRepack::FinishLargeRelease
@@ -10582,7 +11181,7 @@ impl PoolDatasetOwner {
             return Ok(IdleReclaimSlice::default());
         }
         if let Some(keys) = authority {
-            return self.handoff_idle_reclaim(max_items, trigger, keys, before_mutation);
+            return self.handoff_idle_reclaim(max_items, max_visits, trigger, keys, before_mutation);
         }
         self.filesystem.idle_reclaim_protection = None;
         let entries_checked = match self.advance_idle_reclaim_protection(
@@ -10592,10 +11191,7 @@ impl PoolDatasetOwner {
             Err(error) => {
                 // No partial result is authoritative. Do not lose or mutate
                 // a queued obligation when a protected read is uncertain.
-                self.filesystem.idle_reclaim_preparation = None;
-                self.filesystem.idle_reclaim_evidence.clear();
-                self.filesystem.idle_reclaim_turn_owed = false;
-                eprintln!("background-reclaim: root protection is uncertain; keeping obligations pending: {error}");
+                self.discard_idle_reclaim_protection(&error);
                 return Ok(IdleReclaimSlice::default());
             }
         };
@@ -10614,8 +11210,8 @@ impl PoolDatasetOwner {
             }
             if let Some(protection) = &self.filesystem.idle_reclaim_protection {
                 let keys = Arc::clone(&protection.keys);
-                let mut slice = self.handoff_idle_reclaim(max_items.min(remaining), trigger, keys, before_mutation)?;
-                slice.entries_checked = entries_checked;
+                let mut slice = self.handoff_idle_reclaim(max_items, remaining, trigger, keys, before_mutation)?;
+                slice.entries_checked += entries_checked;
                 return Ok(slice);
             }
         }
@@ -10623,22 +11219,24 @@ impl PoolDatasetOwner {
     }
 
     fn handoff_idle_reclaim(
-        &mut self, max_items: usize, trigger: IdleReclaimTrigger, keys: Arc<HashSet<ObjectKey>>,
+        &mut self, max_items: usize, max_visits: usize, trigger: IdleReclaimTrigger, keys: Arc<HashSet<ObjectKey>>,
         mut before_mutation: impl FnMut(),
     ) -> Result<IdleReclaimSlice> {
+        if max_visits == 0 { return Ok(IdleReclaimSlice::default()); }
         self.filesystem.idle_reclaim_turn_owed = false;
-        let batch = self.peek_reclaim_batch(max_items, true);
+        let batch = self.peek_reclaim_batch(max_items, max_visits, true);
+        let entries_checked = batch.visits;
         if matches!(trigger, IdleReclaimTrigger::BeforeVolumeWrite)
-            && batch.iter().all(|(key, _)| keys.contains(&ObjectKey::from_bytes(key.0)))
+            && batch.entries.iter().all(|(key, _)| keys.contains(&ObjectKey::from_bytes(key.0)))
         {
             // No file handoff is possible in this turn. Advance to
             // the next batch without changing either reclaim queue.
-            self.filesystem.mounted_reclaim_cursor = batch.last().map(|(key, _)| *key);
-            return Ok(IdleReclaimSlice::default());
+            self.advance_mounted_reclaim_cursor(&batch);
+            return Ok(IdleReclaimSlice { entries_checked, ..IdleReclaimSlice::default() });
         }
         before_mutation();
         match self.drain_idle_queue(batch, &keys) {
-            Ok(stats) => Ok(IdleReclaimSlice { entries_drained: stats.entries_drained, ..IdleReclaimSlice::default() }),
+            Ok(stats) => Ok(IdleReclaimSlice { entries_checked, entries_drained: stats.entries_drained, ..IdleReclaimSlice::default() }),
             Err(error) => {
                 eprintln!("background-reclaim: mounted reclaim requires reopen: {error}");
                 self.filesystem.idle_reclaim_error = Some(error);
@@ -10777,50 +11375,68 @@ impl PoolDatasetOwner {
         Ok(retained)
     }
 
-    fn capture_idle_reclaim_envelope(&mut self) -> Option<IdleReclaimEnvelope> {
+    fn capture_reclaim_observation(&mut self, dataset: [u8; 16], hosted: bool)
+        -> Result<ReclaimCapture>
+    {
         if !self.has_idle_reclaim_work() || self.reclaim_queue_depth() == 0
             || self.store.has_mounted_volume_reclaim_work()
-            || !self.store.pool().has_single_raw_checkpoint_inventory()
             || has_raw_filesystem_root_slots(self.store.pool())
         {
-            return None;
+            return Ok(ReclaimCapture::Ordinary);
+        }
+        #[cfg(target_os = "linux")]
+        if hosted && self.store.pool().has_single_raw_filesystem_intent_lane()
+            && !self.store.pool().hosted_reclaim_member_online()
+        {
+            return Ok(ReclaimCapture::Wait);
+        }
+        if !self.store.pool().has_single_raw_checkpoint_inventory() {
+            return Ok(ReclaimCapture::Ordinary);
         }
         let generation = self.store.generation();
         if self.filesystem.idle_reclaim_protection.as_ref().is_some_and(|p| p.pool_generation == generation) {
-            return None;
+            return Ok(ReclaimCapture::Ordinary);
         }
-        self.ensure_idle_reclaim_preparation(generation).ok()?;
-        let plan = self.filesystem.idle_reclaim_preparation.as_ref()?;
-        if plan.current_walk.is_some() {
-            return None;
-        }
-        let root = plan.roots.as_slice().first()?;
+        self.ensure_idle_reclaim_preparation(generation)?;
+        let plan = self.filesystem.idle_reclaim_preparation.as_ref().expect("created above");
         let keyspace = self.object_keyspace();
-        let [superblock, manifest] = Self::idle_reclaim_envelope_keys(root, keyspace);
-        let (births, read) = self.store.pool().prepare_current_member_metadata_pair([superblock, manifest]).ok().flatten()?;
-        Some(IdleReclaimEnvelope {
-            generation, cursor: Arc::clone(&plan.identity), root: root.clone(), keyspace,
-            key: self.filesystem.root_authentication_key, births, read,
-        })
+        let input = if let Some(walk) = &plan.current_walk {
+            #[cfg(not(target_os = "linux"))]
+            { let _ = (hosted, walk); return Ok(ReclaimCapture::Ordinary); }
+            #[cfg(target_os = "linux")]
+            {
+                if !hosted { return Ok(ReclaimCapture::Ordinary); }
+                let Some(position) = walk.request_page() else { return Ok(ReclaimCapture::Ordinary); };
+                let Some(([birth], read)) = self.store.pool().prepare_hosted_reclaim_slots([position.key],
+                    crate::root_authentication_wire::MANIFEST_MAX_PAGE)? else { return Ok(ReclaimCapture::Wait); };
+                ReclaimRequest::Page { position, birth, read }
+            }
+        } else {
+            let Some(root) = plan.roots.as_slice().first() else { return Ok(ReclaimCapture::Ordinary); };
+            let keys = Self::idle_reclaim_envelope_keys(root, keyspace);
+            #[cfg(target_os = "linux")]
+            let slots = if hosted {
+                self.store.pool().prepare_hosted_reclaim_slots(keys, crate::root_authentication_wire::MANIFEST_INLINE_BYTES)?
+            } else { self.store.pool().prepare_current_member_metadata_pair(keys)? };
+            #[cfg(not(target_os = "linux"))]
+            let slots = self.store.pool().prepare_current_member_metadata_pair(keys)?;
+            let Some((births, read)) = slots else {
+                return Ok(if hosted { ReclaimCapture::Wait } else { ReclaimCapture::Ordinary });
+            };
+            ReclaimRequest::Head { root: root.clone(), key: self.filesystem.root_authentication_key, births, read }
+        };
+        Ok(ReclaimCapture::Ready(ReclaimObservation { dataset, generation, cursor: Arc::clone(&plan.identity), keyspace, input }))
     }
 
     fn idle_reclaim_envelope_keys(root: &CommittedRootSummary, space: FilesystemObjectKeyspace) -> [ObjectKey; 2] {
         [space.transaction_superblock(root.transaction_id), space.transaction_manifest(root.transaction_id)]
     }
 
-    fn idle_reclaim_envelope_current(
-        &self, generation: u64, cursor: &Arc<()>, root: &CommittedRootSummary, keyspace: FilesystemObjectKeyspace,
-        births: [RawReceiptIdentity; 2],
-    ) -> bool {
-        self.store.generation() == generation && self.object_keyspace() == keyspace
-            && !self.store.publication_requires_reopen() && self.has_idle_reclaim_work()
-            && self.filesystem.idle_reclaim_preparation.as_ref().is_some_and(|p| {
-                p.pool_generation == generation && Arc::ptr_eq(&p.identity, cursor) && p.current_walk.is_none()
-                    && p.roots.as_slice().first() == Some(root)
-            })
-            && Self::idle_reclaim_envelope_keys(root, keyspace).into_iter().zip(births).all(|(key, birth)| {
-                self.store.pool().raw_receipt_identity(DeviceIoClass::Metadata, key) == Some(birth)
-            })
+    fn discard_idle_reclaim_protection(&mut self, error: &FileSystemError) {
+        self.filesystem.idle_reclaim_preparation = None;
+        self.filesystem.idle_reclaim_evidence.clear();
+        self.filesystem.idle_reclaim_turn_owed = false;
+        eprintln!("background-reclaim: root protection is uncertain; keeping obligations pending: {error}");
     }
 
     fn ensure_idle_reclaim_preparation(&mut self, pool_generation: u64) -> Result<()> {
@@ -10896,6 +11512,10 @@ impl PoolDatasetOwner {
             && visits < max_visits
             && start.elapsed() < max_check_time
         {
+            // The final entry can exhaust a page in mid-turn. Leave the
+            // next physical request to the same detached capture boundary.
+            #[cfg(target_os = "linux")]
+            if visits != 0 && self.member_service.is_some() && walk.request_page().is_some() { break; }
             match walk.advance(
                 self.store.pool(),
                 &mut plan.keys,
@@ -10938,6 +11558,15 @@ impl PoolDatasetOwner {
         )
     }
 
+    fn can_batch_close_reclaim(&self) -> Result<bool> {
+        if self.object_keyspace().dataset_id() != tidefs_pool_runtime::ROOT_DATASET_ID
+            || self.filesystem.dedup_enabled || !self.store.can_protect_ordinary_root()
+        { return Ok(false); }
+        let queue = self.filesystem.reclaim_queue.lock().unwrap();
+        Ok(!queue.is_empty() && queue.encoded_len() <= 64 * 1024
+            && self.pending_reclaim_queue(&queue)?.is_none())
+    }
+
     fn drain_local_reclaim_queue_with_limit(
         &mut self,
         limit: usize,
@@ -10961,14 +11590,9 @@ impl PoolDatasetOwner {
         if self.filesystem.reclaim_queue.lock().unwrap().is_empty() {
             return Ok(ReclaimDrainStats { entries_drained: 0 });
         }
-        let close_batch = closing_clean
-            && self.object_keyspace().dataset_id() == tidefs_pool_runtime::ROOT_DATASET_ID
-            && !self.filesystem.dedup_enabled
-            && self.store.can_protect_ordinary_root()
-            && self.filesystem.reclaim_queue.lock().unwrap().encoded_len() <= 64 * 1024
-            && self.pending_reclaim_queue_publication()?.is_none();
+        let close_batch = closing_clean && self.can_batch_close_reclaim()?;
         if !close_batch {
-            if matches!(handoff, ReclaimHandoff::Maintenance)
+            if matches!(handoff, ReclaimHandoff::Maintenance | ReclaimHandoff::Emergency)
                 && self.store.raw_reclaim_requires_funding()
             {
                 if !self.sync_reclaim_before_handoff()? {
@@ -10979,41 +11603,33 @@ impl PoolDatasetOwner {
             }
         }
 
-        let batch = self.peek_reclaim_batch(limit, rotate);
-        self.drain_persisted_reclaim_queue(batch, rotate, idle_protection, close_batch)
+        let batch = self.peek_reclaim_batch(limit, limit.min(LOCAL_RECLAIM_BATCH), rotate);
+        self.drain_persisted_reclaim_queue(batch, rotate, idle_protection, close_batch, matches!(handoff, ReclaimHandoff::Emergency))
     }
 
     fn drain_idle_queue(
         &mut self,
-        batch: Vec<(ReclaimObjectKey, ReclaimQueueEntry)>,
+        batch: ReclaimQueuePeek,
         keys: &HashSet<ObjectKey>,
     ) -> Result<ReclaimDrainStats> {
         self.ensure_mutation_allowed("drain mounted reclaim queue")?;
         if !self.sync_reclaim_before_handoff()? {
             return Ok(ReclaimDrainStats { entries_drained: 0 });
         }
-        self.drain_persisted_reclaim_queue(batch, true, Some(keys), false)
+        self.drain_persisted_reclaim_queue(batch, true, Some(keys), false, false)
     }
 
     fn sync_reclaim_before_handoff(&mut self) -> Result<bool> {
-        if let Some(pending) = self.pending_reclaim_queue_publication()? {
-            let keyspace = self.object_keyspace();
-            if let Err(error) = pending.persist(&mut self.store, keyspace) {
-                // Keep both queues and start no handoff on a clean refusal.
-                if pending.refused_before_write(&self.store, &error) {
-                    return Ok(false);
-                }
-                if self.store.publication_requires_reopen() {
-                    self.arm_mutation_reopen_fence();
-                }
-                return Err(error);
-            }
-        }
-        self.store.pool_mut().sync_all()?;
-        Ok(true)
+        Ok(self.commit_local_reclaim_queue(None, true, true)?.is_some())
     }
 
-    fn peek_reclaim_batch(&self, limit: usize, rotate: bool) -> Vec<(ReclaimObjectKey, ReclaimQueueEntry)> {
+    fn advance_mounted_reclaim_cursor(&mut self, batch: &ReclaimQueuePeek) {
+        if let Some(last) = batch.last_visited {
+            self.filesystem.mounted_reclaim_cursor = Some(last);
+        }
+    }
+
+    fn peek_reclaim_batch(&self, limit: usize, max_visits: usize, rotate: bool) -> ReclaimQueuePeek {
         let queue = self.filesystem.reclaim_queue.lock().unwrap();
         let limit = limit.min(LOCAL_RECLAIM_BATCH);
         let after = if rotate { self.filesystem.mounted_reclaim_cursor.as_ref() } else { None };
@@ -11022,25 +11638,25 @@ impl PoolDatasetOwner {
         let ordinary = |entry: &ReclaimQueueEntry| {
             entry.is_decrement() && entry.family != ReclaimQueueFamily::FilesystemMetadata
         };
-        let batch = queue.dequeue_batch_matching(after, limit, ordinary);
-        if after.is_some() && batch.is_empty() {
-            return queue.dequeue_batch_matching(None, limit, ordinary);
-        }
-        batch
+        // Explicit non-rotating drains retain their head-first matching
+        // contract. Only rotating maintenance advances the visit cursor.
+        queue.peek_matching(after, limit, if rotate { max_visits } else { usize::MAX }, rotate, ordinary)
     }
 
     fn drain_persisted_reclaim_queue(
         &mut self,
-        batch: Vec<(ReclaimObjectKey, ReclaimQueueEntry)>,
+        batch: ReclaimQueuePeek,
         rotate: bool,
         idle_protection: Option<&HashSet<ObjectKey>>,
         close_batch: bool,
+        strict: bool,
     ) -> Result<ReclaimDrainStats> {
         if rotate {
             // Mounted slices share a cursor so protected keys near the head
             // cannot indefinitely hide eligible keys later in the queue.
-            self.filesystem.mounted_reclaim_cursor = batch.last().map(|(key, _)| *key);
+            self.advance_mounted_reclaim_cursor(&batch);
         }
+        let batch = batch.entries;
         if batch.is_empty() {
             // Metadata decrements are handled by checkpoint retirement;
             // non-decrements are not deletion requests in either path.
@@ -11063,6 +11679,7 @@ impl PoolDatasetOwner {
             };
             synchronous_protection = match result {
                 Ok(keys) => keys,
+                Err(error) if strict => return Err(error),
                 Err(error) => {
                     eprintln!("background-services: root reclaim protection is uncertain; keeping local entries pending: {error}");
                     return Ok(ReclaimDrainStats { entries_drained: 0 });
@@ -11110,7 +11727,7 @@ impl PoolDatasetOwner {
                 }, |bytes| !encoding::is_dedup_redirect(bytes))? {
                     break;
                 }
-                *queue = next;
+                *queue = reclaim_persistence::selected(&self.store, keyspace, next);
                 drained += keys.len();
             }
             return Ok(ReclaimDrainStats { entries_drained: drained });
@@ -11142,6 +11759,7 @@ impl PoolDatasetOwner {
                         self.arm_mutation_reopen_fence();
                         return Err(error.into());
                     }
+                    Err(error) if strict => return Err(error.into()),
                     Err(_) => {}
                 }
             }
@@ -11176,6 +11794,7 @@ impl PoolDatasetOwner {
                     strict_preflight.insert(local_key, StrictReclaimPreflight::Absent);
                     continue;
                 }
+                Err(error) if strict => return Err(error.into()),
                 Err(_) => continue,
             };
 
@@ -11193,8 +11812,10 @@ impl PoolDatasetOwner {
                 continue;
             }
 
-            let Ok(canonical_key) = crate::encoding::decode_dedup_redirect(&payload) else {
-                continue;
+            let canonical_key = match crate::encoding::decode_dedup_redirect(&payload) {
+                Ok(key) => key,
+                Err(error) if strict => return Err(error.into()),
+                Err(_) => continue,
             };
             let canonical_payload = match self
                 .store
@@ -11202,13 +11823,22 @@ impl PoolDatasetOwner {
                 .get_with_current_receipt(DeviceIoClass::Data, keyspace.scope(canonical_key))
             {
                 Ok(Some((payload, _receipt))) => payload,
+                Ok(None) if strict => return Err(FileSystemError::CorruptState {
+                    reason: "emergency reclaim redirect has no canonical content",
+                }),
+                Err(error) if strict => return Err(error.into()),
                 Ok(None) | Err(_) => continue,
             };
-            let Ok(chunk) = crate::encoding::decode_content_chunk(&canonical_payload) else {
-                continue;
+            let chunk = match crate::encoding::decode_content_chunk(&canonical_payload) {
+                Ok(chunk) => chunk,
+                Err(error) if strict => return Err(error.into()),
+                Err(_) => continue,
             };
             let fingerprint = crate::encoding::compute_content_fingerprint(&chunk.bytes);
             if crate::object_keys::content_dedup_object_key(&fingerprint) != canonical_key {
+                if strict {
+                    return Err(FileSystemError::CorruptState { reason: "emergency reclaim redirect has different canonical content" });
+                }
                 continue;
             }
             strict_preflight.insert(
@@ -11236,8 +11866,10 @@ impl PoolDatasetOwner {
                     continue;
                 }
 
-                if !matches!(self.store.pool_mut().delete_unreachable_data(local_key), Ok(true)) {
-                    continue;
+                match self.store.pool_mut().delete_unreachable_data(local_key) {
+                    Ok(true) => (),
+                    Err(error) if strict => return Err(error.into()),
+                    _ => continue,
                 }
                 completed_keys.insert(*object_key);
                 performed_logical_handoff = true;
@@ -11252,14 +11884,12 @@ impl PoolDatasetOwner {
                 let mut canonical_reclaim_key = None;
                 if let StrictReclaimPreflight::DedupRedirect(fingerprint) = preflight {
                     let store = self.store.pool_mut().raw_primary_store_mut();
-                    let Ok(reclaim_canonical) =
-                        crate::dedup_refcount::DedupRefCount::decrement_in_keyspace(
-                            store,
-                            fingerprint,
-                            keyspace,
-                        )
-                    else {
-                        continue;
+                    let reclaim_canonical = match crate::dedup_refcount::DedupRefCount::decrement_in_keyspace(
+                        store, fingerprint, keyspace,
+                    ) {
+                        Ok(reclaim) => reclaim,
+                        Err(error) if strict => return Err(error.into()),
+                        Err(_) => continue,
                     };
                     if reclaim_canonical {
                         canonical_reclaim_key = Some(keyspace.content_dedup(fingerprint));
@@ -11317,77 +11947,7 @@ impl PoolDatasetOwner {
         completed: &BTreeSet<ReclaimObjectKey>,
         mounted: bool,
     ) -> Result<bool> {
-        let invalid_queue = |_| FileSystemError::CorruptState {
-            reason: "mounted filesystem reclaim queue failed to rebuild after handoff",
-        };
-        let keyspace = self.object_keyspace();
-        let queue = Arc::clone(&self.filesystem.reclaim_queue);
-        let mut current = queue.lock().unwrap();
-        // A completed object handoff does not select persistent queue removal.
-        // Keep the live predecessor until the replacement passes its barrier.
-        let next = current
-            .prepare_delete_batch(completed)
-            .map_err(invalid_queue)?;
-        let candidate = next.as_ref().map_or(&*current, |(queue, _)| queue);
-        let publication = if mounted
-            && !self.store.raw_reclaim_requires_funding()
-            && self.store.pool().has_single_raw_checkpoint_inventory()
-            && current.encoded_len() <= reclaim_persistence::INLINE_BYTES
-            && self
-                .store
-                .filesystem_reclaim_index(keyspace.dataset_id())?
-                .is_none()
-        {
-            if let Some((key, bytes)) =
-                pending_legacy_filesystem_reclaim_queue(self.store.pool(), keyspace, candidate)?
-            {
-                let mut preflight_refused = false;
-                match self.store.pool_mut().put_inline_reclaim_with_preflight(
-                    key,
-                    &bytes,
-                    &mut preflight_refused,
-                ) {
-                    Err(tidefs_local_object_store::StoreError::NoSpace) if preflight_refused => {
-                        return Ok(false);
-                    }
-                    result => result.map(|()| true).map_err(FileSystemError::from),
-                }
-            } else {
-                Ok(false)
-            }
-        } else if let Some(pending) = self.pending_reclaim_queue(candidate)? {
-            match pending.persist(&mut self.store, keyspace) {
-                Err(error) if mounted && pending.refused_before_write(&self.store, &error) => {
-                    return Ok(false);
-                }
-                result => result.map(|()| true),
-            }
-        } else {
-            Ok(false)
-        };
-        let changed = match publication {
-            Ok(changed) => changed,
-            Err(error) => {
-                drop(current);
-                if self.store.publication_requires_reopen() {
-                    self.arm_mutation_reopen_fence();
-                }
-                return Err(error);
-            }
-        };
-        if let Err(error) = self.store.pool_mut().sync_all() {
-            drop(current);
-            // A write may already have selected the replacement. Do not retry
-            // from either live queue until recovery has resolved authority.
-            if changed || self.store.publication_requires_reopen() {
-                self.arm_mutation_reopen_fence();
-            }
-            return Err(error.into());
-        }
-        if let Some((next, _)) = next {
-            *current = next;
-        }
-        Ok(true)
+        Ok(self.commit_local_reclaim_queue(Some(completed), mounted, true)?.is_some())
     }
 
     /// Build a deferred extent trim plan for a content rewrite.
@@ -11972,12 +12532,43 @@ impl PoolDatasetOwner {
         self.tick_background_services_with_reclaim(LOCAL_RECLAIM_BATCH, false)
     }
 
-    fn tick_background_services_with_reclaim(
-        &mut self,
-        mut reclaim_limit: usize,
-        bounded: bool,
+    fn tick_background_services_with_reclaim(&mut self, reclaim_limit: usize, bounded: bool) -> Result<()> {
+        self.run_mounted_services(reclaim_limit, bounded, ReclaimHandoff::Maintenance)
+    }
+
+    fn run_mounted_services(
+        &mut self, reclaim_limit: usize, bounded: bool, handoff: ReclaimHandoff,
     ) -> Result<()> {
         self.ensure_mutation_allowed("run background mutation services")?;
+        // A private unlink can be visible while the predecessor still
+        // owns the data. Neither a trim promotion nor a queue-only root
+        // can take over its undo. A soft tick can still service repair.
+        if self.filesystem.mutation_delta.is_none() {
+            self.service_selected_queue(reclaim_limit, bounded, handoff)?;
+        } else if !matches!(handoff, ReclaimHandoff::Maintenance) {
+            return Err(FileSystemError::DirtyAdmissionDeferred);
+        }
+
+        // --- Duty 3: dispatch pending scrub-triggered repairs ---
+        // The background scrubber sets scrub_corruption_detected when it finds
+        // on-disk corruption.  Duty 3 picks up that signal, re-scrubs through
+        // the live store, schedules prioritized repairs, and dispatches them
+        // without blocking foreground I/O beyond a single tick.
+        #[cfg(feature = "distributed-repair")]
+        if let Some(flag) = self.filesystem.scrub_corruption_detected.as_ref().cloned() {
+            if self.filesystem.recovery_policy.allows_repair_writeback() && flag.swap(false, Ordering::SeqCst) {
+                if let Err(error) = self.repair_cycle() {
+                    flag.store(true, Ordering::Release);
+                    return Err(error);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn service_selected_queue(
+        &mut self, mut reclaim_limit: usize, bounded: bool, handoff: ReclaimHandoff,
+    ) -> Result<()> {
         // Process deferred rewrite extent trims: promote old extent keys to
         // the reclaim queue once their replacement receipt is durable.
         // INTENT: rewrite-path extent trimming with receipt durability gating (issue #377)
@@ -12021,24 +12612,8 @@ impl PoolDatasetOwner {
                 self.idle_reclaim,
                 protection.as_ref(),
                 false,
-                ReclaimHandoff::Maintenance,
+                handoff,
             )?;
-        }
-
-        // --- Duty 3: dispatch pending scrub-triggered repairs ---
-        // The background scrubber sets scrub_corruption_detected when it finds
-        // on-disk corruption.  Duty 3 picks up that signal, re-scrubs through
-        // the live store, schedules prioritized repairs, and dispatches them
-        // without blocking foreground I/O beyond a single tick.
-        #[cfg(feature = "distributed-repair")]
-        if let Some(ref flag) = self.filesystem.scrub_corruption_detected {
-            if flag.swap(false, Ordering::SeqCst) {
-                if self.filesystem.recovery_policy.allows_repair_writeback() {
-                    if let Err(e) = self.repair_cycle() {
-                        eprintln!("background-services: repair cycle from scrub flag failed: {e}");
-                    }
-                }
-            }
         }
         Ok(())
     }
@@ -12815,28 +13390,92 @@ impl PoolDatasetOwner {
         Ok(true)
     }
 
+    #[cfg(target_os = "linux")]
+    fn departing_work_is_clean(&self) -> Result<bool> {
+        Ok(self.filesystem.departing_orphans.lock().unwrap().is_empty()
+            && !self.store.file_dependencies().owes_file_drain(self.filesystem.mounted_dataset_id)
+            && self.mounted_mutation_quiescence_failure_with::<true>().is_none()
+            && !self.repair_service_due()
+            && self.filesystem.deferred_rewrite_trims.is_empty()
+            && self.pending_reclaim_queue_publication()?.is_none())
+    }
+
+    /// With ingress stopped and the final physical turn held, settle the
+    /// exact last-release candidates, mounted group and queue before detach.
+    /// A refused bounded batch keeps the remaining work with this engine.
+    #[cfg(target_os = "linux")]
+    fn finish_departing_file_work(&mut self) -> Result<()> {
+        const ORPHAN_BATCH: usize = 64;
+        self.filesystem.carrier_settled = false;
+        self.ensure_mutation_allowed("settle departing filesystem work")?;
+        let debt = Arc::clone(&self.filesystem.departing_orphans);
+        let candidates: Vec<_> = debt.lock().unwrap().iter().take(ORPHAN_BATCH).copied().collect();
+        if !self.store.pool().has_data_placement_width()? {
+            let unsupported = || FileSystemError::Unsupported {
+                operation: "settle underwidth departing filesystem",
+                reason: "unsettled filesystem work requires the configured redundancy width",
+            };
+            if self.mounted_mutation_quiescence_failure().is_some() { return Err(unsupported()); }
+            for &inode in &candidates {
+                match self.inode(inode) {
+                    Ok(row) if row.nlink == 0 => return Err(unsupported()),
+                    Ok(_) | Err(FileSystemError::NotFound { .. }) => (),
+                    Err(error) => return Err(error),
+                }
+            }
+            self.sync_retaining_reclaim_queue()?;
+        } else if self.departing_work_is_clean()? {
+            // There is no open group to publish. A synthetic commit would
+            // consume already durable queue rows even during a clean detach
+            // with no retirement duty. The final barrier is still mandatory.
+            self.finish_mounted_sync()?;
+        } else {
+            if !candidates.is_empty() && self.current_group_owes_close() {
+                // A forced group owns its earlier cut; no orphan edit may
+                // be charged to it after this obligation has been raised.
+                self.do_commit()?;
+            }
+            for &inode in &candidates { self.stage_orphan_finalization(inode)?; }
+            self.do_commit()?;
+            // A clean filesystem checkpoint may not have selected a root.
+            // Independently nominated retirement must nevertheless survive.
+            self.commit_local_reclaim_queue(None, false, false)?;
+            self.finish_mounted_sync()?;
+        }
+        self.filesystem.sync_gate.notify_synced();
+        let mut debt = debt.lock().unwrap();
+        for inode in candidates { debt.remove(&inode); }
+        self.filesystem.carrier_settled = true;
+        if debt.is_empty() { Ok(()) } else { Err(FileSystemError::DirtyAdmissionDeferred) }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn retire_departing_writeback_ranges(&mut self) -> Result<()> {
+        // The departed adapter no longer owns these mirrors. Retire only
+        // ranges whose member barrier succeeded; never erase an active range.
+        let tracker = &self.filesystem.writeback_range_tracker;
+        let mut tracker = tracker.lock().unwrap();
+        let ranges = tracker.collect_dirty_ranges();
+        for (inode, ranges) in ranges {
+            for range in ranges {
+                tracker.clear_range(inode, range.offset, range.length);
+            }
+        }
+        if tracker.dirty_inode_count() != 0 {
+            drop(tracker);
+            self.arm_mutation_reopen_fence();
+            return Err(FileSystemError::CorruptState { reason: "departing adapter retains pending writeback" });
+        }
+        drop(tracker);
+        Ok(())
+    }
+
     /// Return the joined root carrier's inode ARC and buffered manifest credit.
     /// Call only after joining that carrier and finishing its final drain.
     pub fn release_joined_root_caches(&self) {
         debug_assert_eq!(self.mounted_dataset_id(), ROOT_DATASET_ID);
         self.filesystem.inode_cache.borrow_mut().clear();
         self.buffered_read_manifest.borrow_mut().release_dataset(DatasetId::from_bytes(ROOT_DATASET_ID));
-    }
-
-    /// Drain the joined root carrier without closing its shared Pool owner.
-    /// A clean underwidth owner can sync already selected state, but must
-    /// neither commit dirty state nor drain reclaim without the required width.
-    pub fn drain_joined_root_carrier(&mut self) -> Result<()> {
-        if self.store.pool().has_data_placement_width()? {
-            return self.fsync_all();
-        }
-        if let Some(reason) = self.mounted_mutation_quiescence_failure() {
-            return Err(FileSystemError::Unsupported {
-                operation: "drain underwidth root filesystem",
-                reason,
-            });
-        }
-        self.sync_retaining_reclaim_queue()
     }
 
     fn sync_retaining_reclaim_queue(&mut self) -> Result<()> {
@@ -12914,7 +13553,7 @@ impl PoolDatasetOwner {
         self.ensure_mutation_allowed(operation)?;
         #[cfg(target_os = "linux")]
         if self.member_service.as_ref().is_some_and(|host| {
-            host.installing() || host.checkpoint_active() || host.commit_requested()
+            host.transactions().installing() || host.transactions().checkpoint_active() || host.transactions().commit_requested()
         }) || self.filesystem.forced_group.is_some() {
             return Err(FileSystemError::DirtyAdmissionDeferred);
         }
@@ -13087,17 +13726,14 @@ impl PoolDatasetOwner {
             .ok_or(FileSystemError::CorruptState {
                 reason: "committed dataset catalog is unavailable",
             })?;
-        let (_, restored) = self.snapshot_rollback_state(name, &catalog)?;
+        let (_, mut restored) = self.load_snapshot_rollback_state(name)?;
+        self.apply_snapshot_rollback_limits(&mut restored, &catalog)?;
         self.store.check_restored_file_reservations_fit(
             self.object_keyspace().dataset_id(), restored.space_accounting.counters().reserved_bytes,
         ).map_err(|error| self.map_physical_capacity_error(error))
     }
 
-    fn snapshot_rollback_state(
-        &self,
-        name: &str,
-        catalog: &DatasetCatalog,
-    ) -> Result<(SnapshotRecord, FileSystemState)> {
+    fn load_snapshot_rollback_state(&self, name: &str) -> Result<(SnapshotRecord, FileSystemState)> {
         self.ensure_snapshot_authority_consistent()?;
         let name = snapshot_name_bytes(name)?;
         let snapshot = self
@@ -13128,6 +13764,10 @@ impl PoolDatasetOwner {
             });
         }
         omit_captured_orphans(&mut restored, captured_data)?;
+        Ok((snapshot, restored))
+    }
+
+    fn apply_snapshot_rollback_limits(&self, restored: &mut FileSystemState, catalog: &DatasetCatalog) -> Result<()> {
         let path = self.mounted_dataset_path();
         let quota = mounted_space_quota_from_catalog(catalog, path)?.unwrap_or(0);
         let current = self.filesystem.state.space_accounting.counters();
@@ -13147,7 +13787,7 @@ impl PoolDatasetOwner {
         }
         restored.space_accounting.set_quota(quota);
         restored.space_accounting.set_slop(current.slop_bytes);
-        Ok((snapshot, restored))
+        Ok(())
     }
 
     pub fn rollback_to_snapshot(
@@ -13156,28 +13796,46 @@ impl PoolDatasetOwner {
     ) -> Result<SnapshotRollbackReport> {
         const OPERATION: &str = "rollback mounted filesystem to snapshot";
         self.ensure_snapshot_cut(OPERATION)?;
-        // A staged catalog edit cannot authorize replacing the selected root.
-        let catalog = self
-            .store
-            .committed_dataset_catalog()
-            .snapshot()
-            .ok_or(FileSystemError::CorruptState {
-                reason: "committed dataset catalog is unavailable",
-            })?;
-        if mounted_access_readonly_from_catalog(&catalog, self.mounted_dataset_path())? {
-            return Err(FileSystemError::Unsupported {
-                operation: OPERATION,
-                reason: "filesystem is read-only",
-            });
+        let settle = self.mounted_mutation_quiescence_failure().is_some();
+        if settle && (!self.filesystem.auto_commit || self.filesystem.in_transaction
+            || self.filesystem.mutation_delta.is_none())
+        {
+            return Err(FileSystemError::DirtyAdmissionDeferred);
         }
-        let (snapshot, mut restored) = self.snapshot_rollback_state(name.as_ref(), &catalog)?;
-        let previous_state = self.filesystem.state.clone();
+        // A staged catalog edit cannot authorize replacing the selected root.
+        let writable_catalog = |owner: &Self| -> Result<Arc<DatasetCatalog>> {
+            let catalog = owner.store.committed_dataset_catalog().snapshot().ok_or(
+                FileSystemError::CorruptState { reason: "committed dataset catalog is unavailable" },
+            )?;
+            if mounted_access_readonly_from_catalog(&catalog, owner.mounted_dataset_path())? {
+                return Err(FileSystemError::Unsupported { operation: OPERATION, reason: "filesystem is read-only" });
+            }
+            Ok(catalog)
+        };
+        let mut catalog = writable_catalog(self)?;
+        let (snapshot, mut restored) = self.load_snapshot_rollback_state(name.as_ref())?;
+        if settle {
+            // Buffered auto-commit writes are already admitted. Select them
+            // with their own ordinary commit, never through rollback's undo.
+            // In particular, do not use force_commit's abort-on-error path.
+            self.do_commit()?;
+            self.finish_mounted_sync()?;
+            self.ensure_snapshot_cut(OPERATION)?;
+            catalog = writable_catalog(self)?;
+        }
+        if self.mounted_mutation_quiescence_failure().is_some()
+            || !self.filesystem.buffered_space.is_empty() || self.filesystem.staged_checkpoint.is_some()
+        {
+            return Err(FileSystemError::DirtyAdmissionDeferred);
+        }
+        self.apply_snapshot_rollback_limits(&mut restored, &catalog)?;
         let allocator = allocator_from_committed_extents(&restored)?;
         let reserved = restored.space_accounting.counters().reserved_bytes;
         let held = self.store.filesystem_reserved_bytes(self.object_keyspace().dataset_id());
         if reserved > held {
             self.check_unwritten_growth(held, reserved - held)?;
         }
+        let previous_state = &self.filesystem.state;
         restored.space_accounting.set_domain(previous_state.space_accounting.domain_id());
         restored.snapshots = previous_state.snapshots.clone();
         restored.set_inode_authority_next_inode_id(
@@ -13199,20 +13857,16 @@ impl PoolDatasetOwner {
             snapshot_catalog_entries: restored.snapshots.len(),
             production_fsck_required: false,
         };
+        let recorded = self.filesystem.mutation_recorded_commit_group_write;
         self.begin_mutation(OPERATION)?;
-        self.snapshot_write_buffers_for_rollback();
         self.filesystem.inode_cache.borrow_mut().clear();
         self.filesystem
             .authenticated_content_allocation_cache
             .invalidate();
-        self.filesystem.state = restored;
+        let previous_state = std::mem::replace(&mut self.filesystem.state, restored);
         self.filesystem.retain_allocator_for_whole_edit();
         self.filesystem.extent_allocator = Arc::new(allocator);
         self.filesystem.dataset_capacity = restored_capacity;
-        // Clear stale write buffers so queued overwrites do not corrupt the restored state.
-        self.filesystem.write_buffers.clear();
-        self.filesystem.buffered_space.clear();
-        self.filesystem.buffered_write_base_records.clear();
         // The replacement carries no open-unlinked inodes. Queue marker
         // checks explicitly rather than waiting for last close or a scheduler
         // scan. Only commit completion can retire them, and it rechecks the
@@ -13223,13 +13877,14 @@ impl PoolDatasetOwner {
             .lock()
             .unwrap()
             .collect_inode_ids();
-        self.filesystem
-            .pending_orphan_deletions
-            .lock()
-            .unwrap()
-            .extend(marker_ids);
+        let old_orphan_count = {
+            let mut pending = self.filesystem.pending_orphan_deletions.lock().unwrap();
+            let len = pending.len();
+            pending.extend(marker_ids);
+            len
+        };
         self.mark_all_state_dirty();
-        self.commit_state_replacement(previous_state, report)
+        self.commit_state_replacement(previous_state, recorded, old_orphan_count, report)
     }
 
     #[cfg(feature = "replication-io")]
@@ -14790,6 +15445,7 @@ impl PoolDatasetOwner {
     }
 
     fn finalize_write_buffer(&mut self, inode_id: InodeId, buffer: &WriteBuffer) {
+        self.filesystem.dirty_set.record_materialized(inode_id);
         for (offset, data) in buffer.segments() {
             // Finalize PendingData extents with the real BLAKE3 content
             // checksum and current commit-group provenance.
@@ -16027,39 +16683,11 @@ impl PoolDatasetOwner {
                 },
             );
         }
-        let mut bytes = vec![0u8; read_len];
-
-        let base_record = self.committed_record_for_buffered_read(inode_id, record);
-        if offset < base_record.size {
-            let base_len_u64 = base_record.size.saturating_sub(offset).min(available);
-            let base_len =
-                usize::try_from(base_len_u64).map_err(|_| FileSystemError::SizeOverflow {
-                    requested: base_len_u64,
-                })?;
-            if base_len > 0 {
-                let base =
-                    self.read_committed_content_range(inode_id, &base_record, offset, base_len)?;
-                if base.len() > base_len {
-                    return Err(FileSystemError::CorruptState {
-                        reason: "object-store read exceeded requested overlay base range",
-                    });
-                }
-                bytes[..base.len()].copy_from_slice(&base);
-            }
-        }
-
-        let overlay_hit = wb.overlay_range(offset, &mut bytes);
-        // A buffered write advances the live inode's content identity before
-        // writeback materializes that version.  When the requested range does
-        // not intersect buffered bytes, the data copied above still came from
-        // the saved Pool-readable base and must not be discarded in favour of
-        // a second read through the pending live version.
-        if !overlay_hit
-            && effective_size == base_record.size
-            && record.data_version == base_record.data_version
-        {
-            return Ok(None);
-        }
+        let base = self.committed_record_for_buffered_read(inode_id, record);
+        let base_len = base.size.saturating_sub(offset).min(available) as usize;
+        let mut bytes = vec![0; read_len];
+        self.read_masked_predecessor(inode_id, &base, offset, &mut bytes[..base_len], wb)?;
+        wb.overlay_range(offset, &mut bytes);
         Ok(Some(bytes))
     }
 
@@ -16129,7 +16757,9 @@ impl PoolDatasetOwner {
     // limits require neither the selector nor a new publication ticket.
     fn installing_member_batch(&self) -> bool {
         #[cfg(target_os = "linux")]
-        if let Some(host) = &self.member_service { return host.installing() || self.selecting.is_some(); }
+        if let Some(host) = &self.member_service {
+            return host.transactions().installing() || self.selecting.is_some() || matches!(&self.file_drain_ticket, Some(FileDrainAccess::Buffer { .. } | FileDrainAccess::VolumePeer(_)));
+        }
         false
     }
 
@@ -16267,7 +16897,7 @@ impl PoolDatasetOwner {
     ) -> Result<()> {
         if end <= live.size
             || self.filesystem.allocator_policy.content_capacity_bytes == u64::MAX
-            || !self.filesystem.state.snapshots.values().any(snapshot::snapshot_record_retains_data)
+            || !self.filesystem.state.snapshots.retains_data()
         {
             return Ok(());
         }
@@ -16314,9 +16944,9 @@ impl PoolDatasetOwner {
         retained: Option<RetainedPatchManifest>,
     ) -> Result<InodeRecord> {
         let bytes = input.bytes();
-        self.ensure_mutation_allowed("write mounted file by inode")?;
+        self.ensure_file_data_edit(inode_id, "write mounted file by inode")?;
         #[cfg(target_os = "linux")]
-        if self.current_group_owes_close() || self.member_service.as_ref().is_some_and(|host| host.commit_requested()) {
+        if self.current_group_owes_close() || self.member_service.as_ref().is_some_and(|host| host.transactions().commit_requested()) {
             return Err(FileSystemError::DirtyAdmissionDeferred);
         }
         let initial_record = self.inode(inode_id)?.clone();
@@ -16441,13 +17071,14 @@ impl PoolDatasetOwner {
             let committed_record = self.committed_inode_record(inode_id)?;
             let write_space_delta = self.data_write_space_delta(inode_id, &[(offset, bytes_len)])?;
             #[cfg(target_os = "linux")]
-            if self.selecting.is_some() {
+            if self.selecting.is_some() || matches!(&self.file_drain_ticket, Some(FileDrainAccess::Buffer { .. } | FileDrainAccess::VolumePeer(_))) {
                 // The shared ingress rechecked the frozen IDs, mode,
                 // complete coverage and funding under this owner. Only DATA
                 // (or a fully covered repeat) can give zero space delta.
                 // No manifest is needed to net the unique dirty bytes.
                 if !write_space_delta.is_zero() || delta_bytes != 0 || end > committed_record.size
                     || committed_record.size != new_size || self.crosses_buffer_limit(inode_id, physical_admit_bytes)
+                    || !self.dirty_growth_fits(inode_id, physical_admit_bytes, dirty_ops)
                 {
                     return Err(FileSystemError::DirtyAdmissionDeferred);
                 }
@@ -16533,7 +17164,8 @@ impl PoolDatasetOwner {
         // same commit boundary.
         let mutation_was_active = self.filesystem.mutation_delta.is_some();
         let mutation_had_commit_group_write = self.filesystem.mutation_recorded_commit_group_write;
-        self.begin_tracked_mutation("write mounted file data")?;
+        self.ensure_file_data_edit(inode_id, "write mounted file data")?;
+        self.capture_tracked_mutation();
         if physical_admit_bytes > 0 {
             let reservation_error = {
                 match self
@@ -16574,13 +17206,36 @@ impl PoolDatasetOwner {
             .get(&inode_id)
             .map(|c| (c.claim.reserved_bytes(), c.grain));
         let admitted = self.reserve_buffered_write(inode_id, price);
+        let resized = admitted.is_ok();
         // Acquire a write-admission permit before dirty bytes enter
         // any tracked buffer.  The permit conserves dirty-byte and
         // dirty-op budget until the commit group SYNC releases it.
-        if let Err(err) =
-            admitted.and_then(|_| self.try_admit_write(inode_id, physical_admit_bytes, dirty_ops))
-        {
-            self.restore_buffered_claim(inode_id, previous_claim);
+        let funded = admitted.and_then(|_| self.try_admit_write(inode_id, physical_admit_bytes, dirty_ops));
+        #[cfg(target_os = "linux")]
+        let funded = funded.and_then(|()| {
+            let Some(FileDrainAccess::Buffer { edit, .. }) = self.file_drain_ticket.as_ref() else { return Ok(()); };
+            // Exactly one fresh overwrite. Register the priced revision
+            // before the range tracker, byte map, versions or timestamps.
+            let file = tidefs_pool_runtime::FileVersion {
+                inode: inode_id.get(), birth: record.generation.get(), base: committed_record.data_version,
+                version: self.filesystem.state.generation.saturating_add(1),
+            };
+            if self.filesystem.buffered_space.get(&inode_id).is_some_and(|row| edit.accept(&self.store, file, &row.claim)) {
+                return Ok(());
+            }
+            let permit = self.filesystem.pending_permits.remove(&inode_id).expect("new dirty permit");
+            if let Err(error) = self.filesystem.write_admission.release(permit) {
+                if let Some(permit) = error.into_permit() { self.filesystem.pending_permits.insert(inode_id, permit); }
+                self.arm_mutation_reopen_fence();
+                return Err(FileSystemError::MutationRequiresReopen { operation: "release disjoint file permit" });
+            }
+            Err(FileSystemError::DirtyAdmissionDeferred)
+        });
+        if let Err(err) = funded {
+            // A refused replacement never touched this claim. Requoting
+            // it could fail for the same transient reason and fence a
+            // healthy import, or assign a new birth to untouched bytes.
+            if resized { self.restore_buffered_claim(inode_id, previous_claim); }
             if mutation_was_active {
                 self.filesystem
                     .dataset_capacity
@@ -16634,7 +17289,7 @@ impl PoolDatasetOwner {
         self.mark_inode_content_dirty(inode_id);
         self.filesystem
             .dirty_set
-            .record_data_write(inode_id, physical_admit_bytes);
+            .record_buffered_write(inode_id, physical_admit_bytes, tick, record.data_version, record.size);
         let _accepted_by_commit_group =
             self.record_mutation_commit_group_write(physical_admit_bytes);
         // PendingData must exist before a threshold-triggered foreground
@@ -18598,8 +19253,13 @@ impl PoolDatasetOwner {
     /// removed from the next committed root; the orphan marker is retired only
     /// after state no longer carries the inode.
     pub(crate) fn finalize_orphan_inode(&mut self, inode_id: InodeId) -> Result<bool> {
+        if !self.stage_orphan_finalization(inode_id)? { return Ok(false); }
+        self.commit_mutation(())?;
+        Ok(true)
+    }
+
+    fn stage_orphan_finalization(&mut self, inode_id: InodeId) -> Result<bool> {
         self.ensure_mutation_allowed("finalize mounted orphan inode")?;
-        self.flush_write_buffer(inode_id)?;
         let record = match self.inode(inode_id) {
             Ok(record) => record,
             Err(FileSystemError::NotFound { .. }) => return Ok(false),
@@ -18608,6 +19268,9 @@ impl PoolDatasetOwner {
         if record.nlink != 0 {
             return Ok(false);
         }
+        self.flush_write_buffer(inode_id)?;
+        // Materialization may replace the version whose payload we retire.
+        let record = self.inode(inode_id)?;
         if record.kind() == NodeKind::Dir {
             let directory = self.filesystem.state.directories.get(&inode_id).ok_or(
                 FileSystemError::CorruptState {
@@ -18640,7 +19303,6 @@ impl PoolDatasetOwner {
         // deletion from do_commit. Last close has no parent-name mutation.
         self.filesystem.state.dirty_inodes.insert(inode_id);
         let _ = self.queue_orphan_marker_retirement(inode_id)?;
-        self.commit_mutation(())?;
         Ok(true)
     }
 
@@ -20359,32 +21021,29 @@ impl PoolDatasetOwner {
     fn commit_state_replacement<T>(
         &mut self,
         previous_state: FileSystemState,
+        recorded: bool,
+        old_orphan_count: usize,
         value: T,
     ) -> Result<T> {
-        self.filesystem.uncommitted_mutation_count = 0;
-        let purpose = if self.filesystem.dedup_enabled {
-            persistence::CheckpointPurpose::Ordinary
-        } else {
-            persistence::CheckpointPurpose::SnapshotRollback
-        };
-        match self.do_commit_with_purpose(purpose) {
+        match self.do_commit_with_purpose(persistence::CheckpointPurpose::SnapshotRollback) {
             Ok(()) => {
                 self.discard_mutation_delta();
                 Ok(value)
             }
             Err(err) => {
-                if matches!(&err, FileSystemError::PublishOutcomeUncertain { .. }) {
-                    if !self.filesystem.mutation_requires_reopen {
-                        self.arm_mutation_reopen_fence();
-                    }
+                if self.mutation_requires_reopen()
+                    || matches!(&err, FileSystemError::PublishOutcomeUncertain { .. })
+                {
+                    self.arm_mutation_reopen_fence();
                     self.discard_mutation_delta();
                 } else if self.filesystem.mutation_delta.is_some() {
-                    // `do_commit` discards the delta once the new root is
-                    // durably published. Restore only while rollback
-                    // authority still exists.
+                    // A clean failure still owns precisely this rollback's
+                    // undo. No marker checks from the failed candidate may
+                    // escape into the next filesystem checkpoint.
                     self.filesystem.state = previous_state;
                     self.rollback_mutation_delta();
-                    self.clear_metalogue_dirty_tracking()?;
+                    self.filesystem.mutation_recorded_commit_group_write = recorded;
+                    self.filesystem.pending_orphan_deletions.lock().unwrap().truncate(old_orphan_count);
                 }
                 Err(err)
             }
@@ -20953,7 +21612,7 @@ impl PoolDatasetOwner {
     fn inode_has_pending_sync_work(&self, inode_id: InodeId) -> bool {
         self.filesystem.state.dirty_content.contains(&inode_id)
             || self.filesystem.state.dirty_inodes.contains(&inode_id)
-            || self.filesystem.dirty_set.dirty_inodes.contains(&inode_id)
+            || self.filesystem.dirty_set.dirty_inodes.contains_key(&inode_id)
             || self
                 .filesystem
                 .intent_log
@@ -20964,7 +21623,7 @@ impl PoolDatasetOwner {
         self.filesystem.state.dirty_dirs.contains(&inode_id)
             || self.filesystem.state.dirty_inodes.contains(&inode_id)
             || self.filesystem.dirty_set.dirty_dirs.contains(&inode_id)
-            || self.filesystem.dirty_set.dirty_inodes.contains(&inode_id)
+            || self.filesystem.dirty_set.dirty_inodes.contains_key(&inode_id)
             || self
                 .filesystem
                 .intent_log
@@ -20977,6 +21636,12 @@ impl PoolDatasetOwner {
             // final barrier cannot be retried through the clean shortcut.
             self.arm_mutation_reopen_fence();
             return Err(error.into());
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(log) = self.filesystem.commit_group.last_commit_log.as_ref() {
+            self.store.file_dependencies().finish_file_drains(
+                self.filesystem.mounted_dataset_id, log.commit_group.0,
+            );
         }
         Ok(())
     }
@@ -21090,6 +21755,7 @@ impl PoolDatasetOwner {
             .fsync_total_ns
             .fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
         if result.is_ok() {
+            self.filesystem.sync_gate.notify_synced();
             self.record_full_local_placement_ack_receipt(
                 LocalAckOperation::Syncfs,
                 LocalAckReceiptTarget::FILESYSTEM,
@@ -21616,10 +22282,13 @@ impl PoolDatasetOwner {
     }
 
     fn settle_mounted_commit(&mut self, attempt: MountedCommitAttempt, result: Result<()>) -> Result<()> {
-        if result.is_err() && !self.filesystem.mutation_requires_reopen {
+        if result.is_err() {
             if attempt.published {
-                // A selected root is not subject to rollback, even if a later readback fails.
-                self.arm_mutation_reopen_fence();
+                // Revoke the undo itself, not just this caller's permission
+                // to use it. A snapshot replacement also owns a whole live
+                // state and must never restore it after the Pool selected.
+                self.discard_mutation_delta();
+                if !self.filesystem.mutation_requires_reopen { self.arm_mutation_reopen_fence(); }
             } else if !self.mutation_requires_reopen() {
                 if let Some(undo) = attempt.replay_undo {
                     undo.restore(&mut self.filesystem.state, Arc::make_mut(&mut self.filesystem.extent_allocator));
@@ -21812,23 +22481,8 @@ impl PoolDatasetOwner {
         // generation owned by logical mutations.
         let transaction_id = if must_persist {
             let previous_root = self.selected_committed_root_summary()?;
-            let transaction_floor = self
-                .filesystem
-                .state
-                .snapshots
-                .values()
-                .filter(|snapshot| snapshot::snapshot_record_retains_data(snapshot))
-                .try_fold(
-                    self.filesystem.state.generation,
-                    |floor, snapshot| -> Result<u64> {
-                        let successor = snapshot.root.transaction_id.checked_add(1).ok_or(
-                            FileSystemError::CorruptState {
-                                reason: "mounted transaction id space is exhausted by retained snapshot roots",
-                            },
-                        )?;
-                        Ok(floor.max(successor))
-                    },
-                )?;
+            let state = &self.filesystem.state;
+            let transaction_floor = state.snapshots.transaction_floor(state.generation)?;
             Some(next_mounted_commit_transaction_id(
                 transaction_floor,
                 &previous_root,
@@ -21877,10 +22531,6 @@ impl PoolDatasetOwner {
             self.sync_extent_allocator_to_state(&mut metadata_edits)?;
             let queue_with_root = canonical_reclaim_evidence_enabled(self.store.pool());
             let checkpoint_retirement = checkpoint_retirement_enabled(self.store.pool());
-            if !queue_with_root && !protect_snapshot_append {
-                // Keep the existing order on paths that cannot couple preflight.
-                self.persist_local_reclaim_queue(false)?;
-            }
             Some(PreparedMountedCheckpoint {
                 transaction_id,
                 metadata_edits,
@@ -21938,7 +22588,7 @@ impl PoolDatasetOwner {
         attempt: &mut MountedCommitAttempt,
         prepared: PreparedMountedCommit,
         purpose: persistence::CheckpointPurpose,
-        #[cfg(target_os = "linux")] turn: Option<&tidefs_local_object_store::host_io::CheckpointTurn>,
+        #[cfg(target_os = "linux")] turn: Option<tidefs_pool_runtime::FilesystemCut<'_>>,
     ) -> Result<MountedIssue> {
         let PreparedMountedCommit {
             checkpoint,
@@ -21946,9 +22596,9 @@ impl PoolDatasetOwner {
             protect_snapshot_append,
         } = prepared;
         #[cfg(target_os = "linux")]
-        let post_only = turn.is_some_and(|turn| !turn.permits_follower());
+        let post_only = turn.is_some_and(tidefs_pool_runtime::FilesystemCut::post_only);
         #[cfg(target_os = "linux")]
-        if turn.is_some_and(|turn| turn.publication_host().is_none()) {
+        if turn.is_some_and(|turn| !turn.current()) {
             self.abandon_hosted_checkpoint();
             return Err(FileSystemError::MutationRequiresReopen { operation: "issue mounted checkpoint" });
         }
@@ -22024,7 +22674,10 @@ impl PoolDatasetOwner {
                 }
                 _ => TransactionIdentity::VacantRingSuccessor(transaction_id),
             };
-            let queue = (queue_with_root || protect_snapshot_append).then_some(&self.filesystem.reclaim_queue);
+            // The serial writer also carries the queue through canonical
+            // selection. Physical hosting eligibility does not authorize an
+            // independent mutable queue write during checkpoint preparation.
+            let queue = Some(&self.filesystem.reclaim_queue);
             let evidence = checkpoint_retirement.then_some(&mut self.filesystem.publication_chunk_evidence);
             #[cfg(target_os = "linux")]
             if let Some((turn, tail)) = posting {
@@ -22199,7 +22852,7 @@ impl PoolDatasetOwner {
             }
             result?;
         }
-        self.finish_mounted_tables()
+        self.finish_mounted_tables(false)
     }
 
     fn complete_mounted_group(&mut self) {
@@ -22213,8 +22866,8 @@ impl PoolDatasetOwner {
             }
             check_crash_hook(CrashInjectionPoint::CommitGroupAfterCheckpoint);
             // Notify the sync gate that this commit group has been committed.
-            // Wakes fsync and syncfs waiters whose durability barrier
-            // depends on this TXG.
+            // Inode coverage ends here. Global coverage still requires
+            // successful completion of the member sync.
             self.filesystem
                 .sync_gate
                 .notify_committed(CommitGroupId(commit_log.commit_group.0));
@@ -22222,7 +22875,53 @@ impl PoolDatasetOwner {
         check_crash_hook(CrashInjectionPoint::CommitGroupAfterFlush);
     }
 
-    fn finish_mounted_tables(&mut self) -> Result<()> {
+    // Only the optional, high-credit turn of a previously selected queue
+    // can be offered. Never transfer an operation which has already begun.
+    fn offer_selected_queue_service(&mut self) -> bool {
+        #[cfg(not(target_os = "linux"))]
+        { false }
+        #[cfg(target_os = "linux")]
+        {
+            if !self.queue_service.idle() || !self.idle_reclaim
+                || self.filesystem.idle_reclaim_error.is_some()
+                || !self.filesystem.deferred_rewrite_trims.is_empty()
+                || self.store.has_mounted_volume_reclaim_work()
+            { return false; }
+            let Some(host) = self.member_service.as_ref().filter(|host| !host.lost()) else { return false; };
+            if host.transactions().maintenance_paused() { return false; }
+            host.transactions().request_refill();
+            if !host.transactions().refill_pending() { return false; }
+            self.queue_service.queued = Some(self.mounted_dataset_id());
+            true
+        }
+    }
+
+    fn repair_service_due(&self) -> bool {
+        #[cfg(feature = "distributed-repair")]
+        return self.filesystem.recovery_policy.allows_repair_writeback()
+            && self.filesystem.scrub_corruption_detected.as_ref().is_some_and(|flag| flag.load(Ordering::Acquire));
+        #[cfg(not(feature = "distributed-repair"))]
+        false
+    }
+
+    fn mounted_reclaim_service(&self) -> Result<MountedReclaimService> {
+        use MountedReclaimService::*;
+        // A younger open group retains its protected debit. Do not spend it.
+        let depth = self.reclaim_queue_depth();
+        if !self.filesystem.write_buffers.is_empty() || depth == 0 { return Ok(None); }
+        if !self.idle_reclaim { return Ok(Hard(LOCAL_RECLAIM_BATCH)); }
+        let capacity = self.store.pool().pool_stats();
+        if capacity.total_capacity_bytes > 0 && u128::from(capacity.used_bytes) * 100
+            >= u128::from(capacity.total_capacity_bytes) * 85
+        { return Ok(Hard(LOCAL_RECLAIM_BATCH)); }
+        if depth < MOUNTED_RECLAIM_DEBT_THRESHOLD { return Ok(None); }
+        let pool = self.store.pool();
+        if checkpoint_retirement_enabled(pool) && !pool.has_raw_checkpoint_work_for_files()
+            && pool.raw_data_append_credit()?.is_some_and(|credit| credit > MOUNTED_RECLAIM_LOW_CREDIT)
+        { Ok(Soft) } else { Ok(Hard(MOUNTED_RECLAIM_COMMIT_SLICE)) }
+    }
+
+    fn finish_mounted_tables(&mut self, hosted_selection: bool) -> Result<()> {
         // Rotate the current segment if rotation thresholds have been
         // exceeded. This provides flush-boundary rotation (#875).
         check_crash_hook(CrashInjectionPoint::CommitGroupBeforeCheckpoint);
@@ -22235,37 +22934,19 @@ impl PoolDatasetOwner {
             }
         }
         self.complete_mounted_group();
-        // An open buffer here belongs to the younger group. Its claim is
-        // live even while its dirty indices are parked for the older join.
-        // Leave maintenance to the next turn rather than spending that
-        // funding or mutating the queue beside its rollback image.
-        let reclaim_limit = if !self.filesystem.write_buffers.is_empty() {
-            0
-        } else if self.idle_reclaim {
-            let capacity = self.store.pool().pool_stats();
-            // This is a scheduling threshold, not allocatable-byte credit.
-            let under_pressure = capacity.total_capacity_bytes > 0
-                && u128::from(capacity.used_bytes) * 100
-                    >= u128::from(capacity.total_capacity_bytes) * 85;
-            if under_pressure {
-                LOCAL_RECLAIM_BATCH
-            } else if self.reclaim_queue_depth() >= MOUNTED_RECLAIM_DEBT_THRESHOLD {
-                MOUNTED_RECLAIM_COMMIT_SLICE
-            } else {
-                0
+        match self.mounted_reclaim_service()? {
+            MountedReclaimService::None => self.tick_background_services_with_reclaim(0, false)?,
+            MountedReclaimService::Soft => {
+                // If repair/promotion is due, keep this cut's service.
+                let hard_due = self.repair_service_due() || !self.filesystem.deferred_rewrite_trims.is_empty();
+                if hosted_selection && !hard_due && self.offer_selected_queue_service() {
+                    self.tick_background_services_with_reclaim(0, false)?;
+                } else {
+                    self.tick_background_services_with_reclaim(MOUNTED_RECLAIM_COMMIT_SLICE, true)?;
+                }
             }
-        } else {
-            LOCAL_RECLAIM_BATCH
-        };
-        let bounded = reclaim_limit == MOUNTED_RECLAIM_COMMIT_SLICE
-            && checkpoint_retirement_enabled(self.store.pool())
-            && !self.store.pool().has_raw_checkpoint_work_for_files()
-            && self.store.pool().raw_data_append_credit().ok().flatten().is_some_and(|credit| {
-                // Advisory scheduling threshold, not a quote or admission
-                // to append. Keep the existing path near tail exhaustion.
-                credit > MOUNTED_RECLAIM_LOW_CREDIT
-            });
-        self.tick_background_services_with_reclaim(reclaim_limit, bounded)?;
+            MountedReclaimService::Hard(limit) => self.run_mounted_services(limit, false, ReclaimHandoff::Emergency)?,
+        }
 
         // ── Intent log trimming after commit ───────────────────────────
         // Trim flushed entries from the intent log: after a successful
@@ -22465,11 +23146,15 @@ impl PoolDatasetOwner {
                     .unwrap_or_default()
             });
         }
+        self.filesystem.sync_gate.register_group(CommitGroupId(self.filesystem.commit_group.current_commit_group().0));
         self.filesystem.dirty_set.record_dir_op(inode_id);
         self.filesystem.state.dirty_dirs.insert(inode_id);
     }
 
     fn record_mutation_commit_group_write(&mut self, byte_delta: u64) -> bool {
+        if !self.filesystem.mutation_recorded_commit_group_write {
+            self.filesystem.sync_gate.register_group(CommitGroupId(self.filesystem.commit_group.current_commit_group().0));
+        }
         let accepted = self.filesystem.commit_group.record_write(byte_delta);
         self.filesystem.mutation_recorded_commit_group_write = true;
         accepted
@@ -22642,7 +23327,8 @@ impl PoolDatasetOwner {
     /// Report the local persistence latches used by mounted mutation admission.
     pub fn mutation_requires_reopen(&self) -> bool {
         #[cfg(target_os = "linux")]
-        if self.member_service.as_ref().is_some_and(|host| host.lost()) { return true; }
+        if self.member_service.as_ref().is_some_and(|host| host.lost())
+            || self.store.file_dependencies().fenced() { return true; }
         self.filesystem.mutation_requires_reopen
             || self.filesystem.intent_log.requires_reopen()
             || self.store.publication_requires_reopen()
@@ -22671,6 +23357,47 @@ impl PoolDatasetOwner {
     }
 
     fn ensure_seal_authority(&self, operation: &'static str) -> Result<()> {
+        self.ensure_write_fence(operation)?;
+        #[cfg(target_os = "linux")]
+        {
+            let ticket = match &self.file_drain_ticket {
+                Some(FileDrainAccess::Materialize(ticket)) => Some(*ticket),
+                Some(FileDrainAccess::Buffer { .. } | FileDrainAccess::VolumePeer(_)) => return Err(FileSystemError::DirtyAdmissionDeferred),
+                None => None,
+            };
+            if !self.store.file_dependencies().permits(self.filesystem.mounted_dataset_id, ticket) {
+                return Err(FileSystemError::DirtyAdmissionDeferred);
+            }
+        }
+        Ok(())
+    }
+
+    fn ensure_file_data_edit(&self, inode: InodeId, operation: &'static str) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if let Some(FileDrainAccess::VolumePeer(granted)) = &self.file_drain_ticket {
+            self.ensure_write_fence(operation)?;
+            if *granted != inode || self.selecting.is_some() || !self.store.hosted_volume_checkpoint_active()
+                || !self.store.can_admit_checkpoint_successor()
+                || !self.store.file_dependencies().permits(self.filesystem.mounted_dataset_id, None)
+            { return Err(FileSystemError::DirtyAdmissionDeferred); }
+            return Ok(());
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(FileDrainAccess::Buffer { inode: granted, edit }) = &self.file_drain_ticket {
+            self.ensure_write_fence(operation)?;
+            if *granted != inode || self.selecting.is_some() || self.store.hosted_exclusive_writer()
+                || !self.store.file_dependencies().permits(self.filesystem.mounted_dataset_id, Some(edit.ticket()))
+            {
+                return Err(FileSystemError::DirtyAdmissionDeferred);
+            }
+            return Ok(());
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = inode;
+        self.ensure_mutation_allowed(operation)
+    }
+
+    fn ensure_write_fence(&self, operation: &'static str) -> Result<()> {
         self.ensure_mounted_fence(operation)?;
         if self.filesystem.recovery_policy == RecoveryPolicy::ReadOnly && !self.store.pool().is_read_only() {
             return Err(StoreError::ReadOnly { operation }.into());
@@ -22767,7 +23494,7 @@ impl PoolDatasetOwner {
         if let Some(host) = &self.member_service {
             let fs = &self.filesystem;
             let hard = fs.auto_commit || fs.uncommitted_mutation_count.saturating_add(1) >= fs.max_uncommitted_mutations;
-            if self.current_group_owes_close() || host.commit_requested() || (hard && host.installing()) {
+            if self.current_group_owes_close() || host.transactions().commit_requested() || (hard && host.transactions().installing()) {
                 return Err(FileSystemError::DirtyAdmissionDeferred);
             }
         }
@@ -22786,6 +23513,11 @@ impl PoolDatasetOwner {
 
     fn begin_tracked_mutation(&mut self, operation: &'static str) -> Result<()> {
         self.ensure_mutation_allowed(operation)?;
+        self.capture_tracked_mutation();
+        Ok(())
+    }
+
+    fn capture_tracked_mutation(&mut self) {
         self.filesystem.mutation_recorded_commit_group_write = false;
         if self.filesystem.mutation_delta.is_none() {
             if self.filesystem.metadata_base.is_some()
@@ -22833,7 +23565,6 @@ impl PoolDatasetOwner {
                 intent_log_seq_at_begin: self.filesystem.intent_log.next_entry_id(),
             });
         }
-        Ok(())
     }
 
     fn snapshot_write_buffers_for_rollback(&mut self) {
@@ -22871,6 +23602,7 @@ impl PoolDatasetOwner {
         self.store.discard_metadata_candidate();
         self.filesystem.pending_snapshot_root_rewrites.clear();
         if let Some(delta) = self.filesystem.mutation_delta.take() {
+            self.filesystem.sync_gate.abort_group(CommitGroupId(self.filesystem.commit_group.current_commit_group().0));
             #[cfg(target_os = "linux")]
             if delta.hosted_successor {
                 // This epoch began empty, even if the group it followed
@@ -23012,7 +23744,7 @@ impl PoolDatasetOwner {
             self.store
                 .pool()
                 .raw_receipt_identity(DeviceIoClass::Data, root.object_key)
-                .map(|birth| (*root, birth))
+                .map(|birth| (root, birth))
         });
         let cached = self.filesystem.grouped_intent_anchor.take();
         if self.filesystem.intent_log.next_append_is_memory_only() {
@@ -23310,6 +24042,10 @@ impl PoolDatasetOwner {
             let len = usize::try_from(view.eof).map_err(|_| FileSystemError::SizeOverflow { requested: view.eof })?;
             return self.read_content_range(inode_id, record, 0, len);
         }
+        if self.filesystem.read_only_overwrites.contains_key(&inode_id) {
+            let len = usize::try_from(record.size).map_err(|_| FileSystemError::SizeOverflow { requested: record.size })?;
+            return self.read_content_range(inode_id, record, 0, len);
+        }
         if let Some(wb) = self.filesystem.write_buffers.get(&inode_id) {
             let read_len_u64 = wb.max_offset().unwrap_or(0).max(record.size);
             let read_len =
@@ -23330,11 +24066,7 @@ impl PoolDatasetOwner {
         }
 
         let content_reader = self.mounted_content_reader();
-        let mut bytes = content_reader.read_all(inode_id, record)?;
-        if let Some(projection) = self.filesystem.read_only_overwrites.get(&inode_id) {
-            projection.overlay_range(0, &mut bytes);
-        }
-        Ok(bytes)
+        content_reader.read_all(inode_id, record)
     }
 
     fn read_content_range(
@@ -23353,7 +24085,15 @@ impl PoolDatasetOwner {
             return Err(FileSystemError::CorruptContent { inode_id });
         }
 
-        let mut bytes = self.read_committed_content_range(inode_id, record, offset, length)?;
+        let projection = self.filesystem.read_only_overwrites.get(&inode_id);
+        let mut bytes = if let Some(edits) = projection {
+            let len = record.size.saturating_sub(offset).min(length as u64) as usize;
+            let mut bytes = vec![0; len];
+            self.read_masked_predecessor(inode_id, record, offset, &mut bytes, edits)?;
+            bytes
+        } else {
+            self.read_committed_content_range(inode_id, record, offset, length)?
+        };
         if let Some(view) = self.read_only_append_for(inode_id) {
             let stop = offset.saturating_add(length as u64).min(view.eof);
             let start = offset.max(view.base_eof);
@@ -23362,7 +24102,7 @@ impl PoolDatasetOwner {
                 bytes.extend_from_slice(&view.bytes[range]);
             }
         }
-        if let Some(projection) = self.filesystem.read_only_overwrites.get(&inode_id) {
+        if let Some(projection) = projection {
             projection.overlay_range(offset, &mut bytes);
         }
         Ok(bytes)
@@ -23372,6 +24112,48 @@ impl PoolDatasetOwner {
         self.store.pool().is_read_only()
             && self.store.pool().redundancy_policy()
                 == tidefs_local_object_store::pool::PoolRedundancyPolicy::erasure(2, 1)
+    }
+
+    /// Select only authenticated allocations that contain an uncovered byte.
+    /// A named allocation is still verified in full before copying a slice.
+    fn read_masked_predecessor(
+        &self, inode: InodeId, record: &InodeRecord, offset: u64, out: &mut [u8], edits: &WriteBuffer,
+    ) -> Result<()> {
+        let missing = edits.unbuffered_ranges(offset, out.len() as u64);
+        if missing.is_empty() { return Ok(()); }
+        let invalid = || FileSystemError::CorruptState { reason: "masked read exceeds its committed content" };
+        let reader = self.mounted_content_reader();
+        let layout = self.read_committed_content_layout(inode, record)?;
+        let copy = |base: u64, data: &[u8], start: u64, end: u64, out: &mut [u8]| -> Result<()> {
+            let dest = out.get_mut((start - offset) as usize..(end - offset) as usize).ok_or_else(invalid)?;
+            let src = data.get((start - base) as usize..(end - base) as usize).ok_or_else(invalid)?;
+            dest.copy_from_slice(src);
+            Ok(())
+        };
+        match layout {
+            ContentLayout::Inline(inline) => {
+                for (start, len) in missing { copy(0, &inline.bytes, start, start + len, out)?; }
+            }
+            ContentLayout::Chunked(manifest) => {
+                let grain = u64::from(manifest.chunk_size);
+                let first = manifest.chunks.partition_point(|row| row.chunk_index < missing[0].0 / grain);
+                let mut gap = 0;
+                for row in &manifest.chunks[first..] {
+                    let base = row.chunk_index.checked_mul(grain).ok_or_else(invalid)?;
+                    let end = base.checked_add(u64::from(row.len)).ok_or_else(invalid)?;
+                    while gap < missing.len() && missing[gap].0 + missing[gap].1 <= base { gap += 1; }
+                    if gap == missing.len() { break; }
+                    if row.is_hole() || missing[gap].0 >= end { continue; }
+                    let chunk = reader.read_chunk(manifest.inode_id, row)?;
+                    if chunk.bytes.len() != row.len as usize { return Err(invalid()); }
+                    for &(start, len) in &missing[gap..] {
+                        if start >= end { break; }
+                        copy(base, &chunk.bytes, start.max(base), (start + len).min(end), out)?;
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     fn read_committed_content_range(
@@ -23988,6 +24770,10 @@ impl PoolDatasetOwner {
         update: tidefs_inode_attributes::timestamp::TimestampUpdate,
         policy: tidefs_inode_attributes::timestamp::TimestampPolicy,
     ) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if self.store.file_dependencies().materializing(self.filesystem.mounted_dataset_id) {
+            return Ok(());
+        }
         self.ensure_mutation_allowed("apply deferred mounted timestamp update")?;
         if !self.filesystem.state.inodes.contains_key(&inode_id) {
             if !self.filesystem.state.known_inode_ids.contains(&inode_id)
@@ -25336,6 +26122,34 @@ mod orphan_index_integration_tests {
         (root, fs, redirect_key, canonical_key, fingerprint, refcount)
     }
 
+    #[cfg(feature = "data-policy")]
+    #[test]
+    fn snapshot_rollback_nominates_discarded_redirect_but_not_its_shared_target() {
+        let (_root, mut fs, retained, canonical, _, _) = dedup_reclaim_fixture("dedup-snapshot-queue");
+        let payload = vec![0x5a; content_chunk_size() as usize];
+        fs.create_snapshot("base").unwrap();
+        fs.create_file("/discard", 0o640).unwrap();
+        fs.write_file("/discard", 0, &payload).unwrap();
+        fs.sync_all().unwrap();
+        let record = fs.stat("/discard").unwrap();
+        let keyspace = fs.object_keyspace();
+        let ContentLayout::Chunked(manifest) = MountedContentReadAuthority::new(fs.store.pool())
+            .read_layout(record.inode_id, &record).unwrap()
+        else { panic!("expected a chunked dedup file"); };
+        let chunk = manifest.chunks.iter().find(|chunk| !chunk.is_hole()).unwrap();
+        let redirect = keyspace.content_chunk(record.inode_id, chunk.data_version, chunk.chunk_index);
+        let (bytes, _) = fs.store.pool().get_with_current_receipt(DeviceIoClass::Data, redirect)
+            .unwrap().unwrap();
+        assert_eq!(decode_dedup_redirect(&bytes).unwrap(), canonical);
+        fs.rollback_to_snapshot("base").unwrap();
+        let queue = reclaim_persistence::load(&fs.store, keyspace).unwrap();
+        assert_eq!(queue.get(&ReclaimObjectKey(*redirect.as_bytes())).unwrap().family,
+            ReclaimQueueFamily::Extent);
+        assert!(queue.get(&ReclaimObjectKey(*retained.as_bytes())).is_none());
+        assert!(queue.get(&ReclaimObjectKey(*canonical.as_bytes())).is_none());
+        assert_eq!(fs.read_file("/dedup.bin").unwrap(), payload);
+    }
+
     fn enqueue_exact_reclaim_entry(fs: &LocalFileSystem, key: ObjectKey) -> ReclaimQueueEntry {
         let entry = ReclaimQueueEntry::new(
             ReclaimObjectKey(*key.as_bytes()),
@@ -25367,13 +26181,15 @@ mod orphan_index_integration_tests {
         let record = fs.stat("/snapshot.bin").expect("stat snapshot file");
         let content_key = content_object_key_for_version(record.inode_id, record.data_version);
         let queued = enqueue_exact_reclaim_entry(&fs, content_key);
-        let snapshot = fs
-            .state
-            .snapshots
-            .get_mut(b"keep".as_slice())
-            .expect("snapshot record");
-        snapshot.root.transaction_id = snapshot.root.transaction_id.saturating_add(10_000);
+        let selected = fs.state.snapshots.clone();
+        let mut snapshot = selected.get(b"keep".as_slice()).expect("snapshot record").clone();
+        let previous = snapshot.root.transaction_id;
+        snapshot.root.transaction_id = previous.saturating_add(10_000);
         snapshot.root.slot = root_slot_for_transaction(snapshot.root.transaction_id);
+        let next = snapshot.root.transaction_id;
+        fs.state.snapshots.insert(snapshot.name.clone(), snapshot);
+        assert_eq!(selected.transaction_floor(0).unwrap(), previous + 1);
+        assert_eq!(fs.state.snapshots.transaction_floor(0).unwrap(), next + 1);
 
         assert!(fs.collect_reclaim_protected_content_keys().is_err());
         let stats = fs
@@ -26190,6 +27006,81 @@ mod orphan_index_integration_tests {
         assert!(fs.stat("/drop").is_err());
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn raw_reclaim_captures_large_inline_envelope_and_both_paged_passes() {
+        use crate::root_authentication_wire::{MANIFEST_HEADER, MANIFEST_INLINE_BYTES, MANIFEST_ROW_BYTES};
+        for (directories, paged) in [(160, false), (6100, true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let metadata = dir.path().join("metadata");
+            std::fs::create_dir(&metadata).unwrap();
+            let member = dir.path().join("member.img");
+            std::fs::File::create(&member).unwrap().set_len(1 << 30).unwrap();
+            let key = RootAuthenticationKey::demo_key();
+            let mut fs = LocalFileSystem::open_with_block_devices(&metadata, &[member], StoreOptions::default(), key).unwrap();
+            fs.stop_background_scheduler();
+            fs.enable_idle_reclaim();
+            fs.set_auto_commit(false).unwrap();
+            // Empty files share packed inode and namespace pages. Distinct
+            // directories each require their own metadata, so this drives
+            // the selected manifest itself across the envelope boundaries.
+            fs.set_max_uncommitted_mutations(directories as u64 + 2).unwrap();
+            fs.begin_transaction().unwrap();
+            fs.create_dir("/fixture", 0o755).unwrap();
+            for n in 0..directories {
+                fs.create_dir(format!("/fixture/d{n:05}"), 0o755).unwrap();
+            }
+            fs.commit_transaction().unwrap();
+            fs.sync_all().unwrap();
+            let root = fs.selected_committed_root_summary().unwrap();
+            let space = fs.object_keyspace();
+            let dataset = fs.mounted_dataset_id();
+            let size = MANIFEST_HEADER + root.manifest_entry_count as usize * MANIFEST_ROW_BYTES;
+            assert!(size > 8 * 1024);
+            assert_eq!(size > MANIFEST_INLINE_BYTES, paged);
+            let pending = ReclaimObjectKey(*ObjectKey::from_name(b"idle reclaim admission fixture").as_bytes());
+            fs.filesystem.reclaim_queue.lock().unwrap().insert(ReclaimQueueEntry::new(pending, -1, ReclaimQueueFamily::Extent));
+            fs.filesystem.idle_reclaim_preparation = None;
+            fs.filesystem.idle_reclaim_protection = None;
+            let ReclaimCapture::Ready(observation) = fs.capture_reclaim_observation(dataset, true).unwrap()
+                else { panic!("the real mounted maintenance cursor did not capture the envelope"); };
+            let ReclaimRequest::Head { root: selected, read, .. } = observation.input
+                else { panic!("first capture is not the head"); };
+            assert_eq!(selected, root);
+            // Read the captured exact frames without a deployed provider;
+            // the hosted dispatcher consumes the identical preparation.
+            let envelope = read.read_pair().unwrap().unwrap();
+            let walk = recovery::CanonicalReclaimWalk::from_envelope(&root, space, key, envelope).unwrap();
+            let first = walk.request_page();
+            assert_eq!(first.is_some(), paged);
+            let plan = fs.filesystem.idle_reclaim_preparation.as_mut().unwrap();
+            plan.roots.next();
+            walk.protect_envelope(&mut plan.keys);
+            plan.current_walk = Some(walk);
+            if let Some(first) = first {
+                let mut first_entry_pass = false;
+                for _ in 0..32 {
+                    let ReclaimCapture::Ready(observation) = fs.capture_reclaim_observation(dataset, true).unwrap()
+                        else { panic!("the mounted maintenance cursor did not capture the page"); };
+                    let ReclaimRequest::Page { position, read, .. } = observation.input
+                        else { panic!("expected a page at the selected cursor"); };
+                    drop(read);
+                    let bytes = fs.store.pool().get_with_current_receipt(DeviceIoClass::Metadata, position.key)
+                        .unwrap().unwrap().0;
+                    let plan = fs.filesystem.idle_reclaim_preparation.as_mut().unwrap();
+                    plan.current_walk.as_mut().unwrap().observe_page(position, bytes, &mut plan.keys).unwrap();
+                    if plan.keys.contains(&position.key) {
+                        assert_eq!(position.key, first.key);
+                        assert!(position != first, "entry pass must have a distinct position");
+                        first_entry_pass = true;
+                        break;
+                    }
+                }
+                assert!(first_entry_pass);
+            }
+        }
+    }
+
     #[test]
     fn mounted_idle_reclaim_reuses_protection_only_until_root_changes() {
         let root = tempfile::tempdir().unwrap();
@@ -26562,6 +27453,48 @@ mod orphan_index_integration_tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
+    fn active_and_idle_reclaim_share_the_deferred_queue_slot() {
+        let mut service = SoftQueueService::default();
+        let (_, idle) = service.claim(false).unwrap();
+        assert!(!service.idle());
+        assert!(service.claim(false).is_none());
+        assert!(service.claim(true).is_none());
+        drop(idle);
+
+        let id = [42; 16];
+        assert!(service.idle());
+        service.queued = Some(id);
+        assert!(service.claim(false).is_none());
+        let (dataset, active) = service.claim(true).unwrap();
+        assert_eq!(dataset, Some(id));
+        assert!(!service.idle());
+        assert!(service.claim(true).is_none());
+        assert!(service.claim(false).is_none());
+        drop(active);
+        assert!(service.idle());
+        assert!(service.claim(false).is_some());
+    }
+
+    #[test]
+    fn mounted_emergency_reclaim_write_failure_keeps_the_queue_entry() {
+        let root = tempfile::tempdir().unwrap();
+        let mut fs = LocalFileSystem::open(root.path()).unwrap();
+        fs.stop_background_scheduler();
+        fs.idle_reclaim = false;
+        let key = ObjectKey::from_name(b"mounted-emergency-reclaim-fault");
+        let id = ReclaimObjectKey(*key.as_bytes());
+        fs.reclaim_queue.lock().unwrap().insert(ReclaimQueueEntry::new(id, -1, ReclaimQueueFamily::Extent));
+        assert!(matches!(fs.mounted_reclaim_service().unwrap(), MountedReclaimService::Hard(LOCAL_RECLAIM_BATCH)));
+        assert!(!fs.offer_selected_queue_service());
+        let mut failure = tidefs_local_object_store::FaultInjectionConfig::off();
+        failure.write_failure_probability = 1.0;
+        fs.store.pool_mut().raw_primary_store_mut().enable_fault_injection(failure);
+        assert!(fs.run_mounted_services(1, false, ReclaimHandoff::Emergency).is_err());
+        assert!(fs.reclaim_queue.lock().unwrap().get(&id).is_some());
+    }
+
+    #[test]
     fn soft_reclaim_budget_exhaustion_keeps_durable_debt() {
         let root = tempfile::tempdir().unwrap();
         let member = root.path().join("member.img");
@@ -26806,9 +27739,13 @@ mod orphan_index_integration_tests {
         {
             let mut queue = fs.reclaim_queue.lock().unwrap();
             for i in 0..MOUNTED_RECLAIM_DEBT_THRESHOLD {
-                let key = ObjectKey::from_name(format!("bounded-absent-{i}").as_bytes());
+                // Put the known-absent decrements first. The slice counts
+                // row visits as well as handoffs; a metadata retirement
+                // from the overwrite must not occupy a fixture visit.
+                let mut key = [0; 32];
+                key[24..].copy_from_slice(&(i as u64 + 1).to_be_bytes());
                 queue.insert(ReclaimQueueEntry::new(
-                    ReclaimObjectKey(*key.as_bytes()),
+                    ReclaimObjectKey(key),
                     -1,
                     QueueFamily::Extent,
                 ));
@@ -27264,6 +28201,38 @@ mod orphan_index_integration_tests {
                 assert_eq!(cold.read_file("/keep").unwrap(), &[0x35; 4096]);
             }
         }
+    }
+
+    #[test]
+    fn volume_reclaim_turn_visits_ineligible_rows_without_withdrawing_reads() {
+        let root = tempfile::tempdir().unwrap();
+        let mut fs = LocalFileSystem::open(root.path()).unwrap();
+        fs.stop_background_scheduler();
+        let key = |n| ReclaimObjectKey([n; 32]);
+        let queue = Arc::clone(&fs.filesystem.reclaim_queue);
+        {
+            let mut queue = queue.lock().unwrap();
+            queue.clear();
+            queue.insert(ReclaimQueueEntry::new(key(1), 1, QueueFamily::Extent));
+            queue.insert(ReclaimQueueEntry::new(key(2), -1, QueueFamily::FilesystemMetadata));
+            queue.insert(ReclaimQueueEntry::new(key(3), -1, QueueFamily::Extent));
+        }
+        let protected = Arc::new(HashSet::from([ObjectKey::from_bytes(key(3).0)]));
+        let exact = queue.lock().unwrap().entries();
+        for n in 1..=3 {
+            let slice = fs.handoff_idle_reclaim(1, 1, IdleReclaimTrigger::BeforeVolumeWrite,
+                Arc::clone(&protected), || panic!("no eligible unprotected handoff"),
+            ).unwrap();
+            assert_eq!(slice.entries_checked, 1);
+            assert_eq!(slice.entries_drained, 0);
+            assert_eq!(fs.filesystem.mounted_reclaim_cursor, Some(key(n)));
+        }
+        assert_eq!(queue.lock().unwrap().entries(), exact);
+        // An explicit drain ignores the rotating cursor and may look past
+        // ineligible rows to fill its original nomination limit.
+        let explicit = fs.peek_reclaim_batch(1, 1, false);
+        assert_eq!(explicit.visits, 3);
+        assert_eq!(explicit.entries[0].0, key(3));
     }
 
     #[test]
@@ -29864,7 +30833,7 @@ mod recovery_integration_tests {
             let (runtime, root_id) = open_cold_recovery_runtime(root, &integrity_test_options())
                 .expect("Pool can read the exact selected object");
             assert_eq!(root_id, Some(id));
-            assert_eq!(runtime.dataset_root(id), Some(&reference));
+            assert_eq!(runtime.dataset_root(id), Some(reference));
             assert_eq!(runtime.load_dataset_root(id, kind).unwrap(), invalid_bytes);
             let raw_bytes = runtime
                 .pool()
@@ -30662,5 +31631,53 @@ mod recovery_integration_tests {
                 1
             );
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod shared_repack_cut_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires production provider and a settled singleton seed in TIDEFS_TEST_SHARED_REPACK_SEED"]
+    fn mounted_idle_repack_uses_the_same_paid_rebalance_cut() {
+        use tidefs_local_object_store::host_io::Lane;
+        let seed = std::env::var_os("TIDEFS_TEST_SHARED_REPACK_SEED").expect("prepared singleton member");
+        assert!(std::fs::metadata(&seed).unwrap().is_file());
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("member.img");
+        std::fs::copy(seed, &image).unwrap();
+        let mut fs = PoolDatasetOwner::open_with_block_devices_and_recovery_policy(
+            dir.path(), &[image], "tidefs", Default::default(), Default::default(),
+            RootAuthenticationKey::demo_key(), RecoveryPolicy::default(),
+        ).unwrap();
+        fs.stop_background_scheduler();
+        fs.enable_idle_reclaim();
+        let claim = std::fs::File::create(dir.path().join("host-claim")).unwrap();
+        rustix::fs::flock(&claim, rustix::fs::FlockOperation::LockShared).unwrap();
+        fs.store.pool().admit_fixture_host(claim).unwrap();
+        let shared = SharedPoolDatasetOwner::new(fs);
+        shared.join_host_io(Some(1), true).unwrap();
+        let host = shared.host_io().unwrap();
+        let resource = || host.activity().find(|&(lane, ..)| lane == "rebalance").unwrap().3;
+        let generation = {
+            let owner = shared.borrow();
+            assert!(owner.store.prepare_consolidate_raw_idle_window().unwrap().is_some(), "seed must have an exact idle copy plan");
+            assert!(!owner.store.host_body_refill_due(), "seed must already have funded runway");
+            owner.store.generation()
+        };
+        let mut cursor = MountedIdleReclaimCursor::default();
+        let before = resource();
+        let busy = host.reserve(Lane::Rebalance).unwrap().unwrap();
+        let (slice, _) = shared.try_idle_reclaim_pool_slice(&mut cursor, 1, 0, Duration::ZERO).unwrap().unwrap();
+        assert_eq!(slice.checkpoint_bytes, 0);
+        assert_eq!(resource(), before);
+        drop(busy);
+        let (slice, _) = shared.try_idle_reclaim_pool_slice(&mut cursor, 1, 0, Duration::ZERO).unwrap().unwrap();
+        assert!(slice.checkpoint_bytes > 0);
+        assert!(resource() > before + 1, "an inline selector cannot satisfy the Rebalance witness");
+        assert_eq!(shared.borrow().store.generation(), generation);
+        shared.close_joined_pool(Duration::from_secs(1), false).unwrap();
+        shared.retire_host_io().unwrap();
     }
 }

@@ -117,9 +117,9 @@ fn flush_and_hold_next(
     next: usize,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let id = held.dataset_id();
-    let root = *fs.pool_runtime().dataset_root(id).unwrap();
+    let root = fs.pool_runtime().dataset_root(id).unwrap();
     fs.flush_pool_volume(held)?;
-    assert_ne!(*fs.pool_runtime().dataset_root(id).unwrap(), root);
+    assert_ne!(fs.pool_runtime().dataset_root(id).unwrap(), root);
     let page = [u8::try_from(next)?; 4096];
     fs.write_pool_volume_blocks(held, u64::try_from(next)?, &page)?;
     Ok(())
@@ -182,7 +182,7 @@ fn check(copies: u8) -> Result<usize, Box<dyn std::error::Error>> {
                     .map(|_| ())
             };
             let owner = fs.pool_runtime();
-            let root = owner.dataset_root(id).copied();
+            let root = owner.dataset_root(id);
             match result {
                 Ok(()) => {
                     assert_eq!(fs.dataset_catalog().lookup(&name), Ok(id));
@@ -229,7 +229,7 @@ fn check(copies: u8) -> Result<usize, Box<dyn std::error::Error>> {
             fs.create_filesystem_dataset(name, id, vec![], flags, sync)?;
         }
         let receipt = root_receipt(&fs, name, id, volume, copies)?;
-        let root = *fs.pool_runtime().dataset_root(id).unwrap();
+        let root = fs.pool_runtime().dataset_root(id).unwrap();
         let expected = check_edit(&mut fs, &members, name, value)?;
         if expected.is_some() {
             eprintln!("copies={copies} {name}: published unbound placement edit");
@@ -263,7 +263,7 @@ fn check(copies: u8) -> Result<usize, Box<dyn std::error::Error>> {
     let pages = 1 + outcomes.len() + edits.len();
     for (name, id, volume, root) in outcomes {
         let owner = fs.pool_runtime();
-        assert_eq!(owner.dataset_root(id), root.as_ref(), "{name}");
+        assert_eq!(owner.dataset_root(id), root, "{name}");
         if root.is_none() {
             assert_eq!(
                 fs.dataset_catalog().lookup(&name),
@@ -284,7 +284,7 @@ fn check(copies: u8) -> Result<usize, Box<dyn std::error::Error>> {
         let props = fs.dataset_catalog().get_properties(name).unwrap();
         assert_eq!(props.get_local(&key), expected.as_ref(), "{name}");
         let owner = fs.pool_runtime();
-        assert_eq!(owner.dataset_root(id), Some(&root), "{name}");
+        assert_eq!(owner.dataset_root(id), Some(root), "{name}");
         let actual = owner
             .pool()
             .placement_receipt_for_key(DeviceIoClass::Metadata, root.object_key)?;

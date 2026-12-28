@@ -3,10 +3,7 @@
 //! not allocator receipts, memory limits or durable acknowledgements.
 use super::{DatasetId, PoolRuntime, PoolRuntimeError, Result};
 use std::sync::{Arc, Mutex};
-
-#[cfg(target_os = "linux")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum PhysicalOperation { Retain, Repack, Repair }
+use std::num::NonZeroU64;
 
 /// A hosted singleton already advanced the append cursor at issue. The
 /// pre-issue balance less the all-new draw and the post-issue balance are
@@ -20,7 +17,7 @@ pub(super) struct CheckpointCredit {
     workspace: u64,
     next_price: u64,
     file_floor: u64,
-    physical: Option<PhysicalOperation>,
+    volume_floor: u64,
 }
 
 #[cfg(target_os = "linux")]
@@ -30,10 +27,11 @@ impl CheckpointCredit {
         runtime.available_after_claims(total, used, 0)
     }
 
-    /// A named filesystem or mirror may run on the same host service,
-    /// but has no open-group conversion while its root is in flight.
+    /// A mirror or changing reservation floor cannot lend the residual
+    /// singleton append balance to a younger edit.
     pub(super) fn exclusive(host: &tidefs_local_object_store::host_io::HostIo) -> Self {
-        Self { host: host.clone(), available: 0, raw: 0, workspace: 0, next_price: 0, file_floor: 0, physical: None }
+        Self { host: host.clone(), available: 0, raw: 0, workspace: 0, next_price: 0,
+            file_floor: 0, volume_floor: 0 }
     }
 
     pub(super) fn quote(
@@ -52,8 +50,8 @@ impl CheckpointCredit {
             raw: 0,
             workspace: 0,
             next_price,
-            physical: None,
             file_floor: runtime.file_claim_grant_floor(runtime.root.file_reservations.total, true)?,
+            volume_floor: runtime.volume_write_file_floor()?,
         })
     }
 
@@ -85,20 +83,8 @@ impl CheckpointCredit {
         self
     }
 
-    pub(super) fn maintenance(host: &tidefs_local_object_store::host_io::HostIo, op: PhysicalOperation) -> Self {
-        Self { physical: Some(op), ..Self::exclusive(host) }
-    }
-
-    pub(super) fn is_maintenance(&self) -> bool { self.physical.is_some() }
-
-    pub(super) fn held_for(&self, turn: &tidefs_local_object_store::host_io::CheckpointTurn,
-        op: PhysicalOperation) -> bool
-    {
-        self.physical == Some(op) && turn.belongs_to(&self.host) && turn.publication_host().is_some()
-    }
-
     pub(super) fn live(&self) -> bool {
-        self.available.min(self.raw) != 0 && !self.host.lost() && self.host.checkpoint_active()
+        self.available.min(self.raw) != 0 && !self.host.lost() && self.host.transactions().checkpoint_active()
     }
 
     fn limit(&self, roots: u64) -> Option<u64> {
@@ -110,17 +96,30 @@ impl CheckpointCredit {
 
     // Both the pre-effect probe and the actual resize count the same live
     // claims. Only the exact returning writer can replace its old debit.
-    fn file_limit(&self, ledger: &Ledger, claim: Option<&PayloadClaim>) -> Option<u64> {
+    fn replacement_limit(&self, ledger: &Ledger, claim: Option<&PayloadClaim>) -> Option<u64> {
+        self.remaining(ledger, claim, true)?.checked_add(ledger.root_price)
+    }
+
+    pub(super) fn covers_live_ledger(&self, runtime: &PoolRuntime) -> bool {
+        self.live() && self.remaining(&runtime.pending_payload.lock(), None, false).is_some()
+    }
+
+    fn remaining(&self, ledger: &Ledger, claim: Option<&PayloadClaim>, replace: bool) -> Option<u64> {
+        // A file probe (including a new claim with no row yet) must not
+        // release the workspace of a sibling that was admitted first.
+        let floor = if ledger.volumes != 0 || claim.is_some_and(|row| row.volume) {
+            self.file_floor.max(self.volume_floor)
+        } else { self.file_floor };
         let held = claim.map_or(0, |row| row.fixed);
-        let add_root = u64::from(!claim.is_some_and(|row| row.rooted));
+        let add_root = u64::from(replace && !claim.is_some_and(|row| row.rooted));
         let roots = ledger.roots.checked_add(ledger.replacing)?.checked_add(add_root)?;
         let staged = if roots > 1 { ledger.staged.checked_add(ledger.replacing)? } else { 0 };
         let price = ledger.root_price.max(self.next_price);
         let protected = staged.checked_mul(tidefs_local_object_store::pool::MAX_SHARED_PREPARE_BYTES)?
-            .checked_add(self.file_floor)?
+            .checked_add(floor)?
             .checked_add(ledger.fixed.checked_sub(held)?)?
             .checked_add(roots.checked_mul(price)?)?;
-        self.limit(roots)?.checked_sub(protected)?.checked_add(ledger.root_price)
+        self.limit(roots)?.checked_sub(protected)
     }
 }
 
@@ -131,24 +130,24 @@ const SEALS: usize = 16;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Ticket {
     slot: usize,
-    birth: u64,
+    birth: NonZeroU64,
 }
 
 #[derive(Debug)]
 struct Seal {
-    birth: u64,
+    birth: NonZeroU64,
     // While the writer is attached its existing debit covers the operation.
     // Detaching leaves this exact part of the debit with the provider.
     retained: Option<(u64, bool)>,
 }
 
 #[derive(Debug)]
-pub struct FileSeal {
+pub struct PayloadSeal {
     owner: Arc<PendingPayload>,
     ticket: Ticket,
 }
 
-impl FileSeal {
+impl PayloadSeal {
     /// Upper bound for an append. The root part and every sibling's
     /// outstanding payment are deliberately excluded.
     #[cfg(target_os = "linux")]
@@ -159,6 +158,7 @@ impl FileSeal {
 
     pub fn covers(&self, claim: &PayloadClaim) -> bool {
         Arc::ptr_eq(&self.owner, &claim.owner) && claim.seal == Some(self.ticket)
+            && claim.revision == Some(self.ticket.birth)
     }
 }
 
@@ -167,7 +167,7 @@ impl FileSeal {
 /// converted into a filesystem checkpoint or spent by a sibling.
 #[cfg(target_os = "linux")]
 pub(super) struct VolumeSeal {
-    slot: FileSeal,
+    slot: PayloadSeal,
     fixed: u64,
 }
 
@@ -191,7 +191,7 @@ impl VolumeSeal {
     }
 }
 
-impl Drop for FileSeal {
+impl Drop for PayloadSeal {
     fn drop(&mut self) {
         let mut ledger = self.owner.lock();
         let seal = ledger.seals[self.ticket.slot].take().expect("funded seal");
@@ -212,12 +212,50 @@ struct Ledger {
     staged: u64,
     replacing: u64,
     volumes: u64,
+    rooted_volume_fixed: u64,
     root_price: u64,
-    last_seal: u64,
+    frontier: u64,
     seals: [Option<Seal>; SEALS],
+    #[cfg(target_os = "linux")]
+    drains: [Option<Draining>; SEALS],
+    #[cfg(target_os = "linux")]
+    drain_serial: u64,
 }
 
 impl Ledger {
+    /// One balance for a prospective disjoint write and for the real
+    /// resize. All other fixed debits include the older pinned bodies.
+    fn check_growth(&self, runtime: &PoolRuntime, roots: u64, others: u64,
+        floor: u64, next: u64, request: u64) -> Result<()> {
+        let protected = self.staged_preparation(roots)
+            .and_then(|bytes| others.checked_add(bytes))
+            .and_then(|bytes| bytes.checked_add(floor))
+            .ok_or(PoolRuntimeError::Bounds)?;
+        runtime.check_payload_capacity(next, protected, request)?;
+        // With a peer, neither publisher may borrow the other's barrier
+        // space. A solo checkpoint can use the Pool's commit reserve.
+        if roots > 1 {
+            if let Some(limit) = runtime.pool.raw_checkpoint_payload_limit(roots)? {
+                let available = limit.saturating_sub(protected);
+                if next > available {
+                    return Err(PoolRuntimeError::PhysicalNoSpace {
+                        requested_bytes: request,
+                        available_bytes: available,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    // Allocate on successful funding, never at worker dispatch. A rejected
+    // revision cannot invalidate a live image or advance its cover.
+    fn issue(&mut self, amount: u64) -> Result<Option<NonZeroU64>> {
+        if amount == 0 { return Ok(None); }
+        self.frontier = self.frontier.checked_add(1).ok_or(PoolRuntimeError::Bounds)?;
+        Ok(NonZeroU64::new(self.frontier))
+    }
+
     fn attached(&self, ticket: Option<Ticket>) -> bool {
         ticket.is_some_and(|ticket| self.seals[ticket.slot].as_ref()
             .is_some_and(|seal| seal.birth == ticket.birth && seal.retained.is_none()))
@@ -244,10 +282,18 @@ impl Ledger {
 }
 
 #[derive(Debug)]
-pub(super) struct PendingPayload(Mutex<Ledger>);
+pub(super) struct PendingPayload(
+    Mutex<Ledger>,
+    #[cfg(target_os = "linux")] std::sync::atomic::AtomicBool,
+);
 impl PendingPayload {
     pub(super) fn new(root_price: u64) -> Self {
-        Self(Mutex::new(Ledger { fixed: 0, roots: 0, staged: 0, replacing: 0, volumes: 0, root_price, last_seal: 0, seals: [const { None }; SEALS] }))
+        Self(Mutex::new(Ledger { fixed: 0, roots: 0, staged: 0, replacing: 0, volumes: 0, rooted_volume_fixed: 0, root_price, frontier: 0, seals: [const { None }; SEALS],
+            #[cfg(target_os = "linux")]
+            drains: [const { None }; SEALS],
+            #[cfg(target_os = "linux")]
+            drain_serial: 0,
+        }), #[cfg(target_os = "linux")] std::sync::atomic::AtomicBool::new(false))
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Ledger> {
@@ -278,19 +324,41 @@ impl PendingPayload {
         Some((ledger.roots, floor))
     }
 
+    /// Releasing a *selected* volume cursor can share the Pool with
+    /// private volume edits, never a body already entering publication.
+    /// A fixed-only grant or staged file does not establish this right.
+    #[cfg(target_os = "linux")]
+    pub(super) fn private_release_budget(&self, workspace: u64) -> Option<(u64, u64)> {
+        let ledger = self.lock();
+        if ledger.volumes == 0 || ledger.roots != ledger.volumes
+            || ledger.fixed != ledger.rooted_volume_fixed || ledger.staged != 0 || ledger.replacing != 0
+            || ledger.seals.iter().any(Option::is_some) || ledger.drains.iter().any(Option::is_some)
+        {
+            return None;
+        }
+        Some((ledger.roots, ledger.total().checked_add(workspace)?))
+    }
+
     pub(super) fn root_price(&self) -> u64 {
         self.lock().root_price
     }
 
     #[cfg(target_os = "linux")]
-    pub(super) fn can_fund_successor(&self, credit: &CheckpointCredit, claim: Option<&PayloadClaim>, next: u64) -> bool {
-        let ledger = self.lock();
+    fn check_file_successor(&self, ledger: &Ledger, credit: &CheckpointCredit,
+        claim: Option<&PayloadClaim>, next: u64) -> Result<()> {
         if claim.is_some_and(|row| !std::ptr::eq(self, row.owner.as_ref()) || row.volume
-            || ledger.attached(row.seal) || (!row.rooted && row.fixed != 0))
+            || (!row.rooted && row.fixed != 0) || (row.rooted && row.revision.is_none()))
         {
-            return false;
+            return Err(PoolRuntimeError::InvalidPayloadClaim);
         }
-        next >= ledger.root_price && credit.file_limit(&ledger, claim).is_some_and(|limit| next <= limit)
+        if credit.host.lost() { return Err(PoolRuntimeError::PublicationRequiresReopen); }
+        if !credit.live() || next < ledger.root_price
+            || claim.is_some_and(|row| ledger.attached(row.seal))
+            || !credit.replacement_limit(ledger, claim).is_some_and(|limit| next <= limit)
+        {
+            return Err(PoolRuntimeError::FileSuccessorDeferred);
+        }
+        Ok(())
     }
 
     // Preview only growth. A shorter root cannot release capacity before
@@ -309,6 +377,430 @@ impl PendingPayload {
     }
 }
 
+/// A finite boundary on existing obligations, not a reservation or a
+/// receipt. The capturing semantic owner keeps the runtime alive and
+/// checks import identity under the same owner turn as the dirty lookup.
+#[derive(Debug)]
+pub struct PayloadCut {
+    import: Arc<PendingPayload>,
+    through: u64,
+}
+
+impl PoolRuntime {
+    /// The volume must be able to apply its whole edit privately. During
+    /// a body handoff there is no issued root to borrow credit from: the
+    /// normal resize sees the complete live ledger and the old body cost.
+    #[cfg(target_os = "linux")]
+    pub fn private_volume_window(&self) -> bool {
+        if self.publication_requires_reopen() || self.pending_metadata.is_some()
+            || !self.pool.host_selector_busy() || !self.can_protect_ordinary_root() { return false; }
+        match &self.publisher {
+            super::Publisher::File(credit) => credit.live(),
+            super::Publisher::Idle => self.pending_payload.lock().drains.iter().flatten().any(|drain| {
+                drain.abandoned_group.is_none()
+                    && drain.placement.as_ref().is_some_and(|body| body.current(self.pool()))
+            }),
+            _ => false,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn file_successor_floor(&self, dataset: DatasetId, local_floor: u64,
+        siblings: impl Iterator<Item = (DatasetId, u64)>, independent: bool) -> Result<u64> {
+        if self.publication_requires_reopen() { return Err(PoolRuntimeError::PublicationRequiresReopen); }
+        let Some(credit) = self.publisher.residual() else { return Err(PoolRuntimeError::FileSuccessorDeferred); };
+        if credit.host.lost() { return Err(PoolRuntimeError::PublicationRequiresReopen); }
+        if !self.can_admit_checkpoint_successor() { return Err(PoolRuntimeError::FileSuccessorDeferred); }
+        let logical = self.unchanged_grants(dataset, local_floor, siblings, independent)?;
+        let floor = self.file_claim_grant_floor(logical, independent)?;
+        if floor != credit.file_floor { return Err(PoolRuntimeError::FileSuccessorDeferred); }
+        Ok(floor)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn unchanged_grants(&self, dataset: DatasetId, local_floor: u64,
+        siblings: impl Iterator<Item = (DatasetId, u64)>, independent: bool) -> Result<u64> {
+        if !independent
+            || self.dataset_root(dataset).is_none_or(|root| root.kind != super::DatasetRootKind::Filesystem)
+            || local_floor != self.filesystem_reserved_bytes(dataset)
+        {
+            return Err(PoolRuntimeError::FileSuccessorDeferred);
+        }
+        let logical = self.other_file_reservations(dataset, siblings)
+            .and_then(|peers| peers.checked_add(local_floor))
+            .ok_or(PoolRuntimeError::Bounds)?;
+        if logical != self.root.file_reservations.total { return Err(PoolRuntimeError::FileSuccessorDeferred); }
+        Ok(logical)
+    }
+
+    /// Check the exact replacement offer, but do not change the live debit.
+    /// A positive answer is not transferable beyond this owner observation.
+    #[cfg(target_os = "linux")]
+    pub fn preview_checkpoint_file(&self, dataset: DatasetId, local_floor: u64,
+        siblings: impl Iterator<Item = (DatasetId, u64)>, claim: Option<&PayloadClaim>, next: u64) -> Result<()> {
+        self.file_successor_floor(dataset, local_floor, siblings, true)?;
+        let credit = self.publisher.residual().ok_or(PoolRuntimeError::FileSuccessorDeferred)?;
+        let ledger = self.pending_payload.lock();
+        if ledger.frontier == u64::MAX { return Err(PoolRuntimeError::Bounds); }
+        self.pending_payload.check_file_successor(&ledger, credit, claim, next)
+    }
+
+    pub fn payload_cut(&self) -> PayloadCut {
+        PayloadCut { import: Arc::clone(&self.pending_payload), through: self.pending_payload.lock().frontier }
+    }
+
+    pub fn funded_at(&self, cut: &PayloadCut, claim: &PayloadClaim) -> bool {
+        Arc::ptr_eq(&self.pending_payload, &cut.import) && Arc::ptr_eq(&self.pending_payload, &claim.owner)
+            && claim.rooted && claim.revision.is_some_and(|version| version.get() <= cut.through)
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+struct Draining {
+    dataset: [u8; 16],
+    ticket: u64,
+    abandoned_group: Option<u64>,
+    placement: Option<tidefs_local_object_store::pool::BodyWindow>,
+    // Present only when the filesystem offers a reversible file cut. No
+    // allocation until an actual disjoint writer uses it.
+    tail: Option<DrainTail>,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+struct DrainTail {
+    through: u64,
+    generation: u64,
+    rows: std::collections::BTreeMap<u64, DrainRow>,
+}
+
+/// The semantic owner supplies the identity, not a purported permission
+/// to commit. The ledger binds it to the live debit before any handoff.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct FileVersion {
+    pub inode: u64,
+    pub birth: u64,
+    pub version: u64,
+    pub base: u64,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+struct DrainRow {
+    file: FileVersion,
+    revision: NonZeroU64,
+    joined: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl DrainRow {
+    fn current(&self, displayed: FileVersion, claim: Option<&PayloadClaim>, owner: &Arc<PendingPayload>) -> bool {
+        let file = self.file;
+        if displayed.inode != file.inode || displayed.birth != file.birth || displayed.version != file.version {
+            return false;
+        }
+        if self.joined { return claim.is_none(); }
+        displayed.base == file.base && claim.is_some_and(|c| Arc::ptr_eq(&c.owner, owner)
+            && c.rooted && !c.volume && c.revision == Some(self.revision))
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub enum FileAdmission {
+    Open,
+    Wait,
+    Disjoint(DrainEdit),
+}
+
+/// Valid for one semantic owner turn, never for a provider wait.
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+pub struct DrainEdit {
+    import: Arc<PendingPayload>,
+    slot: usize,
+    ticket: u64,
+    generation: u64,
+    admitted: usize,
+}
+
+#[cfg(target_os = "linux")]
+impl DrainEdit {
+    pub fn ticket(&self) -> u64 { self.ticket }
+    pub fn permits(&self, generation: u64, limit: u64) -> bool {
+        generation == self.generation && self.admitted < SEALS && (self.admitted as u64) < limit
+    }
+
+    /// The existing selector has not posted yet. Do not invent residual
+    /// credit. Price the whole fresh row on the normal live balances with
+    /// the materializing bodies and every other outstanding claim present.
+    pub fn preview(&self, runtime: &PoolRuntime, dataset: DatasetId, local_floor: u64,
+        siblings: impl Iterator<Item = (DatasetId, u64)>, next: u64) -> Result<bool> {
+        if runtime.publication_requires_reopen() { return Err(PoolRuntimeError::PublicationRequiresReopen); }
+        if !Arc::ptr_eq(&runtime.pending_payload, &self.import) { return Err(PoolRuntimeError::InvalidPayloadClaim); }
+        if !runtime.publisher.idle() || !runtime.can_protect_ordinary_root() { return Ok(false); }
+        let logical = match runtime.unchanged_grants(dataset, local_floor, siblings, true) {
+            Ok(value) => value,
+            Err(PoolRuntimeError::FileSuccessorDeferred) => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        let file = runtime.file_claim_grant_floor(logical, true)?;
+        let ledger = self.import.lock();
+        let Some(active) = &ledger.drains[self.slot] else { return Ok(false); };
+        if active.ticket != self.ticket || DatasetId::from_bytes(active.dataset) != dataset || active.abandoned_group.is_some()
+            || !active.placement.as_ref().is_some_and(|body| body.current(runtime.pool()))
+            || !active.tail.as_ref().is_some_and(|tail| tail.generation == self.generation
+                && tail.rows.len() < SEALS) || next < ledger.root_price { return Ok(false); }
+        let floor = if ledger.volumes == 0 { file } else { file.max(runtime.volume_write_file_floor()?) };
+        let roots = ledger.roots.checked_add(1).ok_or(PoolRuntimeError::Bounds)?;
+        match ledger.check_growth(runtime, roots, ledger.total(), floor, next, next) {
+            Ok(()) => Ok(true),
+            Err(PoolRuntimeError::PhysicalNoSpace { .. }) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The caller still holds the owner. Never authorize a second row
+    /// with the same predecessor, or move an old claim across the cut.
+    pub fn accept(&self, runtime: &PoolRuntime, file: FileVersion, claim: &PayloadClaim) -> bool {
+        if runtime.publication_requires_reopen() || !runtime.publisher.idle()
+            || !Arc::ptr_eq(&runtime.pending_payload, &self.import)
+            || !Arc::ptr_eq(&self.import, &claim.owner) || !claim.rooted || claim.volume
+            || self.generation.checked_add(1) != Some(file.version) || file.base >= file.version
+        { return false; }
+        let Some(revision) = claim.revision else { return false; };
+        let mut ledger = self.import.lock();
+        if ledger.attached(claim.seal) { return false; }
+        let Some(active) = &mut ledger.drains[self.slot] else { return false; };
+        if active.ticket != self.ticket || active.abandoned_group.is_some() { return false; }
+        let Some(tail) = &mut active.tail else { return false; };
+        if !active.placement.as_ref().is_some_and(|body| body.current(runtime.pool()))
+            || tail.rows.len() >= SEALS || tail.generation != self.generation || revision.get() <= tail.through
+        { return false; }
+        let std::collections::btree_map::Entry::Vacant(slot) = tail.rows.entry(file.inode) else { return false; };
+        slot.insert(DrainRow { file, revision, joined: false });
+        tail.generation = file.version;
+        true
+    }
+}
+
+/// Shared by the import's attachments. This is a handle to the actual
+/// funding ledger, not a snapshot of a receiver or a second set of locks.
+#[cfg(target_os = "linux")]
+#[derive(Clone)]
+pub struct FileDependencies(Arc<PendingPayload>);
+
+#[cfg(target_os = "linux")]
+impl FileDependencies {
+    pub fn file_admission(&self, dataset: [u8; 16]) -> FileAdmission {
+        let ledger = self.0.lock();
+        let Some((slot, active)) = ledger.drains.iter().enumerate().find_map(|(slot, entry)| {
+            entry.as_ref().filter(|d| d.dataset == dataset && d.abandoned_group.is_none()).map(|d| (slot, d))
+        }) else { return FileAdmission::Open; };
+        let Some(tail) = &active.tail else { return FileAdmission::Wait; };
+        if active.placement.is_none() || tail.rows.len() >= SEALS { return FileAdmission::Wait; }
+        FileAdmission::Disjoint(DrainEdit { import: Arc::clone(&self.0), slot, ticket: active.ticket,
+            generation: tail.generation, admitted: tail.rows.len() })
+    }
+
+    /// Only a non-partitionable live group needs this exclusion. The
+    /// selector opens a priced successor immediately on taking custody.
+    pub fn materializing(&self, dataset: [u8; 16]) -> bool {
+        !self.permits(dataset, None)
+    }
+
+    pub fn permits(&self, dataset: [u8; 16], ticket: Option<u64>) -> bool {
+        let ledger = self.0.lock();
+        ledger.drains.iter().flatten().find(|d| d.dataset == dataset && d.abandoned_group.is_none())
+            .map(|row| row.ticket) == ticket
+    }
+
+    /// A live ticket prevents takeover. An abandoned group instead needs
+    /// the departing owner's terminal barrier before the engine may leave.
+    pub fn owes_file_drain(&self, dataset: [u8; 16]) -> bool {
+        self.0.lock().drains.iter().flatten().any(|row| row.dataset == dataset)
+    }
+
+    pub fn abandoned_drain(&self) -> Option<([u8; 16], u64)> {
+        self.0.lock().drains.iter().flatten()
+            .find_map(|row| row.abandoned_group.map(|group| (row.dataset, group)))
+    }
+
+    pub fn complete_abandoned_drain(&self, dataset: [u8; 16], group: u64) {
+        let mut ledger = self.0.lock();
+        if let Some(slot) = ledger.drains.iter_mut().find(|slot| {
+            slot.as_ref().is_some_and(|row| row.dataset == dataset && row.abandoned_group == Some(group))
+        }) { *slot = None; }
+    }
+
+    /// Discharge only abandoned duties proved by this dataset's selected
+    /// group and a subsequent successful final member barrier.
+    pub fn finish_file_drains(&self, dataset: [u8; 16], through: u64) {
+        let mut ledger = self.0.lock();
+        for slot in &mut ledger.drains {
+            if slot.as_ref().is_some_and(|row| row.dataset == dataset
+                && row.abandoned_group.is_some_and(|group| group <= through))
+            {
+                *slot = None;
+            }
+        }
+    }
+
+    pub fn fence(&self) {
+        self.0.1.store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    pub fn fenced(&self) -> bool {
+        self.0.1.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
+/// Non-cloneable custody. No removal or reuse of the slot is possible
+/// until handoff to the selector, cancellation or terminal failure.
+#[cfg(target_os = "linux")]
+#[must_use]
+pub struct FileDrain {
+    cut: PayloadCut,
+    dataset: [u8; 16],
+    slot: usize,
+    ticket: u64,
+    publish_on_drop: Option<u64>,
+    rows: Box<[DrainRow]>,
+}
+
+#[cfg(target_os = "linux")]
+impl FileDrain {
+    pub fn ticket(&self, runtime: &PoolRuntime, dataset: [u8; 16]) -> Option<u64> {
+        (Arc::ptr_eq(&runtime.pending_payload, &self.cut.import) && self.dataset == dataset)
+            .then_some(self.ticket)
+    }
+
+    /// Leave the spent group's obligation in its existing slot. No new
+    /// memory allocation or filesystem-owner lock is needed on cancellation.
+    pub fn retain_publication_on_drop(&mut self, group: u64) {
+        self.publish_on_drop = Some(group);
+    }
+
+    /// One member operation has actually posted or returned. This is
+    /// specific to this drain; activity elsewhere on the Pool is irrelevant.
+    pub fn place(&self, body: Option<&tidefs_local_object_store::pool::PendingHostBody>) {
+        let mut ledger = self.cut.import.lock();
+        let active = ledger.drains[self.slot].as_mut().expect("live drain");
+        debug_assert_eq!(active.ticket, self.ticket);
+        active.placement = body.and_then(|pending| pending.buffer_window());
+    }
+
+    pub fn matches_row(&self, runtime: &PoolRuntime, file: FileVersion, claim: &PayloadClaim) -> bool {
+        self.rows.binary_search_by_key(&file.inode, |row| row.file.inode).ok().is_some_and(|at| {
+            let row = &self.rows[at];
+            !row.joined && runtime.funded_at(&self.cut, claim)
+                && row.current(file, Some(claim), &self.cut.import)
+        })
+    }
+
+    pub fn generation(&self, frozen: u64) -> u64 {
+        let ledger = self.cut.import.lock();
+        ledger.drains[self.slot].as_ref().and_then(|d| d.tail.as_ref())
+            .map_or(frozen, |tail| tail.generation)
+    }
+
+    /// Only ordered collection can mark a row joined. A missing live
+    /// claim on its own is not evidence that the file was materialized.
+    pub fn record_join(&mut self, start: usize, count: usize) {
+        for row in &mut self.rows[start..start + count] { row.joined = true; }
+    }
+
+    /// The callback inspects only the locked filesystem's inode/buffer
+    /// indices. It must not enter the ledger or perform I/O. Count plus
+    /// disjoint membership proves exact coverage, including the open tail.
+    pub fn covers<'a>(&self, runtime: &PoolRuntime, dataset: [u8; 16], live: usize,
+        mut lookup: impl FnMut(u64) -> Option<(FileVersion, Option<&'a PayloadClaim>)>) -> bool
+    {
+        if self.ticket(runtime, dataset).is_none() { return false; }
+        let mut expected = 0;
+        for row in &self.rows {
+            let Some((file, claim)) = lookup(row.file.inode) else { return false; };
+            if !row.current(file, claim, &self.cut.import) { return false; }
+            expected += usize::from(!row.joined);
+        }
+        let ledger = self.cut.import.lock();
+        let Some(active) = &ledger.drains[self.slot] else { return false; };
+        if active.ticket != self.ticket || active.abandoned_group.is_some() { return false; }
+        if let Some(tail) = &active.tail {
+            if active.placement.is_some() { return false; }
+            for (&id, row) in &tail.rows {
+                if self.rows.binary_search_by_key(&id, |old| old.file.inode).is_ok() { return false; }
+                let Some((file, claim)) = lookup(id) else { return false; };
+                if !row.current(file, claim, &self.cut.import) { return false; }
+            }
+            expected += tail.rows.len();
+        }
+        expected == live
+    }
+
+    pub fn ready_prefix(&self) -> bool {
+        self.rows.iter().all(|row| row.joined)
+    }
+
+    pub fn batch(&self, start: usize) -> ([u64; SEALS], usize) {
+        let mut batch = [0; SEALS];
+        let rows = &self.rows[start..];
+        let count = rows.len().min(SEALS);
+        for (slot, row) in batch.iter_mut().zip(rows) { *slot = row.file.inode; }
+        (batch, count)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for FileDrain {
+    fn drop(&mut self) {
+        let mut ledger = self.cut.import.lock();
+        let slot = &mut ledger.drains[self.slot];
+        if let Some(group) = self.publish_on_drop {
+            let abandoned = slot.as_mut().expect("live drain slot");
+            abandoned.abandoned_group = Some(group);
+            abandoned.tail = None;
+        } else {
+            *slot = None;
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl PoolRuntime {
+    pub fn file_dependencies(&self) -> FileDependencies {
+        FileDependencies(Arc::clone(&self.pending_payload))
+    }
+
+    /// Called by the semantic owner with exclusive admission held. It
+    /// supplies its existing ordered, unique dirty keys before yielding.
+    pub fn begin_file_drain<'a>(&self, dataset: [u8; 16], allow_tail_at: Option<u64>,
+        claims: impl ExactSizeIterator<Item = Option<(FileVersion, &'a PayloadClaim)>>,
+    ) -> Result<Option<FileDrain>> {
+        let invalid = || PoolRuntimeError::InvalidPayloadClaim;
+        let mut rows = Vec::with_capacity(claims.len());
+        for entry in claims {
+            let (file, claim) = entry.ok_or_else(invalid)?;
+            if !Arc::ptr_eq(&self.pending_payload, &claim.owner) || !claim.rooted || claim.volume
+                || rows.last().is_some_and(|last: &DrainRow| last.file.inode >= file.inode)
+            { return Err(invalid()); }
+            rows.push(DrainRow { file, revision: claim.revision.ok_or_else(invalid)?, joined: false });
+        }
+        if rows.is_empty() { return Err(invalid()); }
+        let mut ledger = self.pending_payload.lock();
+        if ledger.drains.iter().flatten().any(|d| d.dataset == dataset) { return Ok(None); }
+        let Some(slot) = ledger.drains.iter().position(Option::is_none) else { return Ok(None); };
+        let cut = PayloadCut { import: Arc::clone(&self.pending_payload), through: ledger.frontier };
+        let ticket = ledger.drain_serial.checked_add(1).ok_or(PoolRuntimeError::Bounds)?;
+        ledger.drain_serial = ticket;
+        let tail = allow_tail_at.map(|generation| DrainTail { through: cut.through, generation,
+            rows: std::collections::BTreeMap::new() });
+        ledger.drains[slot] = Some(Draining { dataset, ticket, tail, placement: None, abandoned_group: None });
+        Ok(Some(FileDrain { cut, slot, dataset, ticket, publish_on_drop: None, rows: rows.into_boxed_slice() }))
+    }
+}
+
 /// One dataset writer's unpublished physical append cost, in Pool credit units.
 /// Dropping the claim abandons its reservation, not any durable data.
 #[derive(Debug)]
@@ -317,6 +809,7 @@ pub struct PayloadClaim {
     fixed: u64,
     rooted: bool,
     volume: bool,
+    revision: Option<NonZeroU64>,
     seal: Option<Ticket>,
 }
 impl PayloadClaim {
@@ -326,6 +819,7 @@ impl PayloadClaim {
             fixed: 0,
             rooted: false,
             volume: false,
+            revision: None,
             seal: None,
         }
     }
@@ -349,7 +843,7 @@ impl PayloadClaim {
 
     /// Hold a writer's already-priced body and selecting root across loss
     /// of its inode slot. A rejected preflight drops only the extra reference.
-    pub fn pin_file(&mut self, runtime: &PoolRuntime) -> Result<Option<FileSeal>> {
+    pub fn pin_file(&mut self, runtime: &PoolRuntime) -> Result<Option<PayloadSeal>> {
         if !Arc::ptr_eq(&self.owner, &runtime.pending_payload) || self.volume || !self.rooted {
             return Err(PoolRuntimeError::InvalidPayloadClaim);
         }
@@ -377,29 +871,34 @@ impl PayloadClaim {
                 .is_some_and(|price| price <= peers)
     }
 
-    fn pin_slot(&mut self, runtime: &PoolRuntime) -> Result<Option<FileSeal>> {
+    fn pin_slot(&mut self, runtime: &PoolRuntime) -> Result<Option<PayloadSeal>> {
         #[cfg(target_os = "linux")]
-        if runtime.checkpoint_credit.is_some() {
-            // The current prefix is no longer available for a fresh
-            // quote. Pin only the exact residual-bound overwrite debit;
-            // no extra payload, preparation or root conversion here.
-            if self.volume || !self.rooted || !runtime.pool.has_single_raw_checkpoint_inventory()
-                || !runtime.can_fund_checkpoint_file(Some(self), self.reserved_bytes())
-            { return Ok(None); }
-        } else if runtime.hosted_volume_checkpoint_active() {
-            if !runtime.volume_covers_file(self) { return Ok(None); }
-        } else { self.check_flush(runtime)?; }
+        let successor = match &runtime.publisher {
+            super::Publisher::Idle => { self.check_flush(runtime)?; None }
+            super::Publisher::File(credit) if !self.volume && self.rooted
+                && runtime.pool.has_single_raw_checkpoint_inventory()
+                && runtime.can_admit_checkpoint_successor() => Some(credit),
+            super::Publisher::Volume { .. } if runtime.volume_covers_file(self) => None,
+            _ => return Ok(None),
+        };
         #[cfg(not(target_os = "linux"))]
         self.check_flush(runtime)?;
         let mut ledger = self.owner.lock();
+        #[cfg(target_os = "linux")]
+        if let Some(credit) = successor {
+            match runtime.pending_payload.check_file_successor(&ledger, credit, Some(self), self.cost(&ledger)) {
+                Ok(()) => (),
+                Err(PoolRuntimeError::FileSuccessorDeferred) => return Ok(None),
+                Err(error) => return Err(error),
+            }
+        }
         if ledger.attached(self.seal) { return Ok(None); }
         let Some(slot) = ledger.seals.iter().position(Option::is_none) else { return Ok(None); };
-        let birth = ledger.last_seal.checked_add(1).ok_or(PoolRuntimeError::Bounds)?;
-        ledger.last_seal = birth;
+        let birth = self.revision.ok_or(PoolRuntimeError::InvalidPayloadClaim)?;
         let ticket = Ticket { slot, birth };
         ledger.seals[slot] = Some(Seal { birth, retained: None });
         self.seal = Some(ticket);
-        Ok(Some(FileSeal { owner: Arc::clone(&self.owner), ticket }))
+        Ok(Some(PayloadSeal { owner: Arc::clone(&self.owner), ticket }))
     }
 
     pub fn reserved_bytes(&self) -> u64 {
@@ -430,24 +929,27 @@ impl PayloadClaim {
         };
         let growth = next.saturating_sub(held);
         #[cfg(target_os = "linux")]
-        let successor = runtime.checkpoint_credit.is_some();
+        let successor = match runtime.publisher {
+            super::Publisher::Idle => false,
+            super::Publisher::File(_) | super::Publisher::Volume { .. } => true,
+            super::Publisher::Derivative { .. } | super::Publisher::Physical { .. } => return Err(PoolRuntimeError::InvalidPayloadClaim),
+        };
         #[cfg(not(target_os = "linux"))]
         let successor = false;
-        if successor && (!independent || self.volume || dataset != super::ROOT_DATASET_ID
-            || local_floor != runtime.filesystem_reserved_bytes(dataset)
-            || !runtime.can_admit_checkpoint_successor())
-        {
-            return Err(PoolRuntimeError::InvalidPayloadClaim);
+        #[cfg(target_os = "linux")]
+        if successor {
+            if self.volume || !Arc::ptr_eq(&self.owner, &runtime.pending_payload) {
+                return Err(PoolRuntimeError::InvalidPayloadClaim);
+            }
+            let floor = runtime.file_successor_floor(dataset, local_floor, dirty_siblings, independent)?;
+            return self.resize_inner(runtime, floor, next, growth, next != 0, true);
         }
-        let protected = if growth == 0 && !successor {
+        let protected = if growth == 0 {
             0
         } else {
             let logical = runtime.other_file_reservations(dataset, dirty_siblings)
                 .and_then(|peers| peers.checked_add(local_floor))
                 .ok_or(PoolRuntimeError::PhysicalNoSpace { requested_bytes: growth, available_bytes: 0 })?;
-            if successor && logical != runtime.root.file_reservations.total {
-                return Err(PoolRuntimeError::InvalidPayloadClaim);
-            }
             runtime.file_claim_grant_floor(logical, independent)?
         };
         // Admission prices the entire replacement claim. This caller asks
@@ -473,7 +975,8 @@ impl PayloadClaim {
         request: u64,
         rooted: bool,
     ) -> Result<()> {
-        self.resize_inner(runtime, floor, next, request, rooted, false)
+        let successor = self.volume && runtime.can_admit_checkpoint_successor();
+        self.resize_inner(runtime, floor, next, request, rooted, successor)
     }
 
     fn resize_inner(
@@ -484,63 +987,56 @@ impl PayloadClaim {
             return Err(PoolRuntimeError::InvalidPayloadClaim);
         }
         #[cfg(target_os = "linux")]
-        if runtime.hosted_volume_checkpoint_active() { return Err(PoolRuntimeError::volume_selector_busy()); }
+        match runtime.publisher {
+            super::Publisher::Volume { .. } if self.volume || !successor => return Err(PoolRuntimeError::volume_selector_busy()),
+            super::Publisher::Derivative { .. } | super::Publisher::Physical { .. } => return Err(PoolRuntimeError::InvalidPayloadClaim),
+            _ => (),
+        }
         let mut ledger = self.owner.lock();
         let pinned = ledger.attached(self.seal);
         let old = if pinned { 0 } else { self.cost(&ledger) };
         #[cfg(target_os = "linux")]
-        if runtime.checkpoint_credit.is_some() && (!successor || pinned || !rooted) {
-            return Err(PoolRuntimeError::InvalidPayloadClaim);
+        if let Some(credit) = runtime.publisher.residual() {
+            if self.volume {
+                // No file reservation can be converted by a sibling volume.
+                // Include the larger live floor through the complete root
+                // transition, even for an equal-price overwrite.
+                if credit.host.lost() { return Err(PoolRuntimeError::PublicationRequiresReopen); }
+                if !successor || !rooted || pinned || !credit.live() || next < ledger.root_price
+                    || floor != credit.volume_floor
+                    || !credit.replacement_limit(&ledger, Some(self))
+                        .is_some_and(|limit| next <= limit)
+                { return Err(PoolRuntimeError::volume_selector_busy()); }
+            } else {
+                if !successor { return Err(PoolRuntimeError::InvalidPayloadClaim); }
+                if !rooted || floor != credit.file_floor { return Err(PoolRuntimeError::FileSuccessorDeferred); }
+                self.owner.check_file_successor(&ledger, credit, Some(self), next)?;
+            }
+        } else if successor {
+            return Err(PoolRuntimeError::FileSuccessorDeferred);
         }
-        if !pinned && old == next && self.rooted == rooted { return Ok(()); }
+        if !pinned && old == next && self.rooted == rooted {
+            self.revision = ledger.issue(next)?;
+            return Ok(());
+        }
         let fixed = next.checked_sub(if rooted { ledger.root_price } else { 0 })
             .ok_or(PoolRuntimeError::InvalidPayloadClaim)?;
         let others = ledger.total() - old;
         let roots = ledger.roots - u64::from(self.rooted && !pinned) + u64::from(rooted);
-        if successor {
-            #[cfg(target_os = "linux")]
-            {
-                let credit = runtime.checkpoint_credit.as_ref().ok_or(PoolRuntimeError::InvalidPayloadClaim)?;
-                if !credit.live() || self.volume || floor != credit.file_floor {
-                    return Err(PoolRuntimeError::InvalidPayloadClaim);
-                }
-                let available = credit.file_limit(&ledger, Some(self)).unwrap_or(0);
-                if next > available {
-                    return Err(PoolRuntimeError::PhysicalNoSpace {
-                        requested_bytes: request,
-                        available_bytes: available,
-                    });
-                }
-            }
-            #[cfg(not(target_os = "linux"))]
-            return Err(PoolRuntimeError::InvalidPayloadClaim);
-        } else if next > old {
-            let protected = ledger.staged_preparation(roots)
-                .and_then(|bytes| others.checked_add(bytes))
-                .and_then(|bytes| bytes.checked_add(floor))
-                .ok_or(PoolRuntimeError::Bounds)?;
-            runtime.check_payload_capacity(next, protected, request)?;
-            // With a peer, neither publisher may borrow the other's barrier
-            // space. A solo checkpoint can use the Pool's commit reserve.
-            if roots > 1 {
-                if let Some(limit) = runtime.pool.raw_checkpoint_payload_limit(roots)? {
-                    let available = limit.saturating_sub(protected);
-                    if next > available {
-                        return Err(PoolRuntimeError::PhysicalNoSpace {
-                            requested_bytes: request,
-                            available_bytes: available,
-                        });
-                    }
-                }
-            }
+        if !successor && next > old {
+            ledger.check_growth(runtime, roots, others, floor, next, request)?;
         }
         others.checked_add(next).ok_or(PoolRuntimeError::Bounds)?;
         // Change shared ownership only after every capacity check succeeds.
+        self.revision = ledger.issue(next)?;
         if !ledger.retain(self.seal.take(), self.fixed, self.rooted) { ledger.fixed -= self.fixed; }
         ledger.fixed += fixed;
         ledger.roots = roots;
         if self.volume {
             ledger.volumes = ledger.volumes - u64::from(self.rooted) + u64::from(rooted);
+            ledger.rooted_volume_fixed = ledger.rooted_volume_fixed
+                - if self.rooted { self.fixed } else { 0 }
+                + if rooted { fixed } else { 0 };
         }
         self.fixed = fixed;
         self.rooted = rooted;
@@ -578,8 +1074,10 @@ impl PayloadClaim {
             }
             if self.volume && self.rooted {
                 ledger.volumes -= 1;
+                ledger.rooted_volume_fixed -= self.fixed;
             }
             self.fixed = 0;
+            self.revision = None;
             self.rooted = false;
         }
     }
@@ -602,7 +1100,7 @@ impl StagedFileCheckpoint {
     #[cfg(target_os = "linux")]
     pub fn try_metadata_group(runtime: &PoolRuntime) -> Result<Option<Self>> {
         if !runtime.can_protect_ordinary_root() || runtime.pending_metadata.is_some()
-            || runtime.checkpoint_credit.is_some() || runtime.pending_payload.total() != 0
+            || !runtime.publisher.idle() || runtime.pending_payload.total() != 0
             || runtime.root.catalog.len() != 1 || runtime.root.dataset_roots.len() != 1
             || !runtime.root.dataset_roots.contains_key(&super::ROOT_DATASET_ID)
             || runtime.root.file_reservations.total != 0
@@ -656,5 +1154,36 @@ impl StagedFileCheckpoint {
 impl Drop for StagedFileCheckpoint {
     fn drop(&mut self) {
         self.0.owner.lock().staged -= 1;
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod drain_custody_tests {
+    use super::*;
+
+    #[test]
+    fn cancelling_spent_drain_leaves_exact_debt_without_excluding_a_sibling() {
+        let import = Arc::new(PendingPayload::new(0));
+        let deps = FileDependencies(Arc::clone(&import));
+        let dataset = [1; 16];
+        import.lock().drains[0] = Some(Draining { dataset, ticket: 7, placement: None, tail: None, abandoned_group: None });
+        let mut drain = FileDrain {
+            cut: PayloadCut { import, through: 0 }, dataset, slot: 0, ticket: 7,
+            publish_on_drop: None, rows: Vec::new().into_boxed_slice(),
+        };
+        assert!(!deps.permits(dataset, None));
+        assert!(!deps.permits(dataset, Some(6)));
+        assert!(deps.permits(dataset, Some(7)));
+        assert!(deps.permits([2; 16], None));
+        drain.retain_publication_on_drop(13);
+        drop(drain);
+        assert!(!deps.materializing(dataset));
+        assert_eq!(deps.abandoned_drain(), Some((dataset, 13)));
+        deps.finish_file_drains(dataset, 12);
+        deps.finish_file_drains([2; 16], 13);
+        assert_eq!(deps.abandoned_drain(), Some((dataset, 13)));
+        deps.0.lock().drains[1] = Some(Draining { dataset: [2; 16], ticket: 8, placement: None, tail: None, abandoned_group: Some(11) });
+        deps.finish_file_drains(dataset, 13);
+        assert_eq!(deps.abandoned_drain(), Some(([2; 16], 11)));
     }
 }

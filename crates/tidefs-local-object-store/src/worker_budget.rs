@@ -14,6 +14,14 @@ pub struct WorkerBudget {
 
 #[cfg(target_os = "linux")]
 mod node;
+#[cfg(target_os = "linux")]
+pub use crate::primitives::owned::{Computation, ComputeKind, ComputeOutcome};
+
+/// One pre-issued decoder completion for a hosted read. The caller must
+/// already own the compressed-frame debit and the decoded output space.
+#[cfg(target_os = "linux")]
+#[must_use]
+pub struct DecodeReturn(Option<crate::primitives::ReturnSeat>);
 
 #[derive(Debug)]
 struct Budget {
@@ -23,6 +31,8 @@ struct Budget {
     host: std::sync::OnceLock<HostBinding>,
     cap: usize,
     active: Arc<AtomicUsize>,
+    #[cfg(target_os = "linux")]
+    ports: Arc<AtomicUsize>,
     ordinary: Arc<AtomicUsize>,
     #[cfg(target_os = "linux")]
     foreground: [AtomicUsize; 3],
@@ -55,11 +65,15 @@ impl HostBinding {
 }
 
 impl Budget {
-    fn try_reserve(&self, count: usize, cap: usize) -> Option<(Arc<AtomicUsize>, usize)> {
-        self.active.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |active| {
+    fn try_debit(ledger: &Arc<AtomicUsize>, count: usize, cap: usize) -> Option<(Arc<AtomicUsize>, usize)> {
+        ledger.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |active| {
             active.checked_add(count).filter(|&next| next <= cap)
         }).ok()?;
-        Some((Arc::clone(&self.active), count))
+        Some((Arc::clone(ledger), count))
+    }
+
+    fn try_reserve(&self, count: usize, cap: usize) -> Option<(Arc<AtomicUsize>, usize)> {
+        Self::try_debit(&self.active, count, cap)
     }
 }
 
@@ -119,6 +133,8 @@ impl WorkerBudget {
             #[cfg(target_os = "linux")]
             host: std::sync::OnceLock::new(),
             active: Arc::new(AtomicUsize::new(0)),
+            #[cfg(target_os = "linux")]
+            ports: Arc::new(AtomicUsize::new(0)),
             ordinary: Arc::new(AtomicUsize::new(0)),
             #[cfg(target_os = "linux")]
             foreground: std::array::from_fn(|_| AtomicUsize::new(0)),
@@ -268,10 +284,13 @@ impl WorkerBudget {
     /// Never wait for a primitive gang to terminate in the dispatch loop.
     #[cfg(target_os = "linux")]
     pub(crate) fn try_reserve_port(&self) -> Option<WorkerPermit> {
-        if self.limit(1) == 0 { return None; }
+        let cap = self.limit(usize::from(Self::MAX_WORKERS));
+        if cap == 0 { return None; }
         let mut permit = WorkerPermit { pool: None, ordinary: None, node: None };
         if let Some(pool) = &self.pool {
-            let Some(debit) = pool.try_reserve(1, pool.cap) else {
+            // A port is never a worker grant. Bound distinct live
+            // submissions at the effective Pool/node width nevertheless.
+            let Some(debit) = Budget::try_debit(&pool.ports, 1, cap) else {
                 // The live I/O submitter never joins a CPU worker.
                 if let Some(pools) = self.primitives() { pools.port_refused(); }
                 return None;
@@ -336,7 +355,7 @@ impl WorkerBudget {
         result
     }
 
-    fn reserve_optional_once(&self, count: usize) -> Result<WorkerPermit, OptionalWorkerRefusal> {
+    pub(crate) fn reserve_optional_once(&self, count: usize) -> Result<WorkerPermit, OptionalWorkerRefusal> {
         #[cfg(target_os = "linux")]
         {
             use OptionalWorkerRefusal::{HostCredit, PoolCredit, Unconfigured};
@@ -360,7 +379,138 @@ impl WorkerBudget {
     }
 }
 
+/// A queued unit does not retain the imported budget just to acquire a
+/// future worker. The used worker permit keeps its own ledgers through join.
+#[cfg(target_os = "linux")]
+pub(crate) struct ComputeBudget(std::sync::Weak<Budget>);
+
+#[cfg(target_os = "linux")]
+impl ComputeBudget {
+    pub(crate) fn reserve(&self, width: usize) -> Result<WorkerPermit, OptionalWorkerRefusal> {
+        let pool = self.0.upgrade().ok_or(OptionalWorkerRefusal::Unconfigured)?;
+        WorkerBudget { pool: Some(pool), node: None }.reserve_optional_once(width)
+    }
+}
+
 impl WorkerBudget {
+    /// Try to dispatch one bounded, owned unit through this mounted Pool's
+    /// existing primitive bank. Below the shared small-work threshold, from a
+    /// Rayon worker, or without live Pool and node headroom, return the
+    /// untouched closure. Only pre-admission refusal allows inline execution.
+    ///
+    /// `bytes` describes work size for dispatch, not a byte grant. The closure
+    /// must own any existing lane, input, and workspace charges; returned data
+    /// retains any charges it still needs. The bank separately bounds work in
+    /// flight by worker grants and pending results by the Pool's worker ceiling.
+    /// After acceptance, even cancellation cannot retract the computation.
+    #[cfg(target_os = "linux")]
+    pub fn try_compute<T: Send + 'static, J: FnOnce() -> T + Send + 'static>(
+        &self, kind: ComputeKind, bytes: usize, work: J,
+    ) -> Result<Computation<T>, J> {
+        let Some(pools) = self.primitives() else { return Err(work); };
+        pools.try_compute(self, kind, bytes, work)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn prepare_verify(&self, bytes: usize) -> std::io::Result<Option<crate::primitives::VerifySeat>> {
+        if bytes < crate::primitives::MIN_BYTES { return Ok(None); }
+        self.primitives().map(|bank| bank.prepare_verify()).transpose()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn verify_return<T: Send + 'static, J: FnOnce() -> T + Send + 'static>(
+        &self, seat: Option<crate::primitives::VerifySeat>, bytes: usize, work: J,
+    ) -> std::io::Result<ComputeOutcome<T>> {
+        // If collecting inside an already-paid worker, don't queue a job
+        // that could await that same seat. This is decided at collection,
+        // not at media post, which may run on a different carrier.
+        if rayon::current_thread_index().is_some() {
+            drop(seat);
+            return Ok(ComputeOutcome::Inline(work()));
+        }
+        let Some(seat) = seat else {
+            if bytes >= crate::primitives::MIN_BYTES && self.primitives().is_some() {
+                return Err(std::io::Error::other("large frame returned without a verification seat"));
+            }
+            return Ok(ComputeOutcome::Inline(work()));
+        };
+        self.schedule_return(seat, work)
+    }
+
+    /// Admit a possible decode before lending a member descriptor. A serial
+    /// policy or small decode retains the existing inline decision. The
+    /// frame and decoded bytes are paid separately by the hosted read.
+    #[cfg(target_os = "linux")]
+    pub fn prepare_decode_return(&self, bytes: usize) -> std::io::Result<DecodeReturn> {
+        if bytes < crate::primitives::MIN_BYTES || rayon::current_thread_index().is_some() {
+            return Ok(DecodeReturn(None));
+        }
+        let Some(pools) = self.primitives() else { return Ok(DecodeReturn(None)); };
+        let cap = self.limit(usize::from(Self::MAX_WORKERS));
+        pools.prepare_decode_return(cap).map(|seat| DecodeReturn(Some(seat)))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn decode_return<T: Send + 'static, J: FnOnce() -> T + Send + 'static>(
+        &self, return_slot: DecodeReturn, work: J,
+    ) -> std::io::Result<ComputeOutcome<T>> {
+        match return_slot.0 {
+            Some(seat) => self.schedule_return(seat, work),
+            None => Ok(ComputeOutcome::Inline(work())),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn schedule_return<T: Send + 'static, J: FnOnce() -> T + Send + 'static>(
+        &self, seat: crate::primitives::ReturnSeat, work: J,
+    ) -> std::io::Result<ComputeOutcome<T>> {
+        let pools = self.primitives().ok_or_else(|| std::io::Error::other("lost compute bank"))?;
+        let pool = self.pool.as_ref().expect("return from a mounted budget");
+        pools.schedule_return(ComputeBudget(Arc::downgrade(pool)), seat, work).map(ComputeOutcome::Pending)
+    }
+
+    /// Schedule one bounded continuation. Only small units, a serial Pool
+    /// policy, or an already admitted Rayon worker execute inline. A queued
+    /// unit owns its captures; `resident_bytes` includes input and output
+    /// at their peak, in addition to the original lane's authority/charges.
+    /// `parallel_limit` limits running owned units of this kind in the Pool.
+    #[cfg(target_os = "linux")]
+    pub fn schedule_compute<T: Send + 'static, J: FnOnce() -> T + Send + 'static>(
+        &self, kind: ComputeKind, bytes: usize, resident_bytes: usize, parallel_limit: usize, work: J,
+    ) -> std::io::Result<ComputeOutcome<T>> {
+        self.schedule_team(kind, bytes, resident_bytes, parallel_limit, 1, move |_| work())
+    }
+
+    /// Run one immutable assembly. `work` receives the number of seats
+    /// exclusively assigned to it, including the caller. It must join any
+    /// independent windows in that same executor before returning.
+    #[cfg(target_os = "linux")]
+    pub fn schedule_encoding<T: Send + 'static, J: FnOnce(usize) -> T + Send + 'static>(
+        &self, bytes: usize, resident_bytes: usize, parallel_limit: usize, width: usize, work: J,
+    ) -> std::io::Result<ComputeOutcome<T>> {
+        self.schedule_team(ComputeKind::Encode, bytes, resident_bytes, parallel_limit,
+            self.optional_width(width.min(parallel_limit)).max(1), work)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn schedule_team<T: Send + 'static, J: FnOnce(usize) -> T + Send + 'static>(
+        &self, kind: ComputeKind, bytes: usize, resident_bytes: usize, parallel_limit: usize,
+        demand: usize, work: J,
+    ) -> std::io::Result<ComputeOutcome<T>> {
+        if bytes < crate::primitives::MIN_BYTES || parallel_limit == 0 || rayon::current_thread_index().is_some() {
+            return Ok(ComputeOutcome::Inline(work(1)));
+        }
+        let Some(pools) = self.primitives() else {
+            // No primitive bank is created under a serial or unconfigured
+            // policy. This is not a worker or controller startup failure.
+            return Ok(ComputeOutcome::Inline(work(1)));
+        };
+        let pool = self.pool.as_ref().expect("mounted budget has a Pool");
+        let cap = self.limit(usize::from(Self::MAX_WORKERS));
+        pools.schedule_compute(ComputeBudget(Arc::downgrade(pool)), kind, resident_bytes, parallel_limit, cap, demand, work)
+            .map(ComputeOutcome::Pending)
+    }
+
     // All process-local callers of this Pool use the same primitive lanes.
     // A permit from another Pool or roster cannot back a handoff.
     pub(crate) fn primitives(&self) -> Option<&crate::primitives::Pools> {
@@ -476,8 +626,8 @@ mod tests {
         };
         let restricted = roster(2);
         let owner = WorkerBudget::new(Some(4)).with_node_slots(&restricted).unwrap();
-        // A second socket charges the Pool but leaves the node locks
-        // to the provider. It cannot consume execution headroom twice.
+        // The extra submission ledger caps sockets at the effective
+        // width (two), without charging execution or taking node locks.
         let submit = owner.try_reserve_port().unwrap();
         let all_node_slots = owner.try_reserve(2).unwrap();
         let last_submit = owner.try_reserve_port().unwrap();

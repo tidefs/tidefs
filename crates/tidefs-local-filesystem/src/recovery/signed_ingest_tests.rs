@@ -376,7 +376,7 @@ fn inspect_signed_graphs(case: TerminalCase) {
         return;
     }
     let opened = PoolRuntime::open(inspect()).unwrap();
-    assert_eq!(opened.dataset_root(dataset), Some(&base));
+    assert_eq!(opened.dataset_root(dataset), Some(base));
     let checked = LocalFileSystem::inspect_ingest_signed_graphs(inspect(), key);
     if case == TerminalCase::WrongKey {
         // The predecessor and raw pair are valid. Only filesystem

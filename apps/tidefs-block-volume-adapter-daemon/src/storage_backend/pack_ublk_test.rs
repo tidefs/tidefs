@@ -182,7 +182,7 @@ fn run(directory: &Path, member: &Path, control_limit: Option<u64>, cut: bool) -
             assert_eq!(actual.0[..4096], [0xf9; 4096]);
             let mut owner = runtime.lock().unwrap();
             let generation = owner.generation();
-            let root = *owner.dataset_root(DATASET).unwrap();
+            let root = owner.dataset_root(DATASET).unwrap();
             let frontiers = owner.pool().raw_member_next_records();
             let result = owner.configure_named_pack_directory(unsupported.path());
             if result.is_ok() {
@@ -196,7 +196,7 @@ fn run(directory: &Path, member: &Path, control_limit: Option<u64>, cut: bool) -
             assert!(matches!(result, Err(PoolRuntimeError::Store(tidefs_local_object_store::StoreError::Io { source, .. }))
                 if source.raw_os_error() == Some(libc::EOPNOTSUPP)));
             assert_eq!(owner.generation(), generation);
-            assert_eq!(*owner.dataset_root(DATASET).unwrap(), root);
+            assert_eq!(owner.dataset_root(DATASET).unwrap(), root);
             assert_eq!(owner.pool().raw_member_next_records(), frontiers);
             assert!(!owner.publication_requires_reopen());
             assert!(fs::read_dir(unsupported.path()).unwrap().next().is_none());
@@ -226,7 +226,7 @@ fn run(directory: &Path, member: &Path, control_limit: Option<u64>, cut: bool) -
             if chunk == VICTIMS + 1 && cut_mode == "replaced" {
                 let (root, frontiers) = {
                     let owner = runtime.lock().unwrap();
-                    (*owner.dataset_root(DATASET).unwrap(), owner.pool().raw_member_next_records())
+                    (owner.dataset_root(DATASET).unwrap(), owner.pool().raw_member_next_records())
                 };
                 fs::rename(&packs, directory.join("original-packs")).unwrap();
                 fs::create_dir(&packs).unwrap();
@@ -236,7 +236,7 @@ fn run(directory: &Path, member: &Path, control_limit: Option<u64>, cut: bool) -
                 let result = result.recv_timeout(TIMEOUT).unwrap();
                 assert!(matches!(result, Err(PoolRuntimeError::Store(tidefs_local_object_store::StoreError::Io { .. }))), "move after directory replacement: {result:?}");
                 let owner = runtime.lock().unwrap();
-                assert_eq!(*owner.dataset_root(DATASET).unwrap(), root);
+                assert_eq!(owner.dataset_root(DATASET).unwrap(), root);
                 assert_eq!(owner.pool().raw_member_next_records(), frontiers);
                 assert!(owner.pool().get_with_current_receipt(DeviceIoClass::Data, victims[0].key).unwrap().is_some());
                 break;
@@ -247,7 +247,7 @@ fn run(directory: &Path, member: &Path, control_limit: Option<u64>, cut: bool) -
                         let mut owner = runtime.lock().unwrap();
                         assert_eq!(owner.pool().properties().low_watermark_bytes, 0);
                         owner.pool_mut().set_low_watermark_bytes(u64::MAX);
-                        (*owner.dataset_root(DATASET).unwrap(), owner.pool().raw_member_next_records())
+                        (owner.dataset_root(DATASET).unwrap(), owner.pool().raw_member_next_records())
                     };
                     assert!(fs::read_dir(&packs).unwrap().next().is_none());
                     let (reply, result) = mpsc::channel();
@@ -256,7 +256,7 @@ fn run(directory: &Path, member: &Path, control_limit: Option<u64>, cut: bool) -
                     assert!(matches!(result, Err(PoolRuntimeError::Store(tidefs_local_object_store::StoreError::NoSpace))),
                         "raw watermark failed to refuse pack publication: {result:?}");
                     let owner = runtime.lock().unwrap();
-                    assert_eq!(*owner.dataset_root(DATASET).unwrap(), root);
+                    assert_eq!(owner.dataset_root(DATASET).unwrap(), root);
                     assert_eq!(owner.pool().raw_member_next_records(), frontiers);
                     assert!(!owner.publication_requires_reopen());
                     let entries = fs::read_dir(&packs).unwrap().map(|entry| {
@@ -277,12 +277,12 @@ fn run(directory: &Path, member: &Path, control_limit: Option<u64>, cut: bool) -
                     let owner = runtime.lock().unwrap();
                     let reader = owner.open_volume("vol").unwrap();
                     compare_read_view(&reader, &owner, VICTIMS);
-                    detached = Some((reader, *owner.dataset_root(DATASET).unwrap()));
+                    detached = Some((reader, owner.dataset_root(DATASET).unwrap()));
                 }
                 if cut_mode == "pack-publication" {
                     let (root, frontiers) = {
                         let owner = runtime.lock().unwrap();
-                        (*owner.dataset_root(DATASET).unwrap(), owner.pool().raw_member_next_records())
+                        (owner.dataset_root(DATASET).unwrap(), owner.pool().raw_member_next_records())
                     };
                     let replacement = runtime.lock().unwrap().pool().prepare_named_pack(&[0x69; SIZE]).unwrap().key();
                     let (reply, result) = mpsc::channel();
@@ -306,14 +306,14 @@ fn run(directory: &Path, member: &Path, control_limit: Option<u64>, cut: bool) -
                     let result = result.recv_timeout(TIMEOUT).unwrap();
                     if matches!(result, Ok(true)) {
                         let owner = runtime.lock().unwrap();
-                        assert_ne!(*owner.dataset_root(DATASET).unwrap(), root);
+                        assert_ne!(owner.dataset_root(DATASET).unwrap(), root);
                         assert!(owner.open_volume("vol").unwrap().read_blocks(&owner, CHUNK / 4096, 16).is_err());
                         panic!("NAMED-PACK-PUBLICATION-BAD-ROOT: selected replacement inode");
                     }
                     assert!(matches!(result, Err(PoolRuntimeError::Store(tidefs_local_object_store::StoreError::Io { source, .. }))
                         if source.to_string().contains("pack path no longer names the prepared inode")));
                     let owner = runtime.lock().unwrap();
-                    assert_eq!(*owner.dataset_root(DATASET).unwrap(), root);
+                    assert_eq!(owner.dataset_root(DATASET).unwrap(), root);
                     assert_eq!(owner.pool().raw_member_next_records(), frontiers);
                     assert!(owner.pool().get_with_current_receipt(DeviceIoClass::Data, victims[0].key).unwrap().is_some());
                     drop(owner);
@@ -412,7 +412,7 @@ fn run(directory: &Path, member: &Path, control_limit: Option<u64>, cut: bool) -
             }
             if let Some((reader, captured)) = detached.as_ref() {
                 let mut owner = runtime.lock().unwrap();
-                assert_ne!(owner.dataset_root(DATASET).unwrap(), captured);
+                assert_ne!(owner.dataset_root(DATASET).unwrap(), *captured);
                 if detached_checkpoint_at.is_none() && owner.pool().has_raw_online_checkpoint_work() {
                     owner.checkpoint_standalone_raw_retirement().unwrap();
                     detached_checkpoint_at = Some(last);
@@ -457,10 +457,10 @@ fn run(directory: &Path, member: &Path, control_limit: Option<u64>, cut: bool) -
                 let mut owner = runtime.lock().unwrap();
                 if owner.pool().has_raw_online_checkpoint_work() {
                     let before = owner.pool().raw_member_next_records();
-                    let root = *owner.dataset_root(DATASET).unwrap();
+                    let root = owner.dataset_root(DATASET).unwrap();
                     let result = owner.checkpoint_standalone_raw_retirement();
                     assert_eq!(owner.pool().raw_member_next_records(), before);
-                    assert_eq!(*owner.dataset_root(DATASET).unwrap(), root);
+                    assert_eq!(owner.dataset_root(DATASET).unwrap(), root);
                     for old in &victims {
                         assert!(owner.pool().get_with_current_receipt(DeviceIoClass::Data, old.key).unwrap().is_some());
                     }
@@ -494,7 +494,7 @@ fn run(directory: &Path, member: &Path, control_limit: Option<u64>, cut: bool) -
             if let Some((selected, replacement)) = retire_replacement.as_ref() {
                 let mut owner = runtime.lock().unwrap();
                 if owner.pool().has_raw_online_checkpoint_work() {
-                    let root = *owner.dataset_root(DATASET).unwrap();
+                    let root = owner.dataset_root(DATASET).unwrap();
                     let generation = owner.generation();
                     let arm = Path::new("/pack-retire-arm");
                     let observed = Path::new("/pack-retire-observed");
@@ -528,7 +528,7 @@ fn run(directory: &Path, member: &Path, control_limit: Option<u64>, cut: bool) -
                     if attempted {
                         fs::remove_file(observed).unwrap();
                         result.unwrap();
-                        assert_eq!(*owner.dataset_root(DATASET).unwrap(), root);
+                        assert_eq!(owner.dataset_root(DATASET).unwrap(), root);
                         assert_eq!(owner.generation(), generation);
                         assert!(!owner.publication_requires_reopen());
                         assert!(owner.pool().get_with_current_receipt(DeviceIoClass::Data, victims[0].key).unwrap().is_none());
@@ -552,13 +552,13 @@ fn run(directory: &Path, member: &Path, control_limit: Option<u64>, cut: bool) -
                     // This is the same administrative turn used before ublk write
                     // admission, without hiding its specific error behind errno.
                     let before = owner.pool().raw_member_next_records();
-                    let root = *owner.dataset_root(DATASET).unwrap();
+                    let root = owner.dataset_root(DATASET).unwrap();
                     let result = owner.checkpoint_standalone_raw_retirement();
                     assert!(matches!(&result, Err(PoolRuntimeError::Store(tidefs_local_object_store::StoreError::Io { source, .. }))
                         if source.to_string().contains("no longer names the locked pack directory")),
                         "retirement after directory replacement: {result:?}");
                     assert_eq!(owner.pool().raw_member_next_records(), before);
-                    assert_eq!(*owner.dataset_root(DATASET).unwrap(), root);
+                    assert_eq!(owner.dataset_root(DATASET).unwrap(), root);
                     for old in &victims {
                         assert!(owner.pool().get_with_current_receipt(DeviceIoClass::Data, old.key).unwrap().is_some());
                     }

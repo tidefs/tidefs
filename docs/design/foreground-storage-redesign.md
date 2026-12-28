@@ -8,6 +8,522 @@ reduce the durability contract or change deployed Pools.
 
 ## Succession design and acceptance
 
+### One imported Pool owns the transaction
+
+At `a9d3ac4579` the host service arbitrates a publication word, the
+adapter decides whether it needs a cut, and two Runtime fields describe
+an issued filesystem or volume root. Both clients reconstruct the same
+predecessor, choose a physical posting route, classify a refusal, poll the
+lower job and replace the same canonical root. Maintenance uses the
+filesystem credit as a marker. The independent fields can describe states
+that the one physical publisher could never produce. An idle observation
+at a caller is not permission to start an edit.
+
+Use a single publication state under the imported Pool owner. A ready
+closure consists of borrowed immutable dependencies, a fully priced next
+root and the conditions for advancing that root. Both a file sync and a
+volume flush submit this closure. Before transfer a decline leaves the
+original dependencies and claims with their caller. After transfer only
+the original job may collect. Recheck the import, predecessor, placement
+epoch, semantic dependencies and exact debit. Advance once after verified
+selection, keep the same grant while pending, or fence on uncertainty.
+Reclaim and repair own an exclusive physical turn, never a fictitious
+filesystem grant. Do not copy the candidate root or allocate a second
+queue of prepared work.
+
+A different caller can change which dependencies and guarantees are
+required, not the publisher or the definition of success. Keep strict
+file handoff, the volume inventory contract, forced sync, an outstanding
+file placement and any promised derivative explicit. The host executes
+bounded operations; ports and image custody do not confer permission to
+edit. Reuse the same decision at initial dispatch and continuation.
+
+Reject a second live publisher, a changed predecessor paid from old
+credit, a retry after transfer, or progress obtained by bypassing a
+barrier. Exercise conflicting and independent file, block and maintenance
+requests across the same owner, and repeat the complete mounted workloads
+through recovery. This replaces parallel paths in the unfinished design;
+it makes no change to the on-disk contract.
+
+### Admission must survive the handoff
+
+The unit of admission is a proposed semantic edit, not a queued FUSE
+request or a free worker. Keep the stream and handle dependencies at the
+receiver. Price the dataset obligations and acquire the Pool's short edit
+lease before the first semantic effect. Only refusal *before* that effect
+can park the original input. An owner that must first pay for accepted work
+must be able to do that without taking a second exclusive turn or waiting
+for the blocked input. The short lease cannot span a provider wait.
+
+An imported Pool has one gate. Store placement, filesystem writeback,
+volume installation and maintenance all enter that gate. An exclusive cut
+can move from the semantic owner to the physical publisher only by the
+original ticket. A volume returning from a clean pre-post decline keeps
+that ticket or parks before effect; it never sends the payload back to an
+adapter for resubmission. For either dataset type the Pool resolves the
+same closure into member order and barriers. A mirror predecessor and its
+retention duty, or a fresh derivative and its debit, are requirements of
+that closure, not separate publishers. Never convert a cut made across a
+prior install into authority for a guarded synchronous append.
+
+A reservation and a seal are different events. Number funded revisions
+on successful admission under the shared ledger. This includes a rewrite
+that costs exactly as much as the old one. The owner exposes the number
+only together with its semantic edit; abandoned numbers are harmless gaps,
+not work to drain. Seal the revision, not the current value of a byte
+counter. A filesystem drain captures the high watermark and the dirty
+keys in one owner turn. It can then release the physical ticket while it
+installs bodies. Later revisions cannot consume this drain's body slots.
+A volume FLUSH has exclusive custody of its dirty map and seals that exact
+revision. Both use the same ledger and release rules. These numbers die
+with the import; only selected roots and existing intent records survive
+recovery. Never replay a range of numbers as if it were the set of effects.
+
+A materializing file sync has one frozen table. Each row owns its inode
+birth, base and proposed versions, funded revision and join state. Only
+that table issues body work. For a plain disjoint overwrite an open tail
+can record a new independently funded row while the older members run.
+A younger row has no body slot in the older cut. The owner must find
+both the exact unjoined old rows and all younger debits when it rejoins;
+a missing row is not a completion. Separate the ready prefix when the
+rollback and accounting projection is reversible. An indivisible group
+still uses its ordinary guarded barrier with the validated finite union.
+The same budget covers all older bodies, not one fresh allowance per
+physical call. The offer is open only between successful body issue and
+its terminal. Limit the whole tail to one seal roster and the ordinary
+byte/operation limits. Under the owner, recheck both live balances,
+unchanged file grants, all held revisions and the larger conversion cost
+before a new dirty row can take effect. On conflict return the untouched
+image; never translate a real error into a new attempt. A guarded union
+can charge the original sync for those bounded additional writes, including
+an error in one of them. It is not proof of independent sync latency.
+The window refers to an unreaped body debit, not an assertion that the
+kernel is still executing a write. The Store names the exact held placement:
+an independent reservation with no selector, or the ordinary singleton
+append exclusion while the paid prefix and its stop remain protected.
+The append charge is in the pinned file claims until the cursor advances;
+never add it a second time or count it as unused. A checkpoint, an unrelated
+selector or a returned installation cannot lend this authority. The loan is
+only for a private dirty buffer; even its holder cannot issue another append.
+The next publisher cannot begin while either image is being exchanged.
+
+The receiver knows arrival order and local reply custody, not which
+operations can cross a durability cut. Project pending requests as semantic
+intents. The dataset checks namespace, inode, outstanding drain and earlier
+barrier dependencies together. A sync that has already posted must continue
+to collect. A request permitted to prepare across a frozen selector may
+neither select nor acknowledge. A ready prefix across a prior body is only a
+proposal; the original live file grant, disjoint range, predecessor and
+recoverable projection must all agree. Readiness and dispatch use the same
+decision, which owns neither the input bytes nor a second request queue.
+
+### One selected dataset table, not a copy per transaction
+
+The Pool has already verified the full catalog-to-typed-root join on
+import. Preserve that checked base. Both dataset engines submit a sorted
+set of replacements on it. If the catalog and key set still have their
+exact selected identities, check the ID and kind of every replacement;
+the unchanged rows retain their original checked bindings. Neither equal
+length nor a matching generation proves this relation. A membership edit,
+changed catalog, separately decoded table or independent candidate must
+still pass the complete ordered join. Keep the old base readable until
+selection and discard the candidate on refusal. On success merge once,
+after releasing the old selected reference. No chain of in-memory deltas
+may accrue. Use the same overlay for the filesystem reclaim bindings and
+share unchanged retirement cursors and reservation tables.
+
+The selected table of typed roots is the ordered sequence of checked
+97-byte rows, not a decoded tree plus a second cached transcript. Each
+entry holds the semantic reference and reservation together. A caller
+receives that reference by value; it cannot borrow the row across a
+replacement. The first lookup of a changed ID locates the old row. An
+ordinary candidate emits untouched runs and encodes only the changed
+rows. The aggregate reservation index is a projection for pricing, not
+a second choice of what to encode. It changes with the row and has to
+match the selected bytes at import and after settlement. Only a selected
+candidate may update the shared base. Inserts and removals preserve ID
+order; a failed catalog join still selects nothing.
+
+The encoder hands placement an immutable complete image, not independent
+bytes and an asserted digest. Only the image constructor can bind the two.
+It appends the trailer and continues the same hash over those final bytes.
+Both the Pool receipt and the Runtime selection use that bound value. An
+already complete payload enters through the same image type and is hashed
+in full. This removes a duplicate producer pass, never the member frame,
+readback, predecessor or import verification.
+
+This changes transaction preparation, not the native wire commitment.
+Every writer still streams the complete ordered rows into the canonical
+image and every reader verifies the complete image. The flat commitment
+therefore still sets a linear floor on encoding and recovery. Skipping
+those bytes, or introducing a userspace-only index with no matching native
+reader, is not a valid solution. A durable paged commitment requires one
+change to all writers, importers, protection walks and recovery tools.
+
+The filesystem's snapshot names, retained transaction multiplicities and
+rollback image are one table version. Capture it by reference on entry to
+an open transaction. A snapshot or clone contributes its root transaction
+once per name; a bookmark does not. Replacing a name, restoring a version
+or rebinding imported roots cannot leave the old maximum behind. Ordinary
+commits use the highest retained transaction, not a scan of all names. The
+root-slot ring still chooses the actual next transaction and rejects wrap.
+This summary does not certify the contents of any retained root.
+
+File and volume selection each price an open private suffix on the same
+singleton balance. The charge includes every live root at the larger of
+the two prices, the older volume seal, protected file conversions and any
+unspent preparation. Rejoin must prove the original volume debit and either
+the old peer ceiling or the complete live residual bill. Additional memory
+admission never enlarges the physical peer allowance. In the other direction,
+a private volume edit can use an exact unreaped file reservation before
+there is a checkpoint. Only previously private or mapless leaves qualify;
+there is no read-modify-write, media allocation or new publication turn.
+
+In an ordinary mounted checkpoint the first exact comparison of retained
+names with the selected typed roots supplies a continuity witness. The
+immutable name table keeps it for that version only. The Pool advances its
+invalidation generation when a selected root changes the catalog or edits a
+snapshot row; replacing a row and changing it back still invalidates. The
+witness also requires the same source, import and placement epoch. A lost
+selection, staged catalog, lifecycle rewrite, membership change or missing
+witness takes the checked path. It certifies the unchanged logical binding,
+not the continued health of a physical copy. Explicit reads, repair, scrub,
+retirement and cold open keep their own integrity checks.
+
+One body reservation can cover more than one prepared file. The Pool
+charges each leaf and parent to its own file; the Store admits the complete
+image against its existing delta row and byte bounds. A completed install
+returns its WRITE port before asking for the owner or a selector, including
+on recorded I/O error. Unconfirmed effects retain full custody. Groups over
+the inventory bound still require a contiguous prefix or smaller units.
+
+The selected Store index associates a record address with its birth and
+that birth with the complete checked location. The same two maps constrain
+allocation and enumerate the survivors of a relocation window. A retiring
+checkpoint seeks its explicit nominations, retired births, mutable anchors,
+verified usage and two internal metadata ranges. Other histories cannot
+become omissions. The selected count and framed bytes change only for
+actual omissions; relocation changes neither. This saves the extra scans
+before a direct placement, not the full inventory serialization or the
+required predecessor and successor checks. A failed publication installs
+neither a free address nor an updated total.
+
+Store reports the complete omission proposal after space planning but
+before encoding an inventory. It releases both read locks for the Pool to
+check the named chain, data/receipt pairs and file witnesses. An incomplete
+proposal can fall back to the subset of independently verified file pairs;
+only the accepted proposal is serialized. Nothing can be removed between
+those steps. The Store requires the original import, frontier, selection
+and pins again before encoding and still verifies the media at installation.
+
+### Plan reads from coverage, not from the transport
+
+A file supplies dirty extents and its pinned predecessor clipped to EOF;
+a volume supplies whole edited sectors (including discards) and its
+validated base spans. Resolve the complement of the accepted intervals
+once by the same ordered range rule. Only that complement may demand a
+verified base payload. An accepted zero is an edit, not a miss. Keep the
+source of each byte fixed through the last copy. Do not copy or split a
+whole mapping to mask dirty data for one read.
+
+The volume export borrow freezes its dirty leaves. An admitted leaf already
+owns its verified map; descend only for a missing leaf, even across a
+leaf boundary. Verify every new map observation and every physical birth
+before delivery. A dirty range is not a reason to run unverified I/O on
+the queue thread or downgrade an error into a miss. Unsupported packed
+formats still require their checked loader. Both file and volume keep the
+full integrity contract of every source allocation actually used.
+
+One physical record contract applies to a hosted file frame, a volume
+map node and a volume allocation. Each selected pair contains its body
+and its own receipt. Keep the two integrity domains and the selected
+object checksum when one was observed. File metadata can name a precise
+generation; a volume reference names a digest. Neither is permission to
+ignore placement, change a physical birth or drop mirror agreement. The
+first result remains private until its matching mate has passed both
+frame checks and agrees byte for byte. Never treat a packed adjacent
+child as corroboration of its parent.
+
+The block carrier scatters directly from each such checked image into
+one bounded request result, then drops it. Delta masks can name multiple
+pieces of one allocation. No payload-sized temporary per piece, mirror
+or receipt may accumulate behind a low-bandwidth device. Recheck all
+physical births and the volume view before handing out the result; a
+late failure discards the entire partial assembly.
+
+### Recover, reserve and retire through one physical index
+
+A selected retaining base reserves a birth tranche and recovery budget.
+It does not require every later allocation to be adjacent. The Store
+starts with the selected free map, masks the *entire* replay window,
+metadata, held workspaces and outstanding grants, and charges each new
+aligned range there. A donated extent is preferred, not the sole source
+of physical space. Low-watermark checks count whole grants across gaps;
+no grant can straddle a busy sector. Returning an unselected grant only
+releases its own range in the same epoch. A new base is still required
+when the protected birth, delta or replay budget runs out. No replay rule
+or on-media version changes.
+
+
+At import the Store derives a sparse copy-on-write range index from the
+validated selected inventory and the admitted replay intervals. Index
+births and their exact byte ranges; address order alone cannot distinguish
+old and reissued frames, and adjacent packed frames can share a sector.
+Each sector group summarizes its free prefix, suffix and largest run.
+Reservations debit only a certified region outside replay and exclude
+outstanding workers. Price a retaining checkpoint on a snapshot of this
+index with the old replay window, metadata and active ranges masked.
+Neither file nor volume can interpret an apparent gap independently.
+
+A dropped unselected grant can return only to the same arena incarnation.
+A selected grant remains allocated after its provider returns. Change the
+index on authenticated append, selected delta, or exact retirement and
+relocation joins. Reuse requires durable removal, no outstanding lease,
+no neighbor sharing the space and a fresh birth. This projection accelerates
+lookup but never selects recovery. A retaining fold still encodes and
+verifies the existing inventory. A full base walk at each grant, a changed
+recovery choice, or reissue during outstanding custody rejects this design.
+
+A candidate window is not a reservation. The Store checks the exact
+physical changes *before* either inline or detached relocation can write.
+It visits the nominated births and the two neighbors of each removed
+run. A sector is reusable only when its last owner is gone. Destinations
+must be vacant in the predecessor, not just in the proposed map. Moving a
+record changes its address but preserves its logical lifetime. A grant
+can never buy the bytes of a record it proposes to retire.
+
+Carry the checked map root and the corresponding lifetime edits in the
+same frozen transition. A failed stage drops them. After both media
+choices have succeeded, install that particular projection, including any
+funded detached runway. No fresh search, whole lifetime rebuild or new
+refusal is permitted at that point. A retention-only fold may preserve
+read pins because it has no such edits; a move or omission may not.
+
+Checkpoint planning cannot create records. A single sparse edit describes
+which versions disappear and which retained versions change address.
+Only keys that change own a replacement history. Ordered encoding reads
+unchanged slices directly from the selected history; physical selection
+consumes the exact removed births and copy list, never a set of keys
+inferred later from the reclaim queue. The selected owner applies the
+same edits under the index and history locks after both selector writes.
+Only deletion of a counted current record changes the live totals. This
+also applies to a detached idle repack. A failed stage drops the edit and
+leaves both the original address map and its byte accounting intact.
+
+The exact selector and append cursor are not themselves a description of
+physical occupancy. A detached installation can add a birth without a
+serial append. Bind the proposal to the import and occupancy revision;
+require the number of selected rows after omission to equal the number
+encoded. Never spend the same projection after the revision changes.
+For a normal direct retirement, only search for voluntary copies if the
+existing activation, growth or pressure guarantee calls for them. An
+explicit background repack still compares the cost of moving survivors
+against recovered space.
+
+An ordinary Linux checkpoint uses the same range index to plan the base
+and reserve its descriptor. Remove only the authorized births in the
+candidate map. Keep both maps masked for live grants and pinned workspace;
+only staging excludes predecessor metadata and replay. A scanner of all
+records is not required to find the largest free run. Only a relocation
+request which actually needs to move retained bytes materializes the
+ordered list of movable and fixed intervals. The encoded base is still
+flat: verifying or encoding that base costs the size of the inventory.
+
+A retaining refill has one implementation for warmup and a live owner
+turn. Bind the existing stop, inventory and exact range map, check the
+runway against both reserved metadata and retained sectors, and verify
+that recovery still chooses the predecessor. Check the successor stop
+before either choice; initialize it only after selection. The startup
+caller holds exclusive ownership. A detached caller must additionally
+present its admission at issue, before selection and on completion.
+The latter rechecks the media on joining the owner because it yields
+between selection and join. Neither path re-plans an address on return.
+
+### Partition accepted edits, not a pair of request slots
+
+A projected sync is a coupled transaction on an existing, exactly named
+filesystem. The Runtime checks that dataset's selected reference, an
+unchanged catalog and one protected raw roster. A named filesystem uses
+its own scoped keys, reclaim evidence and reservation, never the default
+filesystem's. The same check governs the held file, the projected
+checkpoint and the next private install. A projected refusal restores
+its suffix without staging a split fallback. A named or mirrored guarded
+checkpoint remains coupled. No named scope acquires permission to issue
+a root-only orphan tail, perform a split fallback, or retire the root's
+queue by qualifying for a projected sync.
+
+
+A file sync may find a ready prefix and a newer set of independently
+funded overwrites. These sets come from the dirty rows, not a count of
+requests in the receiver. Keep byte, write and metadata charges with the
+inode in one dirty index. The earlier group must contain the requested
+version. No inode can occur in both groups. A generation or charge that
+cannot be attributed, a namespace edge, shared accounting change, whole
+allocator rewrite, active intent or pressure cut requires ordinary order.
+
+Under the owner, project the preimages of the later inodes for the encoder.
+Keep their data, permits and quotations alive. On a refusal restore the
+same group without re-admitting anything. On a post move their rollback
+images and unsignalled waiters together to the new group. The allocator
+must never roll back an identifier consumed by a selected map. Once a
+selector is posted, disjoint overwrites can enter that new group subject
+to the same residual Pool budget, including every earlier grant, even if
+another inode has already entered. Losing the posting or the exact join
+fences the import. Reopening sees only the selected prefix, never this
+in-memory projection or speculative work.
+
+When a drain releases its physical turn to place bodies, its dependency
+set does not disappear. The Pool keeps the sorted IDs and admission
+frontier under one import-scoped lease. This is the original dirty-key
+list, not a second registry of request objects. New edits check the lease
+after excluding new cut starts and before handle side effects. Writeback
+borrows a bounded batch of IDs and releases the accounting lock before
+posting. Release the lease only on selection handoff or terminal drop;
+never by scanning pending protocol replies. The numeric ID is local to the
+dataset. A drain on another dataset does not bar the same number here.
+
+The publisher takes the candidate by value. A pre-transfer refusal returns
+that value. Once posted, only its completion owns the successor; neither
+engine submits a second candidate at join. A finalization error leaves an
+unusable operation, never permission to proceed to the derivative or to
+retry publication. A surviving selected ID cannot change kind through
+catalog staging. Validate filesystem-only obligations against the same
+checked identities at publication and recovery, before treating a root as
+eligible for an independent replacement.
+
+A forced close covers every materialized edit in the group that requested
+publication. An unmaterialized buffer has not paid a close tick. Only a
+proved later suffix with exact held grants and movable waiters may move
+to the next group. This is the same prefix decision as explicit file sync,
+not an inode-local claim that any other dirty inode may be skipped. All
+closers keep the original forced epoch until the selector joins. A
+nonseparable group, including an older buffered edit, still commits as a
+unit. A refusal must restore the exact suffix before taking that route.
+
+### A member descriptor belongs to an import, not a lane
+
+The Pool registers once against its existing shared raw mutation guard.
+That guard retains only a weak registration identity. No carrier can
+replace the import on loss or use an otherwise valid checkpoint ticket
+from a different Pool. Detached readers retain the same binding on the
+read-only member description itself. Validate it **before** lending the
+descriptor to the provider, including a mirror mate, scrub, refresh and
+repack. This is separate from checking the exact physical birth on return:
+a join-time mismatch cannot revoke a descriptor already in another process.
+The host service still shares capacity across registrations. A shared
+queue, device path, GUID or provider process is not import identity.
+
+A selected root can still owe a protected derivative. In that case the
+original transaction retains both its budget and the sequenced barrier
+port until the derivative is verified. Selection alone cannot authorize
+the final sync. A mismatched predecessor revokes the outstanding loan and
+fences the import immediately; cancellation cannot create a new opportunity
+to publish. A disjoint file writer can spend only the residual balance.
+
+### A caller describes its barrier, not the available worker slots
+
+A foreground publication ticket reserves a BARRIER port before a guarded
+edit or root candidate can start. The file and volume publishers transfer
+that offer to the posted job, which keeps the same port through the last
+required barrier. A busy port defers admission; a closed endpoint fences
+the import. Neither authorizes synchronous fallback. A clean layout decline
+can still use the guarded path under the original unspent ticket. A file
+drain returns its initial ticket before installing bodies and takes a fresh
+one when ready to select. Maintenance, carrier teardown and private edits
+do not reserve a publication port.
+
+A file sync describes a new request or a file whose close is already
+materialized. The adapter supplies the kernel cache boundary and says
+whether the barrier also covers another authority. It does not choose a
+storage route based on a snapshot of the worker queues. The filesystem
+owns whether a file can use a prior install and remembers a pre-effect
+refusal. It must not flush or consume the caller's dirty projection on that
+refusal. The Pool uses the same cut acquisition for files and volumes:
+only the exact live reservation can justify going before a pending write.
+Unaccepted disjoint input is not a storage dependency. A buffered request
+can propose nothing on behalf of an earlier accepted version of its file.
+
+A transfer already in progress and an open successor are different
+facts. Both can require publication of exactly the projected root. The
+Runtime carries this restriction with the borrowed checkpoint turn. A
+physical ticket that permits another independent placement does **not**
+entitle the caller to publish a wider root. A refused projection returns
+all its in-memory ownership to the same group, without staging any of the
+candidate. The ordinary guarded writer can only see the full live state,
+never the temporary image with a successor detached.
+
+A request can publish a ready file ahead of a funded suffix even when
+no other caller has started transferring that suffix. The proof is the
+same as for an outstanding install: changed versions, permits, extents,
+waiters and capacity partition together or none of them move. Do not start
+unrelated transfers just to make the prior-install rule applicable.
+
+If a group cannot split (for example it shares namespace or replay work),
+the Runtime seals the dataset's finite write set *before* it relinquishes
+the first turn to do member work. This is a dependency of that dataset,
+not a Pool freeze: reads, other datasets and prior closes retain their
+ordinary progress rules. While materializing this indivisible group, keep
+new inputs parked rather than accepting bytes into its live metadata.
+Do not wait with a permit or a mutex. On acquiring the publication ticket,
+verify each remaining dirty row against its key and captured credit before
+calling any guarded preparer. A mismatch cannot authorize more I/O. Once
+issued, release the drain; the ordinary funded successor rules apply while
+the two barriers run. A normal file close is not this dataset-wide cut.
+
+### A queue version, not a reconstruction
+
+The in-memory reclaim queue is on the write path three times: mutation
+undo, tentative checkpoint and the predecessor held across a member wait.
+Those are snapshots of the same ordered index. Retain the root, not three
+materializations. Only this index opts into sharing. A changed node takes
+private ownership on the path from the root. On deletion, borrow or merge
+an adjacent child at the same level, regenerate separators and structural
+checksums, and collapse a one-child root. A missing key changes nothing.
+No range scan or full rebuild is needed to finish a bounded set of keys.
+
+A held version witnesses identity, not integrity. Neither an equal row
+count nor a B+tree structural checksum proves the values match. Use root
+identity across suspension; the selected index, exact page digests, object
+receipts, and cold validation remain mandatory. A strong predecessor keeps
+its allocation from reuse until collection. Sharing adds a pointer per
+retained edge to this in-memory index and pays for changed paths, including
+a split or a neighboring node on underflow. There is no parent chain to
+traverse on lookup or to flatten on import. The existing physical page
+layout and prefix boundaries do not change.
+
+The queue is a dependency of the successor, not a writing strategy.
+In particular snapshot rollback can displace an entire file without a
+normal unlink. Derive its *entire* payload difference once, excluding keys
+retained in the successor. Retained snapshots still protect these candidates
+when handing off space. Never use a posting limit as permission to discard
+part of this difference. The guarded writer can select a larger index but
+cannot select less debt. Until selection, both routes leave the live queue
+at the predecessor. Selection revokes rollback even if an additional
+filesystem readback or a derivative fails; the caller gets an error and
+must reopen, not a reconstructed predecessor.
+
+The selected queue already groups rows by the first byte of the key.
+Carry the exact selected index digest and a change mask with each queue
+version. Insert, replacement and deletion dirty their prefix, including a
+change to an existing key; clear invalidates the association. Only bind a
+baseline to an image this owner has selected or decoded in canonical order.
+After verifying the actual predecessor pages, splice untouched index rows
+and walk the tree only for changed prefixes. Rebuild the full projection
+if the base differs or the predecessor uses an older page partition. An
+unusually skewed prefix still has to be repacked, and the current format
+still requires checking **all** selected page receipts and emitting one
+index. No byte or pointer equality waives those reads. Membership in the
+changed set alone cannot authorize physical reuse or deletion.
+
+The registration starts at the same admission as the member roster. For
+a hosted open the import owner moves its already locked record into that
+Pool, not back to an adapter. After the access decision, and only for
+the serving view, the Pool consumes this one-shot claim. No receiver can
+supply a replacement FD at registration. Failed startup drops the pending
+record or retires the service before export. A failed transport cannot
+silently open a second registration. Internal probes, including the EOF
+probe with its separate lock lifetime, do not gain a serving claim.
+
 ### Integrate the mounted transaction, not a second pilot
 
 At `f3e628449d`, file and named-volume publication already meet at
@@ -57,6 +573,17 @@ replay cost, or an untimed filesystem pass.
 
 ### What crosses the process boundary
 
+Native ingress uses one disjoint-read check over all older classified
+frames, whether the READ arrives with capacity or has to replay later.
+A full WRITE lane does not itself order a disjoint READ. A conflicting
+inode or handle, an opaque predecessor or a wider cut cannot gain this
+exception. The last decoder allocation still belongs to the receiver
+when both parked byte credits are full. It can dispatch an independent
+request or become the tail, not both. At the frame or tail limit Linux
+must apply backpressure: the receiver cannot inspect an arbitrary later
+request without accepting all the intervening FUSE messages.
+
+
 The managed local Linux mount registers its existing imported Pool with
 one host service. Named mounts on that owner share the registration. The
 service also accepts registrations from other local owners. The first
@@ -65,6 +592,27 @@ installation, device search or Pool import is involved. `tidefsd <pool>`
 remains the control owner. The `tidefs-io` process cannot grant a write,
 resolve a dataset, choose another location, repair a receipt or publish
 a root on its own.
+
+Registration prepays bounded transient work across all imports, not
+just the number of running CPU threads. Under the provider directory the
+optional root-owned `transient-mib` sets the node envelope in multiples
+of 64 MiB (default 2048, maximum 24576). Set it before starting the
+provider; drain all users before changing policy or replacing this
+directory. One registration holds two units at widths 1–5 or three at
+6–8. There is no RAM preallocation. This caps accepted in-flight work;
+it is not a cap on total RSS, dirty filesystem data or resident caches.
+Capacity exhaustion refuses a new registration before lending any port.
+This deliberately trades idle reservation space for a guaranteed route
+for each already admitted owner; do not make a congested foreground
+queue pay for finishing a transfer a second time.
+
+The last registration reply carries the capacity locks and last endpoint
+in one send. Both sides retain the same open descriptions. If the owner
+dies the provider holds its share through in-flight work. If the provider
+dies, its replacement cannot forget the old owner's result memory. No
+per-request file locks or credit round trips are introduced. Imported
+Pool accounting still bounds and schedules the actual work inside that
+reservation; other Pools do not have to wait for an idle CPU seat there.
 
 The host here means one trusted `/run/tidefs/host-io` runtime directory.
 The host holds an exclusive lock there. Each client verifies the service
@@ -104,6 +652,226 @@ time can enter the new group while a previous root is being selected.
 The caller sees the new time, but the old acknowledgement covers only
 the sealed one. An empty read, cancellation, `O_NOATIME` or a kernel
 read-before-write loan must not consume a pending relatime update.
+
+### A private volume edit is not a filesystem mutation
+
+A mounted block write shares the import fence, not a filesystem drain
+permit. The Pool charges buffered file and volume replacements to the
+same residual balance. Neither may spend the held predecessor, another
+writer's private image, a reservation floor or the greater root price.
+The credit records both conversion costs at issue. As long as a volume
+holds or requests a debit, every replacement and pin protects the larger
+cost once. The last writer to ask cannot choose the cheaper calculation.
+File projection still has to prove an unchanged base and semantic row.
+The volume must own the live export and match the selected map and
+geometry. It can buffer data during a disjoint file publication when the
+leaves are already private or there is no predecessor map. It cannot
+read a missing leaf under the publishing owner, publish that edit,
+convert a file reservation or return a flush acknowledgment on this
+credit. A pre-effect refusal retains the original bounded request and
+waits for ordinary owner admission, not another input transfer.
+
+### A selected release cursor competes for a real turn
+
+A private volume edit is a liability, not a physical writer. For one
+already selected release plan the Pool can price a bounded cursor step
+above the entire liability. Protect data, file conversion, all writer
+roots and the largest per-member cost of their control records. Require
+the existing exact deletion and successor quote, on every member, before
+the first handoff. No omission counts as room for that quote. A split
+choice fences mutation. A fit refusal keeps the plan and all its claims;
+it does not authorize an inventory rewrite while writers are funded.
+
+This applies to private volume claims on the direct singleton and mirror,
+not sealed bodies, file drains, erasure with live claims, mapped receipt
+changes or pin revocation. An eligible manager poll can offer a step
+while the writer is active. The selected queue still owns blocked debt;
+known-quiet recovery and physical consolidation retain their own guards.
+
+### Reclaim reads belong to the protection walk
+
+A successful hosted selection may leave one *soft* queue service turn to
+the registered Pool manager. The selected queue already owns every row.
+The notice carries only a dataset identity, never an address, proof of
+absence, or spendable space. It uses the existing refill wake, not another
+thread. On its next exclusive turn the manager checks the live dataset
+again and runs the same bounded protection and queue service as idle work.
+No second turn can be delegated until the first is taken. If the manager
+is absent, credit is low, the member is under pressure or another turn
+is outstanding, the existing service obligation remains synchronous.
+Rewrite promotion, repair, intent and orphan obligations never enter the
+notice. Failure or restart cannot free an entry by losing a notice.
+
+
+The owner captures one observation at a time: an authenticated envelope
+or the next page of its manifest. Trim reads the receipt, then the payload
+and a second receipt, without holding the Pool. Match the same Pool
+generation, dataset, protection cursor, transaction, pass, page and births
+before consuming any return. A contended lane cannot spend the cursor or
+send the same request down the foreground lane. A successful observation
+is not deletion authority. Complete the whole ordered digest before the
+entry pass, then confirm each page and visit each edge under its ordinary
+budget. The strict offline walk shares the same head and page decoders.
+
+### A private relocation is not a selected inventory
+
+Retaining refill and relocation hold one Rebalance reservation for the
+whole readback. The owner supplies each window and compares it against
+its original inventory. Relocation checks every destination against the
+write witness computed from the verified source, **after** syncing the
+staged inventory. Neither a worker status nor a matching payload alone
+can advance the live index. The descriptor, predecessor choices and
+exclusive authority must still match. No partly verified window is a
+restart point. Running out of provider capacity before staging is not a
+geometric refusal and must not poison future attempts at this frontier.
+
+### Price the whole assembly before dispatch
+
+A complete, pinned new-file image can supply independent encoding windows.
+The content layer computes their count from the same qualification used
+for a guarded full write. The compute controller may lend the whole paid
+executor to that assembly, including its calling worker, or lend it one
+seat. It charges occupied seats, not jobs, against the same running limit.
+Only an empty executor may lend more than one seat to a single assembly.
+With no team, one seat does the ordinary encoding; no worker waits for
+other jobs to release capacity. The ordered sparse encoder joins every
+window before returning one result. Seeded and allocated-zero overwrites
+keep their distinct content semantics. A single Pool publication still
+validates the resulting rows.
+
+### A terminal read owns one return, not a second admission
+
+A large physical read acquires its verification wakeup and a live
+controller **before** sending the transfer. No CPU worker is held across
+media latency. One pending verification retains either its original port
+or the result space to which it moved, not both a second compute quota
+and a transfer quota. The Verify queue accepts that exact prepaid return
+even with a full ordinary primitive queue. This bounds concurrent returns
+by READ and WRITE ports plus detached results. A mirror reserves both result descriptors
+and verification continuations before issuing the primary. Only the exact
+retained port can spend the second reservation. It corroborates the
+primary in the same charge before releasing the last leg. Unissued reads,
+rejected sends and dropped returns relinquish their unused wakeups.
+
+Member I/O and verification are different stages of the same request.
+File data, close predecessors and volume paths move a sealed image and
+its original return charge into one frame verifier. A possible mirror
+continuation still needs that port. The verifier has only format bounds,
+selected checksums and placement facts, not a writable member, a mutable
+index or authority to publish. Do not copy the image or read it again.
+
+The FUSE owner polls the new completion in place of the terminal member
+socket. The block caller uses the same absolute deadline across this
+handoff. A small or width-one job can finish on the caller; a failure
+after acceptance cannot lead to another attempt. Dropping the receiver
+never makes a still-running job's storage free. A terminal physical loan
+is no longer an unknown write or read even when the compute work hasn't
+returned. Recheck the intended births after verification, before lending
+the authenticated first image to a second leg, and before delivery.
+
+A singleton physical port returns at the terminal member reply, not at
+CPU completion, when the image can move to a funded return. Use the
+existing file result debit first. Detached volume or predecessor work
+can take an available return slot; when none is free its own port still
+pays for the image. Never release a terminal port *before* transferring
+this charge. A mirror needs the same sequence and port across its two
+legs. Only release it after the last physical reply. A busy index after
+computation parks the checked result; it is not permission to reread it.
+
+A cancelled file reader with no joined user consumes only the outstanding
+member reply. It must not issue a mirror leg, decode another image or fill
+the cache. A driver with live joiners still owes them a result. Only the
+joined, current version can enter the file cache; a contended view keeps
+its already funded image until the same absolute deadline.
+
+File assembly owns the extent pins, predecessor and assembly reservation
+through encoding. The worker receives no publication ticket. A changed
+file version discards that preparation *before* installation. For compressed
+reads one driver owns both the sealed input and a paid output. Joiners
+receive that result only after the driver checks the read view again.
+Dropping one joiner neither reruns the transform nor frees either image.
+
+### A volume request is not an allocation
+
+The installed ublk limit is one MiB, not the 64 KiB size of a stored
+allocation. Resolve that request against one borrowed volume view and at
+most two leaves. Exclude covered blocks before binding physical records;
+charge the result and worst-case descriptors before pinning the first
+map. A singleton or mirror uses one member lease per copy for all distinct
+allocations. Price at most sixteen 16-row groups, retaining the existing
+per-group read bound. Only a verified pair is lent to the assembly. It
+writes each slice directly to the result, not a series of smaller replies.
+Rejoin every map and payload witness against the same export before the
+carrier can deliver even a prefix. A failed or stale last leg is not a
+short success. Packed legacy spans retain their checked compatibility
+reader; a busy supported shape cannot choose that path.
+
+### Reading the predecessor is a per-record decision
+
+The Pool selects the roster, and the filesystem or volume supplies the
+logical edge. Neither a cached descriptor nor a visible index entry is a
+read grant for a parked append. The member checks the exact pair at each
+edge, including a leaf learned by decoding a parent away from the owner.
+Reuse the writer's actual name set, generation, replay interval and first
+birth. The reader cannot extend the writer's authority. While that writer
+is posted, allow only older disjoint pairs, still current in history and
+not retired, under the same read-generation pin. A conflicting pair must
+wait, not expose the new position or try a synchronous shadow read.
+
+This qualification is for the hosted read path only. Do not relax
+retirement, offline or replacement evidence. Each copy of a mirror must
+qualify on its own member. Every returned byte still requires its checked
+record, receipt, logical reference and any required second copy.
+
+### A joined carrier does not retire its engine
+
+A stopped FUSE session cannot prove that the shared publisher and
+member installers are quiescent. In particular a file can still own its
+captured edit group *between* member completions. Observe that group,
+the selected attachment, the publisher and the import under one owner
+turn. Take the final storage cut there or release the owner and retry.
+Never prevent refill from finishing a sibling's work while waiting for
+that cut. Never authorize a follow-on body or post a new selector from a
+carrier retirement token.
+
+Destroy still reconciles its adapter ranges and reports late release
+errors. The owner settles the final file and queue obligations under the
+cut. On join, a still-clean attachment can hand back that settlement
+without synchronizing twice. A refusal keeps the joined attachment, its
+views and its accounting in the registry. Joining consumes the FUSE
+thread once, not the storage obligation. A terminal error quarantines the
+attachment and remains an export error even after all other mounts close.
+
+### One relocation route, including the last copy
+
+Standalone ublk and the mounted Pool use the same relocation plan,
+Rebalance read, fresh maintenance reservation, physical transfer and
+verified join. An observation can expire without a write. Neither owner
+mutex spans the observation or the reserved transfer. Before reservation,
+contention can defer a turn. After reservation, even a transfer error
+must rejoin the Pool. The offline owner retains its synchronous route;
+no failed hosted post can request that route. Queue release and history
+retirement still use their existing protected selection rules.
+
+
+A background relocation that had captured its first record used to post
+only that record through Rebalance. Every later copy ran directly on the
+owner's management thread. The Store now uses Rebalance for each source
+and destination. The initial observation is pinned; after closing reads,
+the frozen plan supplies the rest. The executor receives the same paid
+member rights, not a path or a handle to choose a new destination. A
+nonterminal loss fences the import. Failure on a later transfer never
+makes earlier staged bytes selectable. Keep the final predecessor check,
+readback of every copy and both choices on the original Store turn.
+
+The private registration requires this capability on both ends. One
+Rebalance port per import can carry one immutable record at a time, no
+larger than the existing 8 MiB complete-survivor limit. Its provisional
+service debit covers that limit. The record's verified image is transferred
+back for the relocation write, not copied into another assembly. This does
+not change the size or concurrency limits of foreground jobs. Decline an
+unsupported plan before reserving it, never by falling back to owner I/O
+halfway through a move.
 
 ### Use the same CPU budget through a device stack
 
@@ -391,6 +1159,39 @@ Guest CPU steal was 39% across the write phases. The three prior runs
 ranged from 9.61 to 16.23 seconds, the reserved runs from 9.76 to 14.69.
 The cost of reserving earlier remains unresolved. Keep the correctness
 fix in validation, not as evidence of competitive speed.
+
+### Keep a prepared buffered write admissible
+
+The CREATE reservation above ends before the first WRITE. On the
+packaged `a9d3ac4579`, a blocking `pwrite` on another fresh file returned
+`EAGAIN` in the 256 KiB batch. With a 12 ms diagnostic gap before the
+ordinary write callback, maintenance took the publication turn and the
+VFS refused the sixth 128 KiB write at its first admission check. With
+the original test key, a fresh read-only import returned the five full
+files and the empty sixth file twice. The original timing run lost its
+temporary key at process exit and supplies no recovery evidence.
+
+Do not make these writes take a checkpoint ticket. That would make a
+second file wait for a stalled file's selector. Instead, protect the
+interval from the growth check through the one VFS edit with shared,
+nonblocking admission on this import. A new install or checkpoint takes
+the other side **only while claiming its publication word**, not across
+any worker or member wait. This includes the refill and volume cuts. A
+prior exclusive cut either still owns the Pool mutex while preparing or
+has recorded its credit there before unlocking. A prior file cut can
+still admit an independent, funded overwrite. Release and collection of
+older work don't need admission. A new check cannot hold up completion.
+
+A busy request keeps its one prepared image, queue slot and deadline.
+Never restart a dispatched write. Direct, synchronous and writeback cache
+writes still require the stronger turn. The cost is a short shared
+operation per ordinary write and a nonblocking check per new publication
+claim. Existing forced commits and refill preference must still drain
+under load. No extra copy, allocation per write, media change or recovery
+exception. Reject an internal conflict returned to a blocking writer,
+a replayed edit, loss of independent progress or an incorrect import.
+Repeat the diagnostic gap, then run the packaged workload without delays
+and compare with the previous build, stock and OpenZFS.
 
 ### Offer a clean cut before reserving a new group
 

@@ -2008,8 +2008,7 @@ fn final_unlink_forgets_transient_writeback_state() {
     assert!(!fs.state.dirty_inodes.contains(&record.inode_id));
     assert!(!fs.state.dirty_extent_maps.contains(&record.inode_id));
     assert!(!fs.write_buffers.contains_key(&record.inode_id));
-    assert!(!fs.dirty_set.dirty_inodes.contains(&record.inode_id));
-    assert!(!fs.dirty_set.per_inode_bytes.contains_key(&record.inode_id));
+    assert!(!fs.dirty_set.dirty_inodes.contains_key(&record.inode_id));
     assert!(!fs
         .writeback_range_tracker
         .lock()

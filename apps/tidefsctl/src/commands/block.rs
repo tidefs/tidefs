@@ -831,7 +831,7 @@ fn open_fixed_roster_pool(
     owner: &mut tidefs_pool_import::PoolImportOwner,
     metadata_dir: &Path,
     options: &tidefs_local_object_store::StoreOptions,
-    view: tidefs_local_object_store::pool::AdmittedPoolOpen,
+    view: impl Into<tidefs_pool_import::ServingView>,
 ) -> Result<tidefs_pool_runtime::PoolRuntime, String> {
     let pool = owner.open_fixed_roster_pool(metadata_dir, options, view)
         .map_err(|error| error.to_string())?;
@@ -1062,12 +1062,15 @@ fn handle_attach(
         }
     };
 
-    let open = open_fixed_roster_pool(
-        &mut import_owner,
-        &metadata_dir,
-        &store_options,
-        if read_only { AdmittedPoolOpen::ReadOnly } else { AdmittedPoolOpen::Writable },
-    );
+    #[cfg(target_os = "linux")]
+    let view = tidefs_pool_import::ServingView::Hosted(if read_only {
+        tidefs_pool_import::HostedAccess::ReadOnly
+    } else {
+        tidefs_pool_import::HostedAccess::Writable
+    });
+    #[cfg(not(target_os = "linux"))]
+    let view = if read_only { AdmittedPoolOpen::ReadOnly } else { AdmittedPoolOpen::Writable };
+    let open = open_fixed_roster_pool(&mut import_owner, &metadata_dir, &store_options, view);
     let runtime = match open {
         Ok(runtime) => runtime,
         Err(error) => {
@@ -1103,22 +1106,21 @@ fn handle_attach(
         if let Err(error) = import_owner.activate_admitted_labels() {
             drop(backend);
             drop(runtime);
-            return Err(finish_setup_error(
-                format!("activate standalone Pool labels: {error}"),
-                import_owner,
-            ));
+            return Err(format!("activate standalone Pool labels: {error}; export withheld, recover this carrier claim"));
         }
     }
 
     // Both new and recovered disks get an import-local registration. The
     // provider reexec is the existing tidefs-io entry point, not the carrier.
     #[cfg(target_os = "linux")]
-    let host = match import_owner.retain_member_io().map_err(|error| error.to_string())
-        .and_then(|fence| runtime.join_host_io(fence).map_err(|error| error.to_string()))
+    let host = match runtime.join_host_io(!read_only)
     {
         Ok(host) => host,
         Err(error) => {
             drop(backend);
+            if let Err(failure) = runtime.retire_host_io() {
+                return Err(format!("register standalone Pool host I/O: {error}; Pool export withheld: {failure}"));
+            }
             drop(runtime);
             return Err(finish_setup_error(format!("register standalone Pool host I/O: {error}"), import_owner));
         }
@@ -1144,6 +1146,7 @@ fn handle_attach(
     };
     let (request_stop, export_requests) = std::sync::mpsc::channel();
     let close_waker = QueueWaker::new().ok();
+    #[cfg(target_os = "linux")]
     let named_packs = backend.enable_named_pack_control().unwrap_or_else(|error| {
         tidefs_diagnostic_output::message(format_args!("tidefsctl block attach: named-pack control unavailable: {error}"));
         None
@@ -1155,18 +1158,17 @@ fn handle_attach(
         Arc::clone(&shutdown),
         request_stop,
         close_waker.clone(),
+        #[cfg(target_os = "linux")]
         named_packs,
     ) {
         Ok(owner) => owner,
         Err(error) => {
             drop(backend);
-            drop(runtime);
             #[cfg(target_os = "linux")]
-            if let Some(host) = &host {
-                if let Err(failure) = host.retire() {
-                    return Err(format!("start ublk live owner: {error}; Pool export withheld: {failure}"));
-                }
+            if let Err(failure) = runtime.retire_host_io() {
+                return Err(format!("start ublk live owner: {error}; Pool export withheld: {failure}"));
             }
+            drop(runtime);
             return Err(finish_setup_error(
                 format!("start ublk live owner: {error}"),
                 import_owner,
@@ -1183,7 +1185,6 @@ fn handle_attach(
         let runtime = &runtime;
         #[cfg(target_os = "linux")]
         let host = host.as_ref();
-        #[cfg(target_os = "linux")]
         let (shutdown_for_host, host_waker) = (&shutdown, close_waker.as_ref());
         let worker = scope.spawn(move || {
             const RETIREMENT_RETRIES: u8 = 3;
@@ -1203,26 +1204,33 @@ fn handle_attach(
                 if host.is_some_and(standalone_host_disconnected) {
                     // Share the installer/reader's loss fence with the
                     // control endpoint. Do not consume a provider reply.
-                    let _ = runtime.ensure_host_live();
                     shutdown_for_host.store(true, std::sync::atomic::Ordering::Release);
-                    if let Some(waker) = host_waker { waker.notify(); }
+                    if let Some(waker) = host_waker.as_ref() { waker.notify(); }
+                    // A queued request may be waiting for this shutdown.
+                    // The next owner guard will mirror sticky provider loss.
+                    drop(runtime.try_lock());
                     break;
                 }
                 if !retirement_enabled { continue; }
-                if let Ok(mut runtime) = runtime.try_lock() {
-                    match runtime.service_standalone_raw_idle() {
+                if let Some(turn) = runtime.try_service_idle() {
+                    match turn {
                         Ok(()) => retirement_retries = 0,
-                        Err(error)
-                            if retirement_retries < RETIREMENT_RETRIES
-                                && runtime.raw_retirement_retryable(&error) =>
-                        {
+                        Err((error, true)) if retirement_retries < RETIREMENT_RETRIES => {
                             retirement_retries += 1;
                             tidefs_diagnostic_output::message(format_args!(
                                 "standalone Pool retirement transfer failed; retry {retirement_retries}/{RETIREMENT_RETRIES}: {error}"
                             ));
                         }
-                        Err(error) => {
+                        Err((error, _)) => {
                             tidefs_diagnostic_output::message(format_args!("standalone Pool retirement stopped: {error}"));
+                            if matches!(error,
+                                tidefs_pool_runtime::PoolRuntimeError::PublicationRequiresReopen
+                                | tidefs_pool_runtime::PoolRuntimeError::PublicationOutcomeUncertain(_))
+                            {
+                                shutdown_for_host.store(true, std::sync::atomic::Ordering::Release);
+                                if let Some(waker) = host_waker.as_ref() { waker.notify(); }
+                                break;
+                            }
                             if !monitor_host { break; }
                             retirement_enabled = false;
                         }
@@ -1273,15 +1281,11 @@ fn handle_attach(
     };
     drop(backend);
     let siblings_result = live_owner.drain_standalone();
-    drop(runtime);
     let endpoint_result = live_owner.retire_endpoint();
     let carrier_released = carrier_result.is_ok() || unpublished_removed || removed_fresh_refusal;
-    let export_result = if carrier_released && siblings_result.is_ok() {
+    let export_result = if carrier_released && siblings_result.is_ok() && endpoint_result.is_ok() {
         #[cfg(target_os = "linux")]
-        let retired = host.as_ref().map_or(Ok(()), |host| {
-            let _ = standalone_host_disconnected(host);
-            host.retire()
-        })
+        let retired = runtime.retire_host_io()
             .map_err(|error| format!("Pool label export withheld: retire standalone host I/O: {error}"));
         #[cfg(not(target_os = "linux"))]
         let retired = Ok(());
@@ -1289,8 +1293,9 @@ fn handle_attach(
             .export()
             .map_err(|error| format!("export Pool after block attach: {error}")))
     } else {
-        Err("Pool label export withheld because the ublk block-volume carrier did not close cleanly".to_string())
+        Err("Pool label export withheld because carrier or endpoint retirement did not complete".to_string())
     };
+    drop(runtime);
     let export_result = export_result.and_then(|()| {
         standalone_owner
             .clear()

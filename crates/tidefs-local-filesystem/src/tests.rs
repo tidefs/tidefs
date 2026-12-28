@@ -5069,8 +5069,7 @@ fn assert_canonical_reopen_refuses_without_fallback(
     let selected = fs
         .store
         .dataset_root(dataset)
-        .expect("selected root reference")
-        .clone();
+        .expect("selected root reference");
     let newer = fs
         .selected_current_root_summary()
         .expect("selected root identity");
@@ -5090,7 +5089,7 @@ fn assert_canonical_reopen_refuses_without_fallback(
     let (runtime, root_dataset) = open_cold_recovery_runtime(root, &options())
         .expect("inspect the Pool selection without mounting the damaged filesystem");
     assert_eq!(root_dataset, Some(dataset));
-    assert_eq!(runtime.dataset_root(dataset), Some(&selected));
+    assert_eq!(runtime.dataset_root(dataset), Some(selected));
     assert_eq!(runtime.pool().raw_member_next_records(), frontier);
     let old_state = crate::recovery::load_state_from_transaction_pool_for_dataset(
         runtime.pool(),
@@ -5453,7 +5452,7 @@ fn overlay_write_records_exact_dirty_range_bytes() {
 
     assert_eq!(fs.dirty_set.data_bytes, WRITE_LEN as u64);
     assert_eq!(
-        fs.dirty_set.per_inode_bytes.get(&record.inode_id).copied(),
+        fs.dirty_set.dirty_inodes.get(&record.inode_id).map(|row| row.bytes),
         Some(WRITE_LEN as u64)
     );
     cleanup(&root);
@@ -6781,7 +6780,7 @@ fn snapshot_rollback_rechecks_selected_read_only_policy() {
     // The catalog-only publication retains the same snapshot identity.
     let policy = PropertyKey::new("access.readonly");
     let snapshot = fs.dataset_catalog().snapshot_lookup("root@saved").unwrap();
-    let captured = *fs.pool_runtime().dataset_root(snapshot).unwrap();
+    let captured = fs.pool_runtime().dataset_root(snapshot).unwrap();
     let stage_access = |fs: &mut LocalFileSystem, read_only| {
         let mut props = fs.dataset_catalog().get_properties("root").unwrap();
         props.set_local(policy.clone(), PropertyValue::Bool(read_only));
@@ -6795,7 +6794,7 @@ fn snapshot_rollback_rechecks_selected_read_only_policy() {
 
     let mut fs = LocalFileSystem::open_with_options(&root, options()).unwrap();
     assert!(fs.mounted_access_readonly().unwrap());
-    assert_eq!(fs.pool_runtime().dataset_root(snapshot), Some(&captured));
+    assert_eq!(fs.pool_runtime().dataset_root(snapshot), Some(captured));
     let selected = fs.selected_committed_root_summary().unwrap();
     let generation = fs.pool_runtime().generation();
     let refuse = |fs: &mut LocalFileSystem| {
@@ -6866,6 +6865,55 @@ fn snapshot_rollback_pre_publish_failure_restores_previous_live_state() {
 }
 
 #[test]
+fn snapshot_rollback_failure_keeps_admitted_predecessor_bytes_and_space() {
+    for boundary in [1, 2] {
+        let root = temp_root("snapshot-rollback-automatic-predecessor");
+        let mut fs = LocalFileSystem::open_with_options(&root, options()).unwrap();
+        fs.create_file("/file", 0o644).unwrap();
+        fs.write_file("/file", 0, b"base").unwrap();
+        fs.sync_all().unwrap();
+        fs.create_snapshot("base").unwrap();
+        let selected = fs.selected_committed_root_summary().unwrap();
+
+        let accepted_bytes = b"accepted longer predecessor";
+        fs.write_file("/file", 0, accepted_bytes).unwrap();
+        assert!(!fs.filesystem.write_buffers.is_empty());
+        let accepted_generation = fs.generation();
+        let usage = |fs: &LocalFileSystem| {
+            let counters = fs.filesystem.state.space_accounting.projected_counters_after_pending();
+            (counters.total_consumed_bytes(), counters.reserved_bytes)
+        };
+        let accepted_usage = usage(&fs);
+        super::persistence::inject_nth_sync_failure_after_boundary(
+            FilesystemCommitBoundary::TransactionObjectsWritten, boundary,
+        );
+        assert!(matches!(fs.rollback_to_snapshot("base"),
+            Err(FileSystemError::Store(StoreError::Io { operation: "sync_all", .. }))));
+        assert!(!fs.mutation_requires_reopen());
+        assert_eq!(fs.generation(), accepted_generation);
+        assert_eq!(fs.read_file("/file").unwrap(), accepted_bytes);
+        assert_eq!(usage(&fs), accepted_usage);
+        if boundary == 1 {
+            // Settlement itself failed. The earlier selection still owns
+            // reopen, but its accepted successor must remain retryable.
+            assert_eq!(fs.selected_committed_root_summary().unwrap(), selected);
+            fs.sync_all().unwrap();
+        } else {
+            // The replacement failed; its own undo starts after settlement.
+            // No later sync may be needed to make the earlier write durable.
+            assert_eq!(fs.selected_committed_root_summary().unwrap().generation, accepted_generation);
+        }
+        drop(fs);
+        let fs = LocalFileSystem::open_with_options(&root, options()).unwrap();
+        assert_eq!(fs.read_file("/file").unwrap(), accepted_bytes);
+        assert_eq!(usage(&fs), accepted_usage);
+        assert_eq!(fs.list_snapshots().len(), 1);
+        drop(fs);
+        cleanup(&root);
+    }
+}
+
+#[test]
 fn singleton_snapshot_rollback_selects_discarded_payload_with_its_queue() {
     check_snapshot_rollback_selects_discarded_payload(1, None);
 }
@@ -6930,7 +6978,7 @@ fn check_snapshot_rollback_selects_discarded_payload(copies: u8, named: Option<&
         )
         .unwrap();
         (
-            *root.store.dataset_root(ROOT_DATASET_ID).unwrap(),
+            root.store.dataset_root(ROOT_DATASET_ID).unwrap(),
             reclaim_persistence::load(&root.store, parent_keyspace)
                 .unwrap()
                 .entries(),
@@ -7051,7 +7099,7 @@ fn check_snapshot_rollback_selects_discarded_payload(copies: u8, named: Option<&
     }
     let selected_queue =
         |fs: &LocalFileSystem| reclaim_persistence::load(&fs.store, keyspace).unwrap();
-    let selected_root = *fs.store.dataset_root(keyspace.dataset_id()).unwrap();
+    let selected_root = fs.store.dataset_root(keyspace.dataset_id()).unwrap();
     let prior_queue = selected_queue(&fs).entries();
 
     inject_next_sync_failure_after_boundary(FilesystemCommitBoundary::TransactionObjectsWritten);
@@ -7061,7 +7109,7 @@ fn check_snapshot_rollback_selects_discarded_payload(copies: u8, named: Option<&
     ));
     assert_eq!(
         fs.store.dataset_root(keyspace.dataset_id()),
-        Some(&selected_root)
+        Some(selected_root)
     );
     assert_eq!(selected_queue(&fs).entries(), prior_queue);
     assert_eq!(fs.read_file("/discarded").unwrap(), b"discard this payload");
@@ -7083,7 +7131,7 @@ fn check_snapshot_rollback_selects_discarded_payload(copies: u8, named: Option<&
     let cold = open(RecoveryPolicy::ReadOnly);
     assert_eq!(selected_queue(&cold).entries(), queue.entries());
     if let Some((root, entries)) = &parent {
-        assert_eq!(cold.store.dataset_root(ROOT_DATASET_ID), Some(root));
+        assert_eq!(cold.store.dataset_root(ROOT_DATASET_ID), Some(*root));
         assert_eq!(
             reclaim_persistence::load(&cold.store, parent_keyspace)
                 .unwrap()
@@ -7277,7 +7325,6 @@ fn safe_reclamation_preserves_snapshot_roots_for_later_rollback() {
     let snapshot_reference = fs
         .store
         .dataset_root(snapshot_id)
-        .copied()
         .expect("typed snapshot reference");
     let typed_snapshot = fs
         .store
@@ -8291,7 +8338,7 @@ fn malformed_raw_slot_diagnostics_do_not_change_canonical_mount_selection() {
         fs.write_file("/stable.txt", 0, PAYLOAD).unwrap();
         fs.sync_all().unwrap();
         let selected = fs.selected_current_root_summary().unwrap();
-        let reference = *fs.store.dataset_root(id).unwrap();
+        let reference = fs.store.dataset_root(id).unwrap();
         let valid = fs.store.load_dataset_root(id, kind).unwrap();
         let slot_key = root_slot_object_key(selected.slot);
         let raw = fs.store.pool_mut().raw_primary_store_mut();
@@ -8337,7 +8384,7 @@ fn malformed_raw_slot_diagnostics_do_not_change_canonical_mount_selection() {
         let mut reopened = LocalFileSystem::open_with_options(root.path(), options())
             .expect("open the same Pool-selected root");
         reopened.stop_background_scheduler();
-        assert_eq!(reopened.store.dataset_root(id), Some(&reference));
+        assert_eq!(reopened.store.dataset_root(id), Some(reference));
         assert_eq!(reopened.read_file("/stable.txt").unwrap(), PAYLOAD);
         let canonical = reopened.canonical_dataset_online_verifier_report().unwrap();
         assert_eq!(canonical.outcome, OnlineVerifierOutcome::Clean);
@@ -11488,8 +11535,19 @@ fn sync_write_intent_marks_state_dirty() {
 
 #[test]
 fn live_read_after_intent_fold_uses_the_selected_inode_version() {
-    let root = temp_root("intent-fold-live-inode-cache");
-    let mut fs = LocalFileSystem::open_with_options(&root, options()).expect("open filesystem");
+    // A raw singleton must reject the unfunded legacy intent. Keep that
+    // refusal distinct from the committed-inode cache check on a Pool
+    // whose write path does admit the intent.
+    let root = tempfile::tempdir().unwrap();
+    let members = [root.path().join("member.img"), root.path().join("peer.img")];
+    for member in &members {
+        fs::File::create(member).unwrap().set_len(64 << 20).unwrap();
+    }
+    let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+        root.path(), &members, "intent-fold", PoolRedundancyPolicy::replicated(2),
+        options(), RootAuthenticationKey::demo_key(), RecoveryPolicy::default(),
+    ).unwrap();
+    fs.stop_background_scheduler();
     fs.set_auto_commit(false).expect("turn off auto commit");
     let inode = fs.create_file("/f", 0o644).expect("create file").inode_id;
     fs.write_file("/f", 0, b"base").expect("write predecessor");
@@ -11508,8 +11566,29 @@ fn live_read_after_intent_fold_uses_the_selected_inode_version() {
             .expect("read the canonical root after fold");
     assert_eq!(selected.inodes[&inode].size, payload.len() as u64);
     assert_eq!(fs.read_file("/f").expect("read without remounting"), payload);
-    drop(fs);
-    cleanup(&root);
+    assert!(fs.intent_log_is_empty());
+}
+
+#[test]
+fn unfunded_singleton_intent_does_not_replace_the_live_inode() {
+    let root = tempfile::tempdir().unwrap();
+    let mut fs = LocalFileSystem::open_with_options(root.path(), options()).unwrap();
+    fs.stop_background_scheduler();
+    fs.set_auto_commit(false).unwrap();
+    let inode = fs.create_file("/f", 0o644).unwrap().inode_id;
+    fs.write_file("/f", 0, b"base").unwrap();
+    fs.commit().unwrap();
+    let cut = fs.selected_current_root_summary().unwrap();
+    assert_eq!(fs.read_file("/f").unwrap(), b"base");
+    let payload = b"longer committed content";
+    assert_eq!(fs.sync_write_intent(inode, 0, payload.len() as u64, checksum64(payload), payload).unwrap(),
+        IntentLogReplyState::Refused);
+    assert!(fs.intent_log_is_empty());
+    assert_eq!(fs.selected_current_root_summary().unwrap(), cut);
+    assert_eq!(fs.read_file("/f").unwrap(), b"base");
+    fs.write_file("/f", 0, payload).unwrap();
+    fs.commit().unwrap();
+    assert_eq!(fs.read_file("/f").unwrap(), payload);
 }
 
 #[test]
@@ -15812,8 +15891,7 @@ fn block_device_canonical_diagnostics_reject_receiptless_raw_substitute() {
     let selected = fs
         .store
         .dataset_root(DatasetId::from_bytes(fs.mounted_dataset_id))
-        .unwrap()
-        .clone();
+        .unwrap();
     let raw_substitute_before = fs
         .store
         .pool()
@@ -15876,7 +15954,7 @@ fn block_device_canonical_diagnostics_reject_receiptless_raw_substitute() {
     assert_eq!(
         fs.store
             .dataset_root(DatasetId::from_bytes(fs.mounted_dataset_id)),
-        Some(&selected)
+        Some(selected)
     );
     assert_eq!(
         fs.store
@@ -19557,7 +19635,7 @@ fn singleton_idle_reclaim_reads_paged_manifest_in_turns() {
 
     let keyspace = fs.object_keyspace();
     let dataset = keyspace.dataset_id();
-    let selected = *fs.store.dataset_root(dataset).unwrap();
+    let selected = fs.store.dataset_root(dataset).unwrap();
     let root = decode_root_commit(&fs.store.load_root_reference(selected).unwrap()).unwrap();
     let read = |fs: &LocalFileSystem, key| {
         fs.store
@@ -19660,7 +19738,7 @@ fn singleton_idle_reclaim_reads_paged_manifest_in_turns() {
         checked.keys.difference(&expected).count(),
     );
     assert_eq!(fs.store.pool().raw_member_next_records(), raw_before);
-    assert_eq!(fs.store.dataset_root(dataset), Some(&selected));
+    assert_eq!(fs.store.dataset_root(dataset), Some(selected));
     assert!(fs.stat("/fixture/d6099").is_ok());
 }
 
@@ -19699,7 +19777,7 @@ fn detached_filesystem_destroy_refuses_a_selected_orphan_without_its_marker() {
             )
             .unwrap();
         }
-        *root.pool_runtime().dataset_root(sibling_id).unwrap()
+        root.pool_runtime().dataset_root(sibling_id).unwrap()
     };
     let open = || {
         PoolRuntime::open_block_devices(work.path(), &members, "tidefs", policy, &options).unwrap()
@@ -19756,7 +19834,7 @@ fn detached_filesystem_destroy_refuses_a_selected_orphan_without_its_marker() {
             .get_with_current_receipt(DeviceIoClass::Data, keys.orphan_index())
             .unwrap()
             .is_none());
-        let selected = *runtime.dataset_root(id).unwrap();
+        let selected = runtime.dataset_root(id).unwrap();
         let before = runtime.pool().raw_member_next_records();
         let result = check_detached_filesystem_destroy(&runtime, id, key);
         assert!(
@@ -19769,15 +19847,15 @@ fn detached_filesystem_destroy_refuses_a_selected_orphan_without_its_marker() {
             "destroy admitted a selected zero-link inode without its marker: {result:?}"
         );
         assert_eq!(runtime.pool().raw_member_next_records(), before);
-        assert_eq!(runtime.dataset_root(id), Some(&selected));
-        assert_eq!(runtime.dataset_root(sibling_id), Some(&sibling));
+        assert_eq!(runtime.dataset_root(id), Some(selected));
+        assert_eq!(runtime.dataset_root(sibling_id), Some(sibling));
     }
     drop(open_child());
     let mut runtime = open();
     check_detached_filesystem_destroy(&runtime, id, key).unwrap();
     assert_eq!(runtime.destroy_filesystem("victim").unwrap(), id);
     assert!(runtime.dataset_root(id).is_none());
-    assert_eq!(runtime.dataset_root(sibling_id), Some(&sibling));
+    assert_eq!(runtime.dataset_root(sibling_id), Some(sibling));
 }
 
 #[test]
@@ -19880,8 +19958,8 @@ fn detached_filesystem_destroy_refuses_a_held_intent_after_its_head_is_shadowed(
         let held = raw.filesystem_intent_authority(dataset).unwrap();
         raw.retire_raw_objects([head]).unwrap();
         (
-            *runtime.dataset_root(id).unwrap(),
-            *runtime.dataset_root(sibling_id).unwrap(),
+            runtime.dataset_root(id).unwrap(),
+            runtime.dataset_root(sibling_id).unwrap(),
             held,
         )
     };
@@ -19911,8 +19989,8 @@ fn detached_filesystem_destroy_refuses_a_held_intent_after_its_head_is_shadowed(
         })
     ));
     assert_eq!(runtime.pool().raw_member_next_records(), before);
-    assert_eq!(runtime.dataset_root(id), Some(&victim));
-    assert_eq!(runtime.dataset_root(sibling_id), Some(&sibling));
+    assert_eq!(runtime.dataset_root(id), Some(victim));
+    assert_eq!(runtime.dataset_root(sibling_id), Some(sibling));
     drop(runtime);
 
     let fs = LocalFileSystem::open_mounted_on_pool(
@@ -19929,7 +20007,7 @@ fn detached_filesystem_destroy_refuses_a_held_intent_after_its_head_is_shadowed(
     let mut runtime = open();
     check_detached_filesystem_destroy(&runtime, id, key).unwrap();
     assert_eq!(runtime.destroy_filesystem("victim").unwrap(), id);
-    assert_eq!(runtime.dataset_root(sibling_id), Some(&sibling));
+    assert_eq!(runtime.dataset_root(sibling_id), Some(sibling));
 }
 
 #[test]
@@ -19958,5 +20036,5 @@ fn detached_filesystem_destroy_refuses_a_selected_intent_head() {
         })
     ));
     assert_eq!(fs.store.pool().raw_member_next_records(), before);
-    assert_eq!(fs.pool_runtime().dataset_root(id), Some(&initial));
+    assert_eq!(fs.pool_runtime().dataset_root(id), Some(initial));
 }

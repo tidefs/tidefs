@@ -48,6 +48,58 @@ Proof.
   unfold releasable. rewrite Held. apply andb_false_r.
 Qed.
 
+(* Replacement consumes a quiescent predecessor. The namespace and queue
+   share one selection; uncertainty revokes permission to run undo. *)
+Inductive replacement_outcome := Refused | Selected | Uncertain.
+
+Definition replacement_pair (quiet : bool) (outcome : replacement_outcome)
+    (old next : nat * list nat) : option (nat * list nat) :=
+  if quiet then
+    match outcome with Refused => Some old | Selected => Some next | Uncertain => None end
+  else Some old.
+
+Theorem dirty_rollback_keeps_both outcome old next :
+  replacement_pair false outcome old next = Some old.
+Proof. reflexivity. Qed.
+
+Theorem uncertain_rollback_has_no_undo old next :
+  replacement_pair true Uncertain old next = None.
+Proof. reflexivity. Qed.
+
+Definition handoff_admitted outcome barrier :=
+  match outcome with Selected => barrier | _ => false end.
+
+Theorem no_handoff_without_successful_barrier outcome :
+  handoff_admitted outcome false = false.
+Proof. now destruct outcome. Qed.
+
+(* Automatic buffered writes own a separate selecting cut. An explicit
+   transaction or a manual group cannot lend its undo to the replacement. *)
+Inductive predecessor_cut := Quiet | Automatic | CallerOwned.
+Record prior_image := { prior_root : nat; prior_queue : list nat; prior_space : nat }.
+Definition replacement_base cut (settled : bool) (selected live : prior_image) :=
+  match cut with
+  | Quiet => Some selected
+  | Automatic => if settled then Some live else None
+  | CallerOwned => None
+  end.
+Definition finish_replacement outcome (base candidate : prior_image) :=
+  match outcome with Refused => Some base | Selected => Some candidate | Uncertain => None end.
+
+Theorem failed_settlement_never_replaces selected live :
+  replacement_base Automatic false selected live = None.
+Proof. reflexivity. Qed.
+Theorem manual_or_explicit_group_never_lends_undo settled selected live :
+  replacement_base CallerOwned settled selected live = None.
+Proof. reflexivity. Qed.
+Theorem clean_refusal_restores_just_settled_root_queue_and_space old accepted candidate :
+  option_map (fun base => finish_replacement Refused base candidate)
+    (replacement_base Automatic true old accepted) = Some (Some accepted).
+Proof. reflexivity. Qed.
+Theorem selected_replacement_revokes_predecessor_undo base candidate :
+  finish_replacement Selected base candidate = Some candidate.
+Proof. reflexivity. Qed.
+
 (* The complete mirror publisher funds the same dependencies on both legs.
    This is an admission model, not a proof of member receipt recovery. *)
 Definition mirror_payload_funded fits left right := fits && left && right.

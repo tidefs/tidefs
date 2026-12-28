@@ -36,7 +36,9 @@ impl StableIo for GuestVolume<'_> {
             .read_blocks(block(at, len)?, 1, BLOCK)
             .map_err(|error| io::Error::other(error.to_string()))?;
         match (read.completion_class, read.payload) {
-            (Completed, Some(bytes)) => Ok(bytes),
+            (Completed, Some(bytes)) if bytes.len() == len => bytes
+                .into_unhosted_bytes()
+                .map_err(|_| io::Error::other("guest read retained a hosted delivery charge")),
             _ => Err(io::Error::other("Pool read did not return data")),
         }
     }

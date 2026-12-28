@@ -70,6 +70,14 @@ impl PagedReclaimManifest {
         self.transcript.is_none() && self.next_page == self.pages.len() && self.page.is_empty()
     }
 
+    /// The two passes deliberately revisit the same keys. A terminal from
+    /// the digest pass must not supply bytes for the entry pass.
+    #[cfg(target_os = "linux")]
+    pub(super) fn request(&self) -> Option<(usize, bool, ObjectKey)> {
+        if !self.page.is_empty() { return None; }
+        Some((self.next_page, self.transcript.is_some(), *self.pages.get(self.next_page)?))
+    }
+
     pub(super) fn read_next(
         &mut self,
         root: &RootCommitRecord,

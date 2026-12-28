@@ -3,6 +3,7 @@
 //! and exact positions come from the Pool's current transition. The service
 //! cannot authorize a second sector, or make a failed first sector optional.
 use super::{Image, Offer, Op, Pending, invalid};
+use super::service::Work;
 use crate::record_wire::RECORD_HEADER_LEN;
 use rustix::fs::{fcntl_getfl, OFlags};
 use std::io::{self, IoSlice};
@@ -106,13 +107,24 @@ impl Barrier {
     }
 }
 
-fn compare(file: &File, (mut offset, expected): Row<'_>) -> io::Result<()> {
+fn write(file: &File, bytes: &[u8], offset: u64, work: &mut Work) -> io::Result<usize> {
+    work.attempt(bytes.len());
+    file.write_at(bytes, offset)
+}
+
+fn sync(file: &File, full: bool, work: &mut Work) -> io::Result<()> {
+    work.barrier(full);
+    if full { file.sync_all() } else { file.sync_data() }
+}
+
+fn compare(file: &File, (mut offset, expected): Row<'_>, work: &mut Work) -> io::Result<()> {
     // Compare the entire original sealed gather (including all frame tails)
     // without materializing another event-sized allocation or trusting a tag
     // derived only from the destination. Never repair a short read in place.
     let mut scratch = [0; 32 * 1024];
     for chunk in expected.chunks(scratch.len()) {
         let read = &mut scratch[..chunk.len()];
+        work.attempt(chunk.len());
         if file.read_at(read, offset)? != chunk.len() || read != chunk {
             return Err(invalid("member differs from barrier witness"));
         }
@@ -121,7 +133,8 @@ fn compare(file: &File, (mut offset, expected): Row<'_>) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn execute(file: &File, limit: u64, plan: &Image, body: Option<Row<'_>>, refused: &mut bool) -> io::Result<()> {
+pub(super) fn execute(file: &File, limit: u64, plan: &Image, body: Option<Row<'_>>, refused: &mut bool,
+    work: &mut Work) -> io::Result<()> {
     *refused = false;
     if !(HEADER..=LIMIT).contains(&plan.len()) { return Err(invalid("invalid seal length")); }
     let mut rows = [(0, &[][..]); COUNT];
@@ -168,12 +181,12 @@ pub(super) fn execute(file: &File, limit: u64, plan: &Image, body: Option<Row<'_
                 [after[0].0, after[1].0], after[0].1.len(), at, frame, full,
             )
         { return Err(invalid("malformed derivative append")); }
-        for &row in prior.iter().chain(after) { compare(file, row)?; }
-        if file.write_at(bytes, at)? != bytes.len() { return Err(io::ErrorKind::WriteZero.into()); }
-        compare(file, (at + frame.len() as u64, zero.as_slice()))?;
-        if full { file.sync_all()?; } else { file.sync_data()?; }
-        compare(file, (at, bytes))?;
-        for &row in prior[..3].iter().chain(after) { compare(file, row)?; }
+        for &row in prior.iter().chain(after) { compare(file, row, work)?; }
+        if write(file, bytes, at, work)? != bytes.len() { return Err(io::ErrorKind::WriteZero.into()); }
+        compare(file, (at + frame.len() as u64, zero.as_slice()), work)?;
+        sync(file, full, work)?;
+        compare(file, (at, bytes), work)?;
+        for &row in prior[..3].iter().chain(after) { compare(file, row, work)?; }
         return Ok(());
     }
     if mode == FULL_HANDOFF_V1 {
@@ -195,12 +208,12 @@ pub(super) fn execute(file: &File, limit: u64, plan: &Image, body: Option<Row<'_
                 [after[0].0, after[1].0], after[0].1.len(), start, pending, &bytes[..pending.len()],
             )
         { return Err(invalid("malformed full handoff")); }
-        for &row in prior.iter().chain(after) { compare(file, row)?; }
-        if file.write_at(bytes, at)? != bytes.len() { return Err(io::ErrorKind::WriteZero.into()); }
-        compare(file, (at + pending.len() as u64, zero))?;
-        file.sync_all()?;
-        compare(file, (at, bytes))?;
-        for &row in prior[..4].iter().chain(after) { compare(file, row)?; }
+        for &row in prior.iter().chain(after) { compare(file, row, work)?; }
+        if write(file, bytes, at, work)? != bytes.len() { return Err(io::ErrorKind::WriteZero.into()); }
+        compare(file, (at + pending.len() as u64, zero), work)?;
+        sync(file, true, work)?;
+        compare(file, (at, bytes), work)?;
+        for &row in prior[..4].iter().chain(after) { compare(file, row, work)?; }
         return Ok(());
     }
     let prefix = mode == CHECKPOINT_PREPARE && writes.iter().all(|row| row.1.is_empty());
@@ -218,16 +231,16 @@ pub(super) fn execute(file: &File, limit: u64, plan: &Image, body: Option<Row<'_
         }
         Some((offset + (bytes.len() - zero.len()) as u64, zero))
     } else { None };
-    for &witness in prior { compare(file, witness)?; }
-    if mode == CHECKPOINT_SELECT { compare(file, body.expect("checkpoint body"))?; }
+    for &witness in prior { compare(file, witness, work)?; }
+    if mode == CHECKPOINT_SELECT { compare(file, body.expect("checkpoint body"), work)?; }
     for &(offset, bytes) in writes {
-        if !bytes.is_empty() && file.write_at(bytes, offset)? != bytes.len() {
+        if !bytes.is_empty() && write(file, bytes, offset, work)? != bytes.len() {
             return Err(io::ErrorKind::WriteZero.into());
         }
     }
     if let Some(stop) = prepared_stop {
         let (offset, bytes) = body.expect("checkpoint body");
-        match file.write_at(bytes, offset) {
+        match write(file, bytes, offset, work) {
             Ok(n) if n == bytes.len() => {}
             Ok(_) => return Err(io::ErrorKind::WriteZero.into()),
             Err(error) => {
@@ -240,16 +253,16 @@ pub(super) fn execute(file: &File, limit: u64, plan: &Image, body: Option<Row<'_
                         !flags.intersects(OFlags::DIRECT | OFlags::APPEND | OFlags::PATH | OFlags::SYNC | OFlags::DSYNC)
                     })
                 {
-                    for &witness in prior { compare(file, witness)?; }
+                    for &witness in prior { compare(file, witness, work)?; }
                     *refused = true;
                 }
                 return Err(error);
             }
         }
-        compare(file, stop)?;
+        compare(file, stop, work)?;
     }
-    if full { file.sync_all()?; } else { file.sync_data()?; }
-    if let Some(expected) = body { compare(file, expected)?; }
-    for &witness in writes.iter().chain(after) { compare(file, witness)?; }
+    sync(file, full, work)?;
+    if let Some(expected) = body { compare(file, expected, work)?; }
+    for &witness in writes.iter().chain(after) { compare(file, witness, work)?; }
     Ok(())
 }

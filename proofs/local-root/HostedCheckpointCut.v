@@ -554,3 +554,205 @@ Proof. unfold move. rewrite Nat.leb_refl, !Nat.eqb_refl. auto. Qed.
 Print Assumptions open_only.
 Print Assumptions recovered.
 End OpenNotification.
+
+(* One imported Pool owns a single slot. The ticket captures the actual
+   predecessor, grant and owner, not a client request number. Semantic
+   freshness and verified member completion are independent obligations. *)
+Module PoolPublisher.
+Inductive Work := File | Volume | Maintenance.
+Inductive State := Open (gen : nat) | Held (gen : nat) (w : Work) (ticket : nat) | Reopen.
+Definition issue s w t (transferred : bool) :=
+  match s with
+  | Open g => if transferred then Held g w t else Open g
+  | _ => s
+  end.
+Definition join s t (fresh terminal exact : bool) :=
+  match s with
+  | Held g w original =>
+    if (t =? original) && fresh then
+      if terminal then
+        if exact then match w with Maintenance => Open g | _ => Open (S g) end
+        else Reopen
+      else s
+    else Reopen
+  | _ => s
+  end.
+Theorem decline g w t : issue (Open g) w t false = Open g.
+Proof. reflexivity. Qed.
+Theorem no_second_owner g w t other k sent :
+  issue (Held g w t) other k sent = Held g w t.
+Proof. reflexivity. Qed.
+Theorem pending_retains_original g w t exact :
+  join (Held g w t) t true false exact = Held g w t.
+Proof. cbn. now rewrite Nat.eqb_refl. Qed.
+Theorem only_the_original_can_publish g w k t fresh terminal exact :
+  join (Held g w k) t fresh terminal exact = Open (S g) ->
+  t = k /\ fresh = true /\ terminal = true /\ exact = true /\ w <> Maintenance.
+Proof.
+  unfold join. destruct (t =? k) eqn:E; [apply Nat.eqb_eq in E | discriminate].
+  destruct fresh, terminal, exact; cbn; try discriminate.
+  intro H. assert (Hkind : w <> Maintenance).
+  { intros ->. injection H. lia. }
+  repeat split; assumption.
+Qed.
+Theorem uncertain_is_terminal g w k t fresh other n :
+  issue (join (Held g w k) t fresh true false) other n true = Reopen.
+Proof. unfold join. destruct (_ && _); reflexivity. Qed.
+Print Assumptions only_the_original_can_publish.
+Print Assumptions uncertain_is_terminal.
+End PoolPublisher.
+
+Module CandidateCustody.
+Inductive stage := Proposed (candidate : nat) | InFlight (candidate : nat)
+                 | Installed (candidate : nat) | Lost.
+Definition issue candidate (accepted : bool) :=
+  if accepted then InFlight candidate else Proposed candidate.
+Definition settle (s : stage) (verified : bool) :=
+  match s with InFlight candidate => if verified then Installed candidate else Lost
+             | _ => Lost end.
+Theorem no_second_candidate a b accepted verified :
+  settle (issue a accepted) verified = Installed b -> a = b /\ accepted = true /\ verified = true.
+Proof. destruct accepted, verified; simpl; intros H; inversion H; auto. Qed.
+Theorem no_second_settlement a accepted verified again :
+  settle (settle (issue a accepted) verified) again = Lost.
+Proof. destruct accepted, verified; reflexivity. Qed.
+Print Assumptions no_second_candidate.
+Print Assumptions no_second_settlement.
+End CandidateCustody.
+
+Module PublishedDependency.
+Inductive phase := Unselected | Owed | Ready | Fenced.
+Definition accept (verified derivative : bool) :=
+  if verified then if derivative then Owed else Ready else Fenced.
+Definition finish (p : phase) (verified : bool) :=
+  match p with Owed => if verified then Ready else Fenced | _ => Fenced end.
+Theorem selected_not_terminal v : accept v true <> Ready.
+Proof. destruct v; discriminate. Qed.
+Theorem derivative_requires_both a b :
+  finish (accept a true) b = Ready -> a = true /\ b = true.
+Proof. destruct a,b; simpl; try discriminate; auto. Qed.
+Print Assumptions derivative_requires_both.
+End PublishedDependency.
+
+(* A selected canonical root does not give its derivative's reservation
+   to another writer. The key denotes the original import and successor
+   generation; the physical flight separately checks both exact replies. *)
+Module DerivativePublisher.
+Inductive state := RootSelecting (key : nat) | TailOwed (key : nat)
+                 | TailPosted (key : nat) | Installed | Fenced.
+Inductive completion := Waiting | Exact | Failed.
+Definition admits_successor s := match s with RootSelecting _ => true | _ => false end.
+Definition adopt s := match s with RootSelecting k => TailOwed k | _ => Fenced end.
+Definition post s presented :=
+  match s with TailOwed k => if k =? presented then TailPosted k else Fenced | _ => Fenced end.
+Definition join s presented reply :=
+  match s with
+  | TailPosted k => if k =? presented then
+      match reply with Waiting => s | Exact => Installed | Failed => Fenced end
+    else Fenced
+  | _ => Fenced
+  end.
+Definition abort (_ : state) := Fenced.
+Theorem cannot_admit_during_derivative k presented exact :
+  admits_successor (adopt (RootSelecting k)) = false /\
+  admits_successor (post (TailOwed k) presented) = false /\
+  admits_successor (join (TailPosted k) presented exact) = false.
+Proof. cbn. destruct (k =? presented), exact; auto. Qed.
+Theorem only_exact_terminal_releases k presented reply :
+  join (TailPosted k) presented reply = Installed -> k = presented /\ reply = Exact.
+Proof.
+  cbn. destruct (k =? presented) eqn:E, reply; try discriminate.
+  intros _. apply Nat.eqb_eq in E. auto.
+Qed.
+Theorem failed_terminal_fences k : join (TailPosted k) k Failed = Fenced.
+Proof. cbn. now rewrite Nat.eqb_refl. Qed.
+Theorem aborted_cannot_post_or_finish s k exact :
+  post (abort s) k = Fenced /\ join (abort s) k exact = Fenced.
+Proof. split; reflexivity. Qed.
+Print Assumptions only_exact_terminal_releases.
+End DerivativePublisher.
+
+Module CutAdmission.
+Inductive prior := NoneHeld | Independent | Conflict.
+Inductive permission := Wait | Standard | Certified.
+Definition choose (held : prior) (exact_required : bool) :=
+  match held with
+  | NoneHeld => if exact_required then Wait else Standard
+  | Independent => Certified
+  | Conflict => Wait
+  end.
+Theorem no_fallback p : choose p true <> Standard.
+Proof. destruct p; discriminate. Qed.
+Theorem requires_certificate p b : choose p b = Certified -> p = Independent.
+Proof. destruct p,b; simpl; congruence. Qed.
+Print Assumptions no_fallback.
+Print Assumptions requires_certificate.
+End CutAdmission.
+
+(* A ready projection can hold a physically ordinary turn. The right to
+   prepare an independent member is not the right to widen a root. *)
+Module Projection.
+Definition guarded (prior projected : bool) := negb (orb prior projected).
+Theorem no_widen prior : guarded prior true = false.
+Proof. now destruct prior. Qed.
+Theorem full_only prior projected : guarded prior projected = true ->
+  prior = false /\ projected = false.
+Proof. destruct prior, projected; simpl; try discriminate; auto. Qed.
+Print Assumptions no_widen.
+Print Assumptions full_only.
+End Projection.
+
+Module RosterAdmission.
+(* Opening consumes the verified, shared-locked file with the roster.
+   There is no file parameter on registration or re-entry. *)
+Inductive phase := Unhosted | Opened (record : nat) | Connecting | Registered | Fenced.
+Definition take (p : phase) : option nat * phase :=
+  match p with Opened record => (Some record, Connecting) | _ => (None, p) end.
+Theorem exact_claim p record next : take p = (Some record, next) -> p = Opened record.
+Proof. destruct p; simpl; try discriminate. intros H. now inversion H. Qed.
+Theorem once p : fst (take (snd (take p))) = None.
+Proof. now destruct p. Qed.
+Print Assumptions exact_claim.
+Print Assumptions once.
+End RosterAdmission.
+
+Module CarrierDrain.
+From Stdlib Require Import Bool.
+Definition acquire paused idle installers forced :=
+  paused && idle && negb installers && negb forced.
+Definition retire held joined durable := held && joined && durable.
+Theorem pause_only p i : acquire p false i false = false.
+Proof. unfold acquire. now rewrite andb_false_r. Qed.
+Theorem retain held joined : retire held joined false = false.
+Proof. unfold retire. now rewrite andb_false_r. Qed.
+Theorem no_admission j d : retire false j d = false.
+Proof. reflexivity. Qed.
+Print Assumptions pause_only.
+Print Assumptions retain.
+Print Assumptions no_admission.
+End CarrierDrain.
+
+Module AttachmentClosure.
+From Stdlib Require Import Bool.
+Inductive phase := Running | Joined | Quarantined | Retired.
+Definition depart (old : phase) (joined ticket idle held terminal : bool) :=
+  match old with
+  | Retired => Retired
+  | Quarantined => Quarantined
+  | _ => if negb joined then old else if terminal then Quarantined else
+           if negb ticket && idle && held then Retired else Joined
+  end.
+Theorem refused idle : depart Joined true false idle false false = Joined.
+Proof. now destruct idle. Qed.
+Theorem between_bodies idle held : depart Joined true true idle held false = Joined.
+Proof. reflexivity. Qed.
+Theorem sticky j t i h f : depart Quarantined j t i h f = Quarantined.
+Proof. reflexivity. Qed.
+Theorem retry : depart (depart Running true false false false false)
+    true false true true false = Retired.
+Proof. reflexivity. Qed.
+Print Assumptions refused.
+Print Assumptions between_bodies.
+Print Assumptions sticky.
+Print Assumptions retry.
+End AttachmentClosure.

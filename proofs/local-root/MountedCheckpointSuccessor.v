@@ -212,3 +212,36 @@ Section PressureSuccessor.
   Print Assumptions vanished_waiter_still_owes.
   Print Assumptions live_pressure_keeps_debt.
 End PressureSuccessor.
+
+(* A selector moves a closed set of versions. Moving an inode also moves
+   its waiters and accounting, without guessing how many writes or time
+   updates each request induced. The projection is volatile until selected. *)
+From Stdlib Require Import List.
+Module FilePartition.
+Section Groups.
+Record row := Row { id : nat; charge : nat; version : nat }.
+Variable late : nat -> bool.
+Definition belongs r := late (id r).
+Definition bill := fold_right (fun r n => charge r + n) 0.
+Theorem conservation (rows : list row) :
+  bill (filter belongs rows) + bill (filter (fun r => negb (belongs r)) rows) = bill rows.
+Proof. induction rows as [|r rows IH]; simpl; [reflexivity|].
+  destruct (belongs r); simpl; lia. Qed.
+Theorem no_split_waiter (rows : list row) a b :
+  In a (filter belongs rows) -> In b (filter (fun r => negb (belongs r)) rows) ->
+  id a <> id b.
+Proof.
+  rewrite !filter_In. unfold belongs. intros [_ A] [_ B] E.
+  rewrite <- E, A in B. discriminate.
+Qed.
+Theorem selected_covers_only_ready rows through :
+  (forall r, In r rows -> belongs r = false -> version r <= through) ->
+  Forall (fun r => version r <= through) (filter (fun r => negb (belongs r)) rows).
+Proof.
+  intros H. apply Forall_forall. intros r Hr. apply filter_In in Hr as [R B].
+  apply negb_true_iff in B. auto.
+Qed.
+End Groups.
+Print Assumptions conservation.
+Print Assumptions no_split_waiter.
+End FilePartition.

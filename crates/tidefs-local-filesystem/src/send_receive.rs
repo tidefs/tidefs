@@ -1220,7 +1220,7 @@ pub(crate) fn load_state_from_superblock_changed_records(
     validate_namespace_invariants(&inodes, &directories)?;
     // v3+: snapshots are stored as separate catalog objects, not in the superblock.
     // Send/receive transports the catalog entries separately via changed records.
-    let mut snapshots = BTreeMap::new();
+    let mut snapshots = crate::snapshot_table::Snapshots::default();
     for record in records.values() {
         // Snapshot catalog entries have object keys matching the snapshot catalog prefix.
         // We detect them by checking the changed record role.
@@ -1923,7 +1923,7 @@ fn publish_received_roots(
     if runtime.dataset_root(ID).is_some() {
         let (previous, _) =
             crate::recovery::load_canonical_committed_state_for_dataset(runtime, ID, auth)?;
-        for (name, record) in &previous.snapshots {
+        for (name, record) in previous.snapshots.iter() {
             if !state
                 .snapshots
                 .get(name)
@@ -2011,9 +2011,9 @@ pub(crate) fn rewrite_snapshot_roots_for_import(
     imported_summaries: &BTreeMap<RootIdentity, CommittedRootSummary>,
     require_all: bool,
 ) -> Result<()> {
-    for snapshot in state.snapshots.values_mut() {
+    state.snapshots.rebind(|snapshot| {
         if !crate::snapshot::snapshot_record_retains_data(snapshot) {
-            continue;
+            return Ok(());
         }
         let identity = RootIdentity::from_summary(&snapshot.root);
         if let Some(imported) = imported_summaries.get(&identity) {
@@ -2024,8 +2024,8 @@ pub(crate) fn rewrite_snapshot_roots_for_import(
                 reason: "current snapshot root was not imported before the current root",
             });
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 #[derive(Default)]

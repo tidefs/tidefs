@@ -3,7 +3,8 @@
 //! root. Both the initial plan and the join derive the *unchanged* rows from
 //! the verified predecessor. No member handle or key crosses into FUSE.
 use super::*;
-use tidefs_local_object_store::host_io::{FileAssembly, HostIo};
+use tidefs_local_object_store::pool::transactions::FileAssembly;
+use tidefs_local_object_store::host_io::{HostIo};
 use tidefs_local_object_store::pool::{DetachedMemberSource, HostedMemberPost, HostedMemberRead, PendingHostBody};
 use std::os::fd::BorrowedFd;
 
@@ -44,7 +45,7 @@ impl BaseRead {
     }
 
     pub(crate) fn readiness(&self) -> Option<BorrowedFd<'_>> {
-        self.pending.as_ref().map(HostedMemberRead::readiness)
+        self.pending.as_ref().and_then(HostedMemberRead::readiness)
     }
 
     fn advance_record(&mut self, assembly: &FileAssembly, key: ObjectKey, expected: Option<(u64, u64)>) -> Result<BaseStep> {
@@ -245,16 +246,17 @@ pub(super) struct InstalledPatch {
 impl PostedPatch {
     pub(crate) fn post(pool: &mut Pool, host: &HostIo, record: &InodeRecord,
         predecessor: &MountedPatchPredecessor, patches: &[ContentOverlayPatch<'_>],
-        prepared: PreparedFileChunks, prefix_credit: u64,
+        prepared: &mut Option<PreparedFileChunks>, prefix_credit: u64,
     ) -> Result<Option<Self>> {
+        let chunks = prepared.as_ref().expect("prepared close");
         let ContentLayout::Chunked(old) = predecessor.layout() else { return Ok(None); };
-        if prepared.batch.len() > Pool::HOST_FILE_LEAVES { return Ok(None); }
-        if !patch_predecessor_matches(predecessor, old, record, patches, &prepared,
+        if chunks.batch.len() > Pool::HOST_FILE_LEAVES { return Ok(None); }
+        if !patch_predecessor_matches(predecessor, old, record, patches, chunks,
             |key| hosted_identity(pool, key)) { return Ok(None); }
         let scope = |key| predecessor.keyspace.scope(key);
         let parent = scope(content_object_key_for_version(record.inode_id, record.data_version));
-        let materialized = || prepared.batch.iter().filter(|row| {
-            PreparedFileChunks::materialized_chunk(old, &prepared.zero_chunks, row.index)
+        let materialized = || chunks.batch.iter().filter(|row| {
+            PreparedFileChunks::materialized_chunk(old, &chunks.zero_chunks, row.index)
         });
         let mut leaves = [(parent, &[][..]); Pool::HOST_FILE_LEAVES];
         let mut count = 0;
@@ -264,14 +266,14 @@ impl PostedPatch {
         }
         let mut selected = None;
         let body = pool.post_host_file_batch(host, &leaves[..count], parent, prefix_credit, |rows| {
-            let manifest = prepared.placed_manifest(old, record, rows);
+            let manifest = chunks.placed_manifest(old, record, rows);
             let bytes = encode_content_manifest_sparse(&manifest);
             selected = Some(manifest);
             bytes
         })?;
         let Some(body) = body else { return Ok(None); };
         let manifest = selected.expect("posted body includes a dependent parent");
-        Ok(Some(Self { body, manifest, prepared }))
+        Ok(Some(Self { body, manifest, prepared: prepared.take().expect("posted close") }))
     }
 
     /// Only the new leaves belong to this upload. The manifest may point

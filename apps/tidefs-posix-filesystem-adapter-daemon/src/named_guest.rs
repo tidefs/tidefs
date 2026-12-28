@@ -160,9 +160,9 @@ fn serve_guest(
             if !forget && frame.len() >= 40 && reply.len() >= 16 {
                 let opcode = u32::from_le_bytes(frame[4..8].try_into().unwrap());
                 let error = i32::from_le_bytes(reply[4..8].try_into().unwrap());
-                // FSYNC, FLUSH, FSYNCDIR or SYNCFS failed at the storage boundary.
+                // RELEASE, FSYNC, FLUSH, FSYNCDIR or SYNCFS failed at the storage boundary.
                 // Unlike client errors, do not attempt a second implicit flush.
-                if matches!(opcode, 20 | 25 | 30 | 50) && error == -libc::EIO {
+                if matches!(opcode, 18 | 20 | 25 | 30 | 50) && error == -libc::EIO {
                     barrier_failed = true;
                     shared_pool_owner
                         .borrow_mut()
@@ -192,12 +192,11 @@ fn serve_guest(
     }
     // Closing can publish another root. Sample it before releasing custody.
     let closed = {
-        let mut owner = shared_pool_owner.borrow_mut();
-        owner
-            .close_mounted()
+        shared_pool_owner.close_joined_pool(std::time::Duration::from_secs(1), false)
             .map_err(|e| format!("close guest filesystem owner: {e}"))
+            .and_then(|()| super::retire_mount_host(&shared_pool_owner))
             .and_then(|()| {
-                let generation = owner.pool_runtime().generation();
+                let generation = shared_pool_owner.borrow().pool_runtime().generation();
                 if generation < opened {
                     return Err("guest Pool generation regressed at close".to_owned());
                 }

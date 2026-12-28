@@ -34,13 +34,13 @@ fn close_through_detached_grant(shared: &SharedPoolDatasetOwner, inode: InodeId,
     let (_, ports, held, _) = write();
     let (_, installs) = host.write_terminals();
     assert_eq!((ports, held), (1, 0));
-    assert!(!host.checkpoint_active());
+    assert!(!host.transactions().checkpoint_active());
     let sentinel = ObjectKey::from_name([b'f', b'e', b'n', b'c', b'e', round]);
     let mut prefix = shared.borrow_mut().store.pool_mut().post_host_file_batch(
         host, &[], sentinel, 64 << 10, |_| b"ordinary test prefix".to_vec(),
     ).unwrap().expect("funded ordinary prefix");
     assert!(shared.borrow_mut().store.pool().host_selector_busy());
-    assert!(!host.checkpoint_active());
+    assert!(!host.transactions().checkpoint_active());
     assert_eq!(write().2, 0, "the ordinary prefix uses BARRIER, not WRITE");
 
     let HostedClosePost::Posted(mut close) = shared.post_hosted_close(inode).unwrap() else {
@@ -57,7 +57,7 @@ fn close_through_detached_grant(shared: &SharedPoolDatasetOwner, inode: InodeId,
     await_fd(close.install_readiness().expect("detached WRITE readiness"), deadline);
     assert!(matches!(shared.collect_hosted_close(&mut close, true).unwrap(), HostedClosePoll::Busy));
     assert_eq!((write().2, host.write_terminals().1), (0, installs + 1));
-    assert!(close.readiness().is_none() && host.installing());
+    assert!(close.readiness().is_none() && host.transactions().installing());
     assert!(shared.borrow().has_buffered_file_state(inode), "the prefix still excludes the logical join");
     await_fd(prefix.readiness(), deadline);
     let joined = shared.borrow_mut().store.pool_mut().collect_host_body(&mut prefix).unwrap().unwrap();
@@ -70,7 +70,7 @@ fn close_through_detached_grant(shared: &SharedPoolDatasetOwner, inode: InodeId,
             HostedClosePoll::Pending => (),
             HostedClosePoll::Ready(_) => {
                 assert_eq!(host.write_terminals().1, installs + 1);
-                assert!(!host.installing());
+                assert!(!host.transactions().installing());
                 return;
             }
             _ => panic!("paid detached placement must not fall back or re-encode"),
@@ -137,7 +137,8 @@ fn mounted_snapshot_release_selects_retirement_before_reusing_a_detached_grant()
     let shared = SharedPoolDatasetOwner::new(fs);
     let fence = File::create(dir.path().join("provider-claim")).unwrap();
     flock(&fence, FlockOperation::LockShared).unwrap();
-    shared.join_host_io(fence, Some(1), true).unwrap();
+    shared.borrow().store.pool().admit_fixture_host(fence).unwrap();
+    shared.join_host_io(Some(1), true).unwrap();
 
     let len = (content_chunk_size() as usize).min(4096);
     let first = vec![0x31; len];

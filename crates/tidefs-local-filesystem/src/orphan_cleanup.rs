@@ -256,7 +256,7 @@ mod tests {
             generation: 1,
             inodes: StdArc::new(inodes),
             directories: StdArc::new(directories),
-            snapshots: BTreeMap::new(),
+            snapshots: Default::default(),
             dirty_content: Default::default(),
             dirty_inodes: Default::default(),
             dirty_dirs: Default::default(),

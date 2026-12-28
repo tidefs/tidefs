@@ -135,22 +135,48 @@ impl ExtentAllocatorUndo {
         }
     }
 
-    /// Two independent inode edits, no bulk edit or shared allocator image.
-    /// A narrower undo cannot be derived from an arbitrary whole rewrite.
-    pub fn separates_pair(&self, first: u64, last: u64) -> bool {
-        first != last && self.whole.is_none() && self.others.len() == 1
-            && self.first.as_ref().is_some_and(|(id, _)| *id == first)
-            && self.others.contains_key(&last)
+    /// Full membership, not just a count. An untracked whole-allocator
+    /// rewrite cannot be partitioned, even if its visible keys agree.
+    pub fn covers_edits(&self, mut sorted: impl ExactSizeIterator<Item = u64>) -> bool {
+        let Some((first, _)) = &self.first else { return false; };
+        if self.whole.is_some() || sorted.len() != 1 + self.others.len() { return false; }
+        let mut previous = None;
+        sorted.all(|id| {
+            let ordered = previous.is_none_or(|last| last < id);
+            previous = Some(id);
+            ordered && (id == *first || self.others.contains_key(&id))
+        })
     }
 
-    /// The caller sealed `first` alone. Retain the original preimage of
-    /// `last` without rewinding identifiers already used by the sealed map.
-    pub fn keep_successor(&mut self, live: &ExtentAllocator, first: u64, last: u64) -> bool {
-        if !self.separates_pair(first, last) { return false; }
-        self.first = self.others.pop_first();
-        self.next_extent_id = live.next_extent_id;
-        self.next_locator = live.next_locator;
+    /// The inline edit records admission order, not membership. Require
+    /// a nonempty proper subset of the bounded journal before issue.
+    #[must_use]
+    pub fn can_retain_successors(&self, ids: &[u64]) -> bool {
+        !ids.is_empty() && self.whole.is_none() && self.first.is_some() && ids.len() <= self.others.len()
+            && ids.windows(2).all(|pair| pair[0] < pair[1])
+            && ids.iter().all(|id| self.first.as_ref().is_some_and(|(first, _)| id == first) || self.others.contains_key(id))
+    }
+
+    /// Only deferred rows can still roll back. The live issuance floors
+    /// cover both selected maps and already-issued pending identities;
+    /// gaps are safe, reissuing either class of identifier is not.
+    pub fn retain_successors(&mut self, live: &ExtentAllocator, ids: &[u64]) -> bool {
+        if !self.can_retain_successors(ids) { return false; }
+        let inline = self.first.as_ref().map(|(id, _)| *id);
+        let mut remaining = ids.iter().copied().filter(|id| Some(*id) != inline).peekable();
+        self.others.retain(|id, _| remaining.next_if_eq(&*id).is_some());
+        if self.first.as_ref().is_some_and(|(id, _)| ids.binary_search(id).is_err()) {
+            self.first = self.others.pop_first();
+        }
+        self.advance_issuance_floor(live);
         true
+    }
+
+    /// Preserve all allocated identities on rebase without overwriting
+    /// the preimages of still-dirty objects or replacing the live Arc.
+    pub fn advance_issuance_floor(&mut self, live: &ExtentAllocator) {
+        self.next_extent_id = self.next_extent_id.max(live.next_extent_id);
+        self.next_locator = self.next_locator.max(live.next_locator);
     }
 
     /// Restore the original maps and both identity counters. Unlike
@@ -718,9 +744,11 @@ mod tests {
         undo.edit_inode(&mut live, 1).finalize_data_extent(1, 0, 4096, [2; 32], 12).unwrap();
         let first = live.lookup_extents(1, 0, u64::MAX);
         let counters = (live.next_extent_id, live.next_locator);
-        assert!(!undo.keep_successor(&live, 2, 1));
-        assert!(undo.keep_successor(&live, 1, 2));
-        assert!(!undo.separates_pair(1, 2));
+        assert!(!undo.retain_successors(&live, &[2, 2]));
+        assert!(!undo.retain_successors(&live, &[1, 2]));
+        assert!(!undo.retain_successors(&live, &[3]));
+        assert!(undo.retain_successors(&live, &[2]));
+        assert!(!undo.covers_edits([1, 2].into_iter()));
         undo.rollback(&mut live);
         assert_eq!(live.lookup_extents(1, 0, u64::MAX), first);
         assert_eq!(live.lookup_extents(2, 0, u64::MAX), older);

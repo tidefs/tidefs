@@ -5,14 +5,18 @@ use super::*;
 use crate::vfs_engine_impl::map_errno;
 use std::os::fd::BorrowedFd;
 use std::mem::{swap, take};
-use tidefs_local_object_store::host_io::CheckpointTurn;
+use tidefs_local_object_store::pool::transactions::CheckpointTurn;
+use tidefs_pool_runtime::FilesystemCut;
 use tidefs_types_vfs_core::Errno;
 
 #[path = "hosted_drain.rs"]
 mod drain;
 #[path = "hosted_ready.rs"]
 mod ready;
-pub use drain::HostedSync;
+pub(super) use drain::{Drain, DrainStamp, ready_for_join};
+#[cfg(test)]
+pub(crate) use drain::ProjectionRetry;
+pub use drain::{FileBoundary, FileRequirement, HostedSync};
 
 #[derive(Debug)]
 pub(super) struct Selecting {
@@ -91,6 +95,7 @@ impl Epoch {
 /// open read views or involve an explicit setattr/ctime mutation.
 pub struct HostedAccess<'a> {
     owner: PoolOwnerTurn<'a>,
+    draining: bool,
     inode: InodeId,
     policy: tidefs_inode_attributes::timestamp::TimestampPolicy,
 }
@@ -107,7 +112,7 @@ impl SharedPoolDatasetOwner {
                 && cut.accessed.len() as u64 >= owner.filesystem.max_uncommitted_mutations.max(1)
             { return Err(Errno::EBUSY); }
         }
-        Ok(HostedAccess { owner, inode, policy })
+        Ok(HostedAccess { owner, inode, policy, draining: self.dependencies.materializing(self.dataset) })
     }
 }
 
@@ -116,6 +121,9 @@ impl HostedAccess<'_> {
     /// error. In particular it must not consume a later forced relatime.
     pub fn finish(mut self) -> bool {
         use tidefs_inode_attributes::timestamp::{apply_timestamp_rules, TimestampUpdate};
+        // Deliver data without changing the open group captured by the
+        // drain. Keep any forced relatime hint armed for the successor.
+        if self.draining { return false; }
         let inode = self.inode;
         // This touches no capacity counter, topology, or content view.
         let owner: &mut PoolDatasetOwner = &mut self.owner.owner;
@@ -191,7 +199,7 @@ impl Boundary {
     }
 
     fn finish(self, owner: &mut PoolDatasetOwner, sync: Option<tidefs_pool_runtime::PostedFilesystemSync<'_>>,
-        across_sibling: bool) -> Result<()> {
+        post_only: bool) -> Result<()> {
         if let Self::Metadata(ancestors) = self {
             // Same post-commit quota update and no extra member sync,
             // just as for create_empty_regular_file and force_commit.
@@ -219,8 +227,8 @@ impl Boundary {
                 return Ok(());
             }
         }
-        if across_sibling {
-            return Err(FileSystemError::CorruptState { reason: "lost sibling file barrier at acknowledgement" });
+        if post_only {
+            return Err(FileSystemError::CorruptState { reason: "lost prepared file barrier at acknowledgement" });
         }
         match self {
             Self::File { inode, started, datasync: true, .. } => owner.finish_inode_datasync(inode, started),
@@ -238,7 +246,8 @@ impl Boundary {
 
 struct Flight {
     job: Box<persistence::PostedState>,
-    across_sibling: bool,
+    waiters: SyncGate,
+    post_only: bool,
     cut: Epoch,
     attempt: MountedCommitAttempt,
     boundary: Boundary,
@@ -271,7 +280,12 @@ impl Selection {
         let mut guard = match self.owner.try_borrow_checked() {
             Ok(guard) => guard,
             Err(Errno::EBUSY) => return Ok(HostedStep::Busy),
-            Err(errno) => return Err(errno),
+            Err(errno) => {
+                // No usable owner: revoke the exact flight without
+                // waiting for an owner or selecting another attachment.
+                Self::revoke(&self.owner.dependencies, &mut self.flight);
+                return Err(errno);
+            }
         };
         let owner: &mut PoolDatasetOwner = &mut guard.owner;
         let flight = self.flight.as_mut().ok_or(Errno::EIO)?;
@@ -281,6 +295,7 @@ impl Selection {
                 && cut.forced == matches!(&flight.boundary, Boundary::Forced).then_some(flight.cut.schedule.current_commit_group().0)
                 && cut.forced.is_none_or(|group| owner.filesystem.forced_group == Some(group))
         }) {
+            flight.job.abort(&mut owner.store);
             owner.abandon_hosted_checkpoint();
             self.flight.take();
             return Err(Errno::EIO);
@@ -313,21 +328,27 @@ impl Selection {
     }
 }
 
-impl Drop for Selection {
-    fn drop(&mut self) {
-        if self.flight.is_some() {
-            // No re-admission, not even after a timeout or interrupted mount.
-            // The Store's own guard covers unwinding through a poisoned lock.
-            if let Ok(mut owner) = self.owner.owner.lock() { owner.abandon_hosted_checkpoint(); }
+impl Selection {
+    fn revoke(dependencies: &tidefs_pool_runtime::FileDependencies, flight: &mut Option<Box<Flight>>) {
+        if let Some(flight) = flight.take() {
+            // Revoke the import and this flight's exact waiters without
+            // borrowing whichever attachment happens to be selected.
+            dependencies.fence();
+            flight.waiters.fence();
+            drop(flight);
         }
     }
+}
+
+impl Drop for Selection {
+    fn drop(&mut self) { Self::revoke(&self.owner.dependencies, &mut self.flight); }
 }
 
 impl SharedPoolDatasetOwner {
     /// Materialization is over. A pressure or automatic commit has the
     /// same publication obligation as force_commit, but cannot undo the
     /// previously accepted dirty group just because a sibling is busy.
-    pub(super) fn post_forced_commit(&self, demand: &mut tidefs_local_object_store::host_io::FileAssembly, group: u64)
+    pub(super) fn post_forced_commit(&self, demand: &mut tidefs_local_object_store::pool::transactions::FileAssembly, group: u64)
         -> std::result::Result<HostedStep<Selection>, Errno>
     {
         let mut guard = match self.try_borrow_checked() {
@@ -335,20 +356,24 @@ impl SharedPoolDatasetOwner {
             Err(Errno::EBUSY) => return Ok(HostedStep::Busy),
             Err(errno) => return Err(errno),
         };
-        let Some(turn) = demand.await_forced_commit() else { return Ok(HostedStep::Busy); };
-        self.host_io().filter(|host| turn.belongs_to(host)).ok_or(Errno::EIO)?;
+        let host = self.host_io().filter(|host| !host.lost()).ok_or(Errno::EIO)?;
         guard.ensure_mounted_fence("retry forced close").map_err(|error| map_errno(&error))?;
         if guard.filesystem.commit_group.last_commit_log.as_ref().is_some_and(|log| log.commit_group.0 >= group) {
-            // Multiple closers can owe the same cut. A prior verified
-            // group is sufficient; do not select a new epoch on its behalf.
+            // Another waiter already paid this exact obligation. Do not
+            // take another turn or let an unrelated install delay its reply.
             return Ok(HostedStep::Complete);
+        }
+        if guard.selecting.is_some() || self.dependencies.materializing(self.dataset) {
+            return Ok(HostedStep::Busy);
         }
         if guard.filesystem.forced_group != Some(group) || guard.filesystem.commit_group.current_commit_group().0 != group {
             guard.arm_mutation_reopen_fence();
             return Err(Errno::EIO);
         }
+        let Some(turn) = demand.await_forced_commit() else { return Ok(HostedStep::Busy); };
+        if !turn.belongs_to(host) { return Err(Errno::EIO); }
         self.open_file_reads.lock().unwrap().fill(None);
-        let flight = guard.issue_local_barrier(&turn, Boundary::Forced).map_err(|error| map_errno(&error))?;
+        let flight = guard.post_forced_prefix(&turn, group).map_err(|error| map_errno(&error))?;
         Ok(match flight {
             Some(flight) => HostedStep::Pending(Selection { owner: self.clone(), flight: Some(flight), _turn: turn }),
             None => HostedStep::Complete,
@@ -357,25 +382,46 @@ impl SharedPoolDatasetOwner {
 
     /// A clean or guarded barrier is Complete. Never post twice: a
     /// successful issue transfers both checkpoint custody and the final reply.
-    fn select_file_sync(&self, inode: InodeId, datasync: bool, turn: CheckpointTurn)
+    fn select_file_sync(&self, inode: InodeId, datasync: bool, turn: CheckpointTurn, drain: Option<&Drain>)
         -> std::result::Result<HostedStep<Selection>, Errno>
     {
         self.host_io().filter(|host| turn.belongs_to(host)).ok_or(Errno::EIO)?;
-        let owner = match self.try_borrow_checked() {
+        let mut owner = match self.try_borrow_checked() {
             Ok(guard) => guard.owner,
             Err(Errno::EBUSY) => return Ok(HostedStep::Busy),
             Err(errno) => return Err(errno),
         };
+        if let Some(drain) = drain { drain.bind_selection(&mut owner)?; }
+        else if self.dependencies.materializing(self.dataset) { return Ok(HostedStep::Busy); }
         let preserve = !owner.has_buffered_file_state(inode) && !owner.inode_has_pending_sync_work(inode);
         let flight = self.scoped_file_change_locked(owner, Some(inode), true, preserve, |owner| {
+            if !datasync {
+                if let Some(held) = drain.and_then(|cut| cut.ready_tail(owner)) {
+                    match owner.post_ready_prefix(&turn, inode, Some(held)) {
+                        Ok(Some(flight)) => return Ok(Some(flight)),
+                        // No post; the predecessor and every younger
+                        // permit have been restored. With the turn still
+                        // held the finite validated union is now closed.
+                        Err(FileSystemError::DirtyAdmissionDeferred) => (),
+                        Err(error) => return Err(error),
+                        Ok(None) => return Err(FileSystemError::CorruptState { reason: "empty ready prefix" }),
+                    }
+                }
+            }
             let (started, prior) = if datasync {
                 let Some(started) = owner.prepare_inode_datasync(inode, true)? else { return Ok(None); };
                 (started, None)
             } else {
-                let Some(start) = owner.prepare_inode_sync(inode)? else { return Ok(None); };
-                start
+                let Some((started, prior)) = owner.prepare_inode_sync(inode)? else { return Ok(None); };
+                // A quiet raw selector covers the whole coupled closure,
+                // including a named filesystem's row. Keep the final
+                // barrier when publication or its tail advances anything else.
+                let prior = prior.or_else(|| owner.store.scoped_local_file_sync_start(owner.object_keyspace().dataset_id()));
+                (started, prior)
             };
-            owner.issue_local_barrier(&turn, Boundary::File { inode, started, prior, datasync })
+            let flight = owner.issue_local_barrier(FilesystemCut::live(&turn), Boundary::File { inode, started, prior, datasync })?;
+            if let (None, Some(drain)) = (&flight, drain) { drain.observe_guarded_barrier(owner); }
+            Ok(flight)
         }).map_err(|error| map_errno(&error))?;
         Ok(match flight {
             Some(flight) => HostedStep::Pending(Selection { owner: self.clone(), flight: Some(flight), _turn: turn }),
@@ -386,7 +432,7 @@ impl SharedPoolDatasetOwner {
     /// Draining before the edit must not cause the request to run on a
     /// different inode or adopt a different permission decision. The last
     /// retryable point is taking the owner, before the edit is applied.
-    fn select_metadata(&self, edit: &HostedMetadata, turn: CheckpointTurn)
+    fn select_metadata(&self, edit: &HostedMetadata, turn: CheckpointTurn, drain: Option<&Drain>)
         -> std::result::Result<HostedStep<Selection>, Errno>
     {
         use crate::vfs_engine_impl::VfsLocalFileSystem as Vfs;
@@ -396,6 +442,8 @@ impl SharedPoolDatasetOwner {
             Err(Errno::EBUSY) => return Ok(HostedStep::Busy),
             Err(errno) => return Err(errno),
         };
+        if let Some(drain) = drain { drain.bind_selection(&mut guard)?; }
+        else if self.dependencies.materializing(self.dataset) { return Ok(HostedStep::Busy); }
         let owner: &mut PoolDatasetOwner = &mut guard;
         owner.ensure_mutation_allowed("select mounted metadata").map_err(|error| map_errno(&error))?;
         if !turn.permits_follower() { return Err(Errno::EIO); }
@@ -460,7 +508,7 @@ impl SharedPoolDatasetOwner {
             // private and must not compete with this very publication.
             drop(first);
         }
-        let flight = owner.issue_local_barrier(&turn, Boundary::Metadata(ancestors)).map_err(|error| {
+        let flight = owner.issue_local_barrier(FilesystemCut::live(&turn), Boundary::Metadata(ancestors)).map_err(|error| {
             // The edit is already applied. Losing exclusive custody now
             // cannot be treated as a pre-effect admission refusal.
             if matches!(error, FileSystemError::DirtyAdmissionDeferred) {
@@ -481,7 +529,7 @@ impl SharedPoolDatasetOwner {
 
     /// One authoritative mutation and publication turn. Only acquiring
     /// the owner can return Busy; a started rename is never reapplied.
-    fn select_rename(&self, edit: &tidefs_vfs_engine::LocalRename, turn: CheckpointTurn)
+    fn select_rename(&self, edit: &tidefs_vfs_engine::LocalRename, turn: CheckpointTurn, drain: Option<&Drain>)
         -> std::result::Result<HostedStep<Selection>, Errno>
     {
         self.host_io().filter(|host| turn.belongs_to(host)).ok_or(Errno::EIO)?;
@@ -490,6 +538,8 @@ impl SharedPoolDatasetOwner {
             Err(Errno::EBUSY) => return Ok(HostedStep::Busy),
             Err(errno) => return Err(errno),
         };
+        if let Some(drain) = drain { drain.bind_selection(&mut guard)?; }
+        else if self.dependencies.materializing(self.dataset) { return Ok(HostedStep::Busy); }
         let owner: &mut PoolDatasetOwner = &mut guard;
         let flags = crate::vfs_engine_impl::rename_flags(edit.flags)?;
         self.open_file_reads.lock().unwrap().fill(None);
@@ -500,7 +550,7 @@ impl SharedPoolDatasetOwner {
         // namespace on a clean refusal only. An attempted selection is
         // resolved by the publisher or fenced; never replay a rename.
         owner.filesystem.uncommitted_mutation_count = 0;
-        let flight = owner.issue_local_barrier(&turn, Boundary::Rename).map_err(|error| {
+        let flight = owner.issue_local_barrier(FilesystemCut::live(&turn), Boundary::Rename).map_err(|error| {
             if !owner.mutation_requires_reopen() && !error.keeps_live_state_on_error() {
                 if let Some(undo) = undo {
                     if undo.restore(&mut owner.filesystem, edit).is_none() {
@@ -513,6 +563,7 @@ impl SharedPoolDatasetOwner {
             }
             map_errno(&error)
         })?;
+        if let (None, Some(drain)) = (&flight, drain) { drain.observe_guarded_barrier(owner); }
         Ok(match flight {
             Some(flight) => HostedStep::Pending(Selection { owner: self.clone(), flight: Some(flight), _turn: turn }),
             None => HostedStep::Complete,
@@ -521,7 +572,7 @@ impl SharedPoolDatasetOwner {
 
     /// VFS has already validated the real directory handle, or the mount
     /// when no directory is supplied. No invented inode or file handle.
-    fn select_namespace_sync(&self, directory: Option<InodeId>, turn: CheckpointTurn)
+    fn select_namespace_sync(&self, directory: Option<InodeId>, turn: CheckpointTurn, drain: Option<&Drain>)
         -> std::result::Result<HostedStep<Selection>, Errno>
     {
         self.host_io().filter(|host| turn.belongs_to(host)).ok_or(Errno::EIO)?;
@@ -530,6 +581,8 @@ impl SharedPoolDatasetOwner {
             Err(Errno::EBUSY) => return Ok(HostedStep::Busy),
             Err(errno) => return Err(errno),
         };
+        if let Some(drain) = drain { drain.bind_selection(&mut guard)?; }
+        else if self.dependencies.materializing(self.dataset) { return Ok(HostedStep::Busy); }
         let owner: &mut PoolDatasetOwner = &mut guard;
         let withdraw = || self.open_file_reads.lock().unwrap().fill(None);
         let flight = (|| -> Result<Option<Box<Flight>>> {
@@ -546,7 +599,9 @@ impl SharedPoolDatasetOwner {
                     Boundary::Mount
                 }
             };
-            owner.issue_local_barrier(&turn, boundary)
+            let flight = owner.issue_local_barrier(FilesystemCut::live(&turn), boundary)?;
+            if let (None, Some(drain)) = (&flight, drain) { drain.observe_guarded_barrier(owner); }
+            Ok(flight)
         })().map_err(|error| { withdraw(); map_errno(&error) })?;
         Ok(match flight {
             Some(flight) => HostedStep::Pending(Selection { owner: self.clone(), flight: Some(flight), _turn: turn }),
@@ -585,7 +640,7 @@ impl PoolDatasetOwner {
         // The manager can itself hold a read pin across a detached
         // protection walk. Notice demand even then. Its next turn must
         // still pass the real file attempt and read-loan checks.
-        if host.maintenance_paused()
+        if host.transactions().maintenance_paused()
             || !(pool.raw_singleton_checkpoint_needed() || pool.has_raw_checkpoint_work_for_files())
             || !self.create_reclaim_eligible()
         {
@@ -595,12 +650,12 @@ impl PoolDatasetOwner {
         match self.create_pressure {
             // The short preference is not an acknowledgement. Only this
             // request waits through deferral, under its normal deadline.
-            Some(Offered { generation: g, .. }) if g == generation => return host.refill_pending(),
+            Some(Offered { generation: g, .. }) if g == generation => return host.transactions().refill_pending(),
             Some(Spent(g)) if g == generation => return false,
             _ => (),
         }
-        host.request_refill();
-        if !host.refill_pending() { return false; }
+        host.transactions().request_refill();
+        if !host.transactions().refill_pending() { return false; }
         // Two inventory and two alternating queue handoffs, in either
         // order. The first is already scheduled. No new budget on retry.
         self.create_pressure = Some(Offered { generation, remaining: 3 });
@@ -660,7 +715,7 @@ impl PoolDatasetOwner {
             || group.dirty_ops.saturating_add(1) >= OPS || group.should_quiesce()
             || fs.uncommitted_mutation_count.saturating_add(1) >= fs.max_uncommitted_mutations
             || !self.parked_filesystems.is_empty() || self.store.dataset_catalog().len() != 1
-            || !self.isolated_root_checkpoint() || fs.forced_group.is_some()
+            || !self.isolated_file_checkpoint() || fs.forced_group.is_some()
         {
             return Ok(Select);
         }
@@ -694,35 +749,44 @@ impl PoolDatasetOwner {
         Ok(if row.is_some() { Group(row) } else { Select })
     }
 
-    fn isolated_root_checkpoint(&self) -> bool {
+    fn isolatable_file_group(&self) -> bool {
         let fs = &self.filesystem;
-        fs.mounted_dataset_id == ROOT_DATASET_ID && !fs.in_transaction && !fs.auto_commit
+        !fs.in_transaction && !fs.auto_commit
             && !cfg!(feature = "data-policy") && self.allows_detached_file_encoding()
-            && self.selecting.is_none() && self.store.can_protect_ordinary_root()
+            && self.selecting.is_none() && self.store.can_project_filesystem(self.object_keyspace().dataset_id())
             && checkpoint_retirement_enabled(self.store.pool()) && canonical_reclaim_evidence_enabled(self.store.pool())
-            && fs.write_buffers.is_empty() && fs.buffered_space.is_empty() && fs.intent_log.is_empty()
+            && fs.intent_log.is_empty()
             && fs.state.snapshots.is_empty() && fs.pending_snapshot_root_rewrites.is_empty()
             && fs.pending_orphan_deletions.lock().unwrap().is_empty()
             && fs.deferred_rewrite_trims.is_empty() && fs.orphan_index.lock().unwrap().is_empty()
             && self.store.pool().raw_primary_store().filesystem_intent_authority(fs.mounted_dataset_id).is_none()
     }
 
-    fn issue_local_barrier(&mut self, turn: &CheckpointTurn,
+    fn isolated_file_checkpoint(&self) -> bool {
+        self.filesystem.write_buffers.is_empty() && self.filesystem.buffered_space.is_empty()
+            && self.isolatable_file_group()
+    }
+
+    fn issue_local_barrier(&mut self, turn: FilesystemCut<'_>,
         boundary: Boundary) -> Result<Option<Box<Flight>>>
     {
         let mut attempt = self.begin_mounted_commit();
-        if turn.publication_host().is_none() {
+        if !turn.current() {
             self.abandon_hosted_checkpoint();
             return Err(FileSystemError::MutationRequiresReopen { operation: "post mounted barrier" });
         }
-        let across_sibling = !turn.permits_follower();
-        let prepare = if across_sibling {
+        let post_only = turn.post_only();
+        let prepare = if post_only {
             // No snapshots, live intents, sweep or file buffers can join
             // this cut. The lower route forbids an inline fallback too.
-            if !matches!(boundary, Boundary::File { datasync: false, .. }) || !self.isolated_root_checkpoint() {
+            if !matches!(boundary, Boundary::File { datasync: false, .. } | Boundary::Forced)
+                || !self.isolated_file_checkpoint()
+                || self.repair_service_due()
+                || matches!(self.mounted_reclaim_service()?, super::MountedReclaimService::Hard(_))
+            {
                 return Err(FileSystemError::DirtyAdmissionDeferred);
             }
-            self.ensure_mutation_allowed("publish ready root over sibling placement")?;
+            self.ensure_mutation_allowed("publish prepared filesystem dependencies")?;
             self.prepare_sealed_commit(&mut attempt, false)
         } else {
             self.prepare_mounted_commit(&mut attempt, false)
@@ -740,7 +804,7 @@ impl PoolDatasetOwner {
                 if let Some(delta) = &cut.delta { frozen.extend(delta.old_inodes.keys().copied()); }
                 let inode = boundary.inode();
                 let forced = matches!(&boundary, Boundary::Forced).then_some(cut.schedule.current_commit_group().0);
-                let flight = Box::new(Flight { job, across_sibling, cut, attempt, boundary,
+                let flight = Box::new(Flight { job, waiters: fs.sync_gate.clone(), post_only, cut, attempt, boundary,
                     pending: fs.dataset_capacity.pending_bytes(),
                     reserved: fs.dataset_capacity.reserved_bytes(),
                 });
@@ -748,14 +812,22 @@ impl PoolDatasetOwner {
                 Ok(Some(flight))
             }
             result => {
-                self.settle_mounted_commit(attempt, result.map(drop))?;
-                boundary.finish(self, None, across_sibling)?;
+                let selected = attempt.published;
+                if let Err(error) = self.settle_mounted_commit(attempt, result.map(drop)) {
+                    if selected || self.mutation_requires_reopen() { self.abandon_hosted_checkpoint(); }
+                    return Err(error);
+                }
+                if let Err(error) = boundary.finish(self, None, post_only) {
+                    if selected || self.mutation_requires_reopen() { self.abandon_hosted_checkpoint(); }
+                    return Err(error);
+                }
                 Ok(None)
             }
         }
     }
 
     pub(super) fn abandon_hosted_checkpoint(&mut self) {
+        self.store.file_dependencies().fence();
         self.store.fence_hosted_filesystem_checkpoint("lost mounted checkpoint completion");
         self.arm_mutation_reopen_fence();
     }
@@ -787,8 +859,7 @@ impl PoolDatasetOwner {
             !self.filesystem.in_transaction && !self.filesystem.auto_commit
                 && self.store.volume_covers_file(&space.claim)
         };
-        funded && self.filesystem.mounted_dataset_id == ROOT_DATASET_ID
-            && self.store.pool().has_single_raw_checkpoint_inventory()
+        funded && self.store.can_project_filesystem(self.object_keyspace().dataset_id())
             && self.filesystem.allocator_policy.content_capacity_bytes == u64::MAX
             && (self.filesystem.authenticated_content_allocation_cache.live_entries(base).is_some()
                 || (self.selecting.is_some() && base.size != 0 && base.size <= u64::from(content_chunk_size())))
@@ -796,20 +867,12 @@ impl PoolDatasetOwner {
             && self.filesystem.write_buffers.contains_key(&inode)
     }
 
-    pub(crate) fn successor_overwrite(&self, inode: InodeId, offset: u64, append: bool, len: u64) -> Result<bool> {
-        let Some(cut) = self.selecting.as_ref() else { return Ok(true); };
-        if self.filesystem.forced_group.is_some_and(|group| !self.publishing_forced_group(group)) {
-            return Ok(false);
-        }
-        if cut.dataset != self.filesystem.mounted_dataset_id || cut.dataset != ROOT_DATASET_ID
-            || Some(inode) == cut.inode || cut.frozen.contains(&inode)
-            || append || len == 0
-            || !self.store.can_admit_checkpoint_successor() || self.filesystem.in_transaction
-            || self.filesystem.auto_commit || !self.filesystem.state.snapshots.is_empty()
-            || self.filesystem.state.generation == u64::MAX
-            || cut.admitted_writes >= self.filesystem.max_uncommitted_mutations
-            || self.filesystem.write_buffers.keys().any(|&id| id != inode)
-            || self.filesystem.buffered_space.keys().any(|&id| id != inode)
+    /// Common semantic boundary for both a materializing group and a
+    /// posted selector. Repricing an already accepted row is only safe on
+    /// the latter, where the old group is fully sealed and off the owner.
+    fn overwrite_unchanged(&self, inode: InodeId, offset: u64, append: bool, len: u64) -> Result<bool> {
+        if append || len == 0 || self.filesystem.in_transaction || self.filesystem.auto_commit
+            || !self.filesystem.state.snapshots.is_empty() || self.filesystem.state.generation == u64::MAX
         { return Ok(false); }
         let Some(record) = self.filesystem.state.inodes.get(&inode) else { return Ok(false); };
         if !SharedPoolDatasetOwner::plain_member_file(self, record) || record.nlink == 0
@@ -819,9 +882,57 @@ impl PoolDatasetOwner {
             || self.accounted_extent_bytes(inode, 0, record.size) != (record.size, 0)
             || !self.data_write_space_delta(inode, &[(offset, len)])?.is_zero()
         { return Ok(false); }
+        Ok(true)
+    }
+
+    pub(crate) fn drain_overwrite(&self, edit: &tidefs_pool_runtime::DrainEdit,
+        inode: InodeId, offset: u64, append: bool, len: u64) -> Result<bool>
+    {
+        let fs = &self.filesystem;
+        if self.selecting.is_some() || self.current_group_owes_close() || fs.forced_group.is_some()
+            || !edit.permits(fs.state.generation, fs.max_uncommitted_mutations)
+            || self.store.hosted_exclusive_writer()
+            || self.inode_has_pending_sync_work(inode) || self.has_buffered_file_state(inode)
+            || fs.pending_permits.contains_key(&inode) || fs.buffered_space.contains_key(&inode)
+            || fs.dirty_set.dirty_inodes.contains_key(&inode)
+            || !fs.state.committed_inode_keys.contains_key(&inode)
+            || !fs.state.inodes.get(&inode).is_some_and(|row| row.nlink == 1 && row.size == len)
+            || offset != 0 || !self.overwrite_unchanged(inode, offset, append, len)?
+        { return Ok(false); }
+        self.ensure_write_fence("admit disjoint file during writeback")?;
+        let price = self.quote_checkpoint_overwrite(inode, len)?;
+        let local = fs.state.space_accounting.projected_counters_after_pending().reserved_bytes;
+        edit.preview(&self.store, self.object_keyspace().dataset_id(), local,
+            Self::dirty_parked_file_reservations(&self.parked_filesystems), price.bytes).map_err(Into::into)
+    }
+
+    pub(crate) fn successor_overwrite(&self, inode: InodeId, offset: u64, append: bool, len: u64) -> Result<bool> {
+        match self.ensure_seal_authority("admit hosted file successor") {
+            Ok(()) => (),
+            Err(FileSystemError::DirtyAdmissionDeferred) => return Ok(false),
+            Err(error) => return Err(error),
+        }
+        if let Some(cut) = &self.selecting {
+            if self.filesystem.forced_group.is_some_and(|group| !self.publishing_forced_group(group))
+                || cut.dataset != self.filesystem.mounted_dataset_id || Some(inode) == cut.inode
+                || cut.frozen.contains(&inode) || cut.admitted_writes >= self.filesystem.max_uncommitted_mutations
+            { return Ok(false); }
+        } else if self.store.hosted_volume_checkpoint_active() {
+            // No filesystem group has been sealed for this owner. An
+            // already owed close or impending group drain cannot be paid
+            // by the volume's private suffix.
+            if self.filesystem.forced_group.is_some() || self.current_group_owes_close()
+                || self.filesystem.uncommitted_mutation_count.saturating_add(1) >= self.filesystem.max_uncommitted_mutations
+                || self.filesystem.commit_group.should_quiesce() || self.filesystem.commit_group.should_backpressure()
+            { return Ok(false); }
+        } else { return Ok(true); }
+        if !self.store.can_admit_checkpoint_successor() || !self.overwrite_unchanged(inode, offset, append, len)? {
+            return Ok(false);
+        }
+        let Some(record) = self.filesystem.state.inodes.get(&inode) else { return Ok(false); };
         let claim = self.filesystem.buffered_space.get(&inode);
         if claim.is_some() {
-            // The one live buffer pins the lease. A covered repeat cannot
+            // Each buffer owns its lease. A covered repeat cannot
             // grow its payload, manifest or dirty charge, or move to a
             // different base. An absent grant is never a repeat.
             if !self.filesystem.buffered_write_base_records.get(&inode)
@@ -835,7 +946,16 @@ impl PoolDatasetOwner {
         // The pre-killpriv probe and the actual admission must use the
         // same quote, including the price of a deferred predecessor.
         let price = self.quote_checkpoint_overwrite(inode, record.size)?;
-        Ok(self.store.can_fund_checkpoint_file(claim.map(|held| &held.claim), price.bytes))
+        let dataset = self.object_keyspace().dataset_id();
+        let local = self.filesystem.state.space_accounting.projected_counters_after_pending().reserved_bytes;
+        match self.store.preview_checkpoint_file(dataset, local,
+            Self::dirty_parked_file_reservations(&self.parked_filesystems),
+            claim.map(|held| &held.claim), price.bytes)
+        {
+            Ok(()) => Ok(true),
+            Err(PoolRuntimeError::FileSuccessorDeferred) => Ok(false),
+            Err(error) => Err(error.into()),
+        }
     }
 
     // The verified root is now authoritative. A failed tail fences, never
@@ -858,7 +978,7 @@ impl PoolDatasetOwner {
     }
 
     fn join_hosted_checkpoint(&mut self, flight: Flight, publication: VerifiedFilesystemRoot, accessed: BTreeSet<InodeId>) -> Result<Option<InodeId>> {
-        let Flight { mut cut, mut attempt, boundary, pending, reserved, mut job, across_sibling } = flight;
+        let Flight { mut cut, mut attempt, boundary, pending, reserved, mut job, post_only, .. } = flight;
         let fs = &mut *self.filesystem;
         // Admission uses the same counters while the old permits are in
         // flight. Clearing the whole ledger would spend the younger charge.
@@ -906,14 +1026,14 @@ impl PoolDatasetOwner {
                 }
                 self.refresh_selected_space_accounting();
                 if attempt.volatile_metadata_end != 0 {
-                    if across_sibling || younger.is_some() || !self.store.pool().has_complete_raw_protection_mirror() {
+                    if post_only || younger.is_some() || !self.store.pool().has_complete_raw_protection_mirror() {
                         return Err(FileSystemError::CorruptState { reason: "lost exclusive mirror checkpoint" });
                     }
                     self.filesystem.intent_log.finish_volatile_metadata(
                         self.store.pool().raw_primary_store(), attempt.volatile_metadata_end,
                     )?;
                 }
-                if across_sibling {
+                if post_only {
                     // A fixed raw member cannot rotate. With no intent,
                     // replica or derivative debt, all remaining service
                     // belongs to the idle scheduler, not this cut.
@@ -921,11 +1041,16 @@ impl PoolDatasetOwner {
                     self.complete_mounted_group();
                     self.filesystem.uncommitted_mutation_count = 0;
                     Ok(())
-                } else { self.finish_mounted_tables() }
+                } else { self.finish_mounted_tables(true) }
             });
         self.settle_mounted_commit(attempt, result)?;
         let file = boundary.file();
-        boundary.finish(self, sync, across_sibling)?;
+        let synced = !matches!(&boundary, Boundary::Forced | Boundary::Metadata(_));
+        let finished = boundary.finish(self, sync, post_only);
+        if let Err(error) = finished {
+            self.arm_mutation_reopen_fence();
+            return Err(error);
+        }
         let clean = younger.is_none();
         if let Some(mut accounting) = younger {
             let fs = &mut *self.filesystem;
@@ -937,6 +1062,10 @@ impl PoolDatasetOwner {
             delta.old_dataset_capacity = fs.dataset_capacity.retain_successor_bytes(newer)
                 .ok_or(FileSystemError::CorruptState { reason: "successor capacity does not fit the selected base" })?;
             delta.old_space_accounting = fs.state.space_accounting.clone();
+            // Projection verified the quota and range ledgers against its
+            // saved base. Fresh successor ingress captured its own preimage.
+            // Neither case may rewind allocator identities at the join.
+            delta.old_extent_allocator.advance_issuance_floor(&fs.extent_allocator);
             delta.bind_selected_reclaim(fs);
             // Buffered ingress changed only the allocator. A later failed
             // preparation may also have replaced the published extent map.
@@ -960,6 +1089,9 @@ impl PoolDatasetOwner {
         {
             return Err(FileSystemError::CorruptState { reason: "lost successor rollback boundary" });
         }
+        // The global fence is a member-sync obligation. Selection alone
+        // and a lost join must not release it. The gate retains open rows.
+        if synced { self.filesystem.sync_gate.notify_synced(); }
         // Clear only the selected group's dirty rows above. A timestamp
         // that arrived under it was visible before the acknowledgement,
         // but synchronizing it must take a later cut.
@@ -967,7 +1099,7 @@ impl PoolDatasetOwner {
             for id in accessed {
                 if self.filesystem.state.inodes.contains_key(&id) { self.mark_inode_metadata_dirty(id); }
             }
-        } else if !across_sibling && clean {
+        } else if !post_only && clean {
             return Ok(file);
         }
         Ok(None)

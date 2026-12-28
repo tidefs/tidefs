@@ -20,6 +20,16 @@ pub(super) const ACTIVATION_DATA_FLOOR: u64 = 1024 * 1024;
 pub(super) const CHECKPOINT_PREDECESSOR_CHANGED: &str = "raw checkpoint predecessor selection changed";
 
 pub(super) use super::raw_span_wire::{MAX_CHECKPOINT_BYTES, TARGET};
+
+/// A soft data target for ordinary pressure, in the same units as the
+/// exact append window (including its reserve and stop). Tiny members do
+/// not try to buy more than the data portion of half their region.
+pub(super) fn ordinary_follow_on_width(capacity: u64) -> u64 {
+    use super::raw_span_wire::data_append_credit;
+    let target = TARGET.min(data_append_credit(capacity, capacity / 2));
+    (capacity - data_append_credit(capacity, capacity))
+        .saturating_add(RECORD_HEADER_LEN_U64).saturating_add(target)
+}
 use super::raw_span_wire::{
     descriptor_parent, inventory_end, select_pair, successor, valid_window, Chain, Selector, Step, DESCRIPTOR_LEN,
     SELECTOR_LEN, MAX_DELTAS,
@@ -523,23 +533,21 @@ impl Active {
             .map(Some)
     }
 
+    fn checkpoint_staging_exclusions(&self, cursor: u64) -> Result<impl Iterator<Item = Range<u64>> + '_> {
+        let stop = cursor.checked_add(RECORD_HEADER_LEN_U64)
+            .filter(|&stop| self.start <= cursor && stop <= self.end)
+            .ok_or_else(|| invalid("raw predecessor has no valid stop header address"))?;
+        let start = if self.checkpoint_metadata_end.is_some() { self.start } else { DATA_START };
+        Ok(self.metadata_ranges().chain(std::iter::once(start..stop)).chain(self.held_workspace()))
+    }
+
     pub(super) fn checkpoint_staging_gaps(
         self,
         cursor: u64,
         limit: u64,
         mut held: Vec<Range<u64>>,
     ) -> Result<Vec<Range<u64>>> {
-        let stop = cursor
-            .checked_add(RECORD_HEADER_LEN_U64)
-            .filter(|&stop| self.start <= cursor && stop <= self.end)
-            .ok_or_else(|| invalid("raw predecessor has no valid stop header address"))?;
-        if self.checkpoint_metadata_end.is_some() {
-            held.extend(self.metadata_ranges());
-            held.push(self.start..stop);
-        } else {
-            held.push(DATA_START..stop);
-        }
-        held.extend(self.held_workspace());
+        held.extend(self.checkpoint_staging_exclusions(cursor)?);
         Ok(free_gaps(limit, held))
     }
 
@@ -592,21 +600,27 @@ impl Active {
         Ok(Transition { predecessor: self.selection, next, bytes, payload, keeps_append: true })
     }
 
-    /// In a retaining fold every old record remains occupied. Sort that
-    /// inventory once, then mask only the small predecessor metadata set
-    /// and replay prefix for staging. The successor may reuse those spans
-    /// only after both choices are durable and checked.
+    /// Unlike staging for a new immutable base, a live detached grant
+    /// must leave room for every possible append, not just the old stop.
     #[cfg(target_os = "linux")]
-    pub(super) fn plan_retaining_checkpoint(self, cursor: u64, limit: u64,
-        payload_len: u64, occupied: Vec<Range<u64>>,
-    ) -> Result<Option<(u64, Range<u64>)>> {
-        let Some(metadata) = Self::checkpoint_metadata_bytes(payload_len) else { return Ok(None); };
-        let predecessor = self.checkpoint_staging_gaps(cursor, limit, Vec::new())?;
-        let successor = free_gaps(limit, occupied);
-        let common = shared_gaps(&predecessor, &successor);
-        Ok(direct_checkpoint_placement(common, &successor, metadata))
+    pub(super) fn mask_detached(self, space: &mut super::raw_space::Space) -> bool {
+        if self.checkpoint_epoch == 0 || self.checkpoint_metadata_end.is_none() || self.needs_repair() {
+            return false;
+        }
+        space.exclude_bytes(self.start..self.end);
+        for range in self.metadata_ranges().chain(self.held_workspace()) { space.exclude_bytes(range); }
+        true
     }
 
+    /// Exclude predecessor-only geometry without walking the selected
+    /// history again. Only the durable successor can reuse these intervals.
+    #[cfg(target_os = "linux")]
+    pub(super) fn mask_retaining_staging(self, cursor: u64, space: &mut super::raw_space::Space) -> Result<()> {
+        for range in self.checkpoint_staging_exclusions(cursor)? { space.exclude_bytes(range); }
+        Ok(())
+    }
+
+    #[cfg(any(not(target_os = "linux"), test, feature = "ingest-test-fixture"))]
     pub(super) fn plan_direct_checkpoint(
         limit: u64,
         payload_len: u64,
@@ -617,6 +631,7 @@ impl Active {
         direct_checkpoint_placement(staging.iter().cloned(), &free_gaps(limit, retained), metadata)
     }
 
+    #[cfg(any(test, not(target_os = "linux")))]
     pub(super) fn checkpoint_window(
         limit: u64,
         payload_len: u64,
@@ -626,6 +641,7 @@ impl Active {
         Self::choose_checkpoint_window(limit, payload_len, descriptor, retained, None)
     }
 
+    #[cfg(any(test, not(target_os = "linux")))]
     pub(super) fn choose_checkpoint_window(
         limit: u64, payload_len: u64, descriptor: u64, mut retained: Vec<Range<u64>>,
         requested: Option<Range<u64>>,
@@ -749,7 +765,7 @@ fn window_score(range: &Range<u64>) -> (u64, std::cmp::Reverse<u64>) {
 
 // Both lists are sorted, disjoint, sector-aligned gaps. A strict
 // intersection therefore always contains at least one full sector.
-#[cfg(any(test, target_os = "linux"))]
+#[cfg(test)]
 fn shared_gaps<'a>(mut left: &'a [Range<u64>], mut right: &'a [Range<u64>])
     -> impl Iterator<Item = Range<u64>> + 'a
 {
@@ -767,6 +783,7 @@ fn shared_gaps<'a>(mut left: &'a [Range<u64>], mut right: &'a [Range<u64>])
 /// only retained records. Both lists are sorted and sector aligned. Place
 /// metadata at either edge of a staging gap: an interior position cannot
 /// leave a larger contiguous window. Only the occupied gap is split.
+#[cfg(any(not(target_os = "linux"), test, feature = "ingest-test-fixture"))]
 fn direct_checkpoint_placement(
     staging: impl Iterator<Item = Range<u64>>,
     successor: &[Range<u64>],
@@ -1169,6 +1186,12 @@ pub(super) struct Transition {
 }
 
 impl Transition {
+    #[cfg(target_os = "linux")]
+    pub(super) fn follows_detached(&self, active: Active) -> bool {
+        self.keeps_append && self.predecessor == active.selector()
+            && self.next.epoch() == active.epoch()
+    }
+
     pub(super) fn avoids(&self, range: &Range<u64>) -> bool {
         self.next.excludes_checkpoint_range(range, u64::MAX)
     }
@@ -1192,23 +1215,29 @@ impl Transition {
     }
 
     pub(super) fn verify_prepared(&self, file: &File, path: &Path, positioned: RawPositionedIo) -> Result<()> {
-        if !self.payload.is_empty() {
-            let mut observed = vec![0; self.payload.len()];
-            positioned.read_at(file, &mut observed, self.next.selection.tip.offset + ALIGN)
+        self.verify_prepared_with(file, path, positioned, |offset, bytes| {
+            let mut observed = vec![0; bytes.len()];
+            positioned.read_at(file, &mut observed, offset)
                 .map_err(|source| io_error("verify raw checkpoint", path, source))?;
-            if observed != self.payload {
-                return Err(invalid("raw checkpoint changed after sync"));
-            }
+            if observed != bytes { return Err(invalid("raw checkpoint changed after sync")); }
+            Ok(())
+        })
+    }
+
+    pub(super) fn verify_prepared_with<E: From<StoreError>>(&self, file: &File, path: &Path, positioned: RawPositionedIo,
+        compare: impl FnOnce(u64, &[u8]) -> std::result::Result<(), E>) -> std::result::Result<(), E> {
+        if !self.payload.is_empty() {
+            compare(self.next.selection.tip.offset + ALIGN, &self.payload)?;
         }
         if self.payload.is_empty() {
             let mut successor = [0; RECORD_HEADER_LEN_U64 as usize];
             positioned.read_at(file, &mut successor, self.next.start)
                 .map_err(|source| io_error("verify raw span successor", path, source))?;
             if successor.iter().any(|byte| *byte != 0) {
-                return Err(invalid("raw span successor was not empty after sync"));
+                return Err(invalid("raw span successor was not empty after sync").into());
             }
         }
-        self.verify_prepared_controls(file, path, positioned)
+        Ok(self.verify_prepared_controls(file, path, positioned)?)
     }
 
     fn verify_prepared_controls(&self, file: &File, path: &Path, positioned: RawPositionedIo) -> Result<()> {
@@ -1285,10 +1314,24 @@ impl Transition {
     }
 
     #[cfg(target_os = "linux")]
-    pub(super) fn publish_staged(self, file: &File, path: &Path, positioned: RawPositionedIo) -> Result<Active> {
+    pub(super) fn publish_hosted_base(self, file: &File, path: &Path,
+        readback: &mut super::host_repack::InventoryReadback<'_>, current: &dyn Fn() -> bool,
+        still_authorized: impl FnOnce() -> Result<()>,
+    ) -> super::host_repack::InventoryResult<Active> {
+        let once = RawPositionedIo::SingleAttempt;
+        self.verify_prepared_with(file, path, once, |offset, bytes| readback.compare(offset, bytes, current))?;
+        still_authorized()?;
+        Ok(self.select(file, path, once)?)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn publish_staged(self, file: &File, path: &Path, positioned: RawPositionedIo,
+        still_authorized: impl FnOnce() -> Result<()>,
+    ) -> Result<Active> {
         // The exclusive repack already verified the full prepared image
         // and every copy without releasing either writer or raw read gate.
         self.verify_prepared_controls(file, path, positioned)?;
+        still_authorized()?;
         self.select(file, path, positioned)
     }
 
@@ -1447,6 +1490,17 @@ mod checkpoint_activation_tests {
                         Some(window_score(&window))
                     }).max();
                     let actual = direct_checkpoint_placement(shared_gaps(&other, &successor), &successor, metadata);
+                    #[cfg(target_os = "linux")]
+                    {
+                        let indexed = |occupied: u8| {
+                            let mut space = crate::store::raw_space::Space::free(DATA_START..limit);
+                            for i in (0..6).filter(|i| occupied & (1 << i) != 0) {
+                                space.take(at(i)..at(i + 1));
+                            }
+                            space
+                        };
+                        assert_eq!(indexed(retained).successor(&indexed(predecessor), metadata), actual);
+                    }
                     if let Some((offset, window)) = &actual {
                         assert!(staging.iter().any(|r| r.start <= *offset && offset + metadata <= r.end));
                         assert!(successor.iter().any(|r| r.start <= window.start && window.end <= r.end));

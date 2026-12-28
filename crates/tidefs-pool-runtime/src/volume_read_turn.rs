@@ -119,7 +119,7 @@ impl PoolRuntime {
     fn can_repeat(&self, plan: &Repeat) -> bool {
         self.root.replicated_volume.is_none() && self.external_mutation_deadline.is_none()
             && self.pending_metadata.is_none() && !self.publication_requires_reopen()
-            && self.dataset_root(plan.root.dataset_id) == Some(&plan.root)
+            && self.dataset_root(plan.root.dataset_id) == Some(plan.root)
             && !self.mounted_mirror_near_scan_limit()
             && plan.allocation.is_current(&self.pool)
             && plan.path.2.is_current(|node| node.is_current(&self.pool))

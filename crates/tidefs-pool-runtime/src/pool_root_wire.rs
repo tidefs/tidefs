@@ -230,7 +230,7 @@ impl Dataset {
         row
     }
 
-    fn decode(row: &[u8]) -> Self {
+    pub(crate) fn decode(row: &[u8]) -> Self {
         Self {
             id: row[..16].try_into().unwrap(),
             kind: row[16],

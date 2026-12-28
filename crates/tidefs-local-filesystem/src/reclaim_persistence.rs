@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use tidefs_pool_runtime::filesystem_reclaim_index::{
-    MAGIC as INDEX_MAGIC, MAX_PAGE_ENTRIES as PAGE_ENTRIES, page_key, rows as index_rows,
+    MAGIC as INDEX_MAGIC, MAX_PAGE_ENTRIES as PAGE_ENTRIES, ROW_BYTES, page_key, rows as index_rows,
 };
 use tidefs_pool_runtime::{FilesystemReclaimQueueUpdate, PoolRuntime};
 
@@ -39,6 +39,26 @@ fn read_page(
     Ok(page)
 }
 
+/// Bind only after the actual selection has returned, or on cold ordered
+/// decode. Inline publication supplies no paged baseline. A different
+/// predecessor can only use the full encoder, never a partial difference.
+pub(crate) fn selected(runtime: &PoolRuntime, keyspace: FilesystemObjectKeyspace,
+    mut queue: BPlusTreeReclaimQueue) -> BPlusTreeReclaimQueue
+{
+    bind_selected(runtime, keyspace, &mut queue);
+    queue
+}
+
+/// The caller has either installed the candidate or verified the exact
+/// unchanged index. Do not bind a pending or uncertain candidate.
+pub(crate) fn bind_selected(runtime: &PoolRuntime, keyspace: FilesystemObjectKeyspace,
+    queue: &mut BPlusTreeReclaimQueue)
+{
+    if let Some((_, digest)) = runtime.filesystem_reclaim_index_reference(keyspace.dataset_id()) {
+        queue.track_image(digest);
+    }
+}
+
 pub(crate) fn load(
     runtime: &PoolRuntime,
     keyspace: FilesystemObjectKeyspace,
@@ -49,6 +69,8 @@ pub(crate) fn load(
     let mut rows = index_rows(&index)?;
     let mut page = Vec::<u8>::new();
     let mut offset = 0;
+    let mut canonical = true;
+    let mut short = None;
     let entries = std::iter::from_fn(|| {
         if offset == page.len() {
             let (count, digest) = rows.next()?;
@@ -56,6 +78,9 @@ pub(crate) fn load(
                 Ok(page) => page,
                 Err(error) => return Some(Err(error)),
             };
+            let first = page[0];
+            canonical &= short != Some(first) && first == page[(count - 1) * ENTRY_BYTES];
+            short = (count < PAGE_ENTRIES).then_some(first);
             offset = 0;
         }
         let entry = decode_entry(&page[offset..offset + ENTRY_BYTES]);
@@ -68,7 +93,7 @@ pub(crate) fn load(
     queue
         .validate()
         .map_err(|_| corrupt("mounted filesystem reclaim queue failed B+tree validation"))?;
-    Ok(queue)
+    Ok(if canonical { selected(runtime, keyspace, queue) } else { queue })
 }
 
 fn visit_indexed_pages(
@@ -203,8 +228,12 @@ fn pending_queue(
             )?
             .map(|(key, bytes)| PendingQueue::Inline(key, bytes)));
         }
-        // Validate legacy authority before replacing it with the first index.
-        crate::load_legacy_filesystem_reclaim_queue(runtime.pool(), keyspace)?;
+        // Authenticate the legacy predecessor even for an unchanged
+        // checkpoint. Only a change needs to convert it to an index. In
+        // particular a fresh empty queue needs no dependency at all.
+        if !crate::legacy_reclaim_queue_changed(runtime.pool(), keyspace, queue)? {
+            return Ok(None);
+        }
     }
     encode_paged(runtime, keyspace, queue, current.as_deref())
 }
@@ -215,19 +244,22 @@ fn encode_paged(
     queue: &BPlusTreeReclaimQueue,
     current: Option<&[u8]>,
 ) -> Result<Option<PendingQueue>> {
-    let current_rows = current.map(index_rows).transpose()?;
+    // The association is meaningful only for this exact input. In the
+    // production path `current` came from the selected, receipted object.
+    let changes = current.and_then(|bytes| queue.changes_since(*blake3::hash(bytes).as_bytes()));
+    let mut counts = [0usize; 256];
     let mut previous = std::collections::BTreeSet::new();
-    if let Some(rows) = current_rows {
-        // Missing or damaged predecessor authority must not be silently
-        // replaced. A selected page can be reused only after strict readback.
-        for (count, digest) in rows {
-            read_page(runtime, keyspace, count, digest)?;
+    if let Some(index) = current {
+        for (count, digest) in index_rows(index)? {
+            let page = read_page(runtime, keyspace, count, digest)?;
             if !previous.insert(*digest) {
                 return Err(corrupt("duplicate page in selected mounted reclaim index"));
             }
+            if changes.is_some() { counts[usize::from(page[0])] += 1; }
         }
     }
-    Ok(encode_paged_from_checked_index(keyspace, queue, current, previous))
+    let delta = changes.map(|changes| (changes, &counts));
+    Ok(encode_paged_from_checked_index(keyspace, queue, current, previous, delta))
 }
 
 fn encode_paged_from_checked_index(
@@ -235,39 +267,58 @@ fn encode_paged_from_checked_index(
     queue: &BPlusTreeReclaimQueue,
     current: Option<&[u8]>,
     previous: std::collections::BTreeSet<[u8; 32]>,
+    delta: Option<(tidefs_reclaim_queue_core::ChangedPrefixes, &[usize; 256])>,
 ) -> Option<PendingQueue> {
-    let mut index = Vec::new();
+    if delta.is_some_and(|(changes, _)| changes.is_empty()) { return None; }
+    let mut index = Vec::with_capacity(current.map_or(INDEX_MAGIC.len(), <[u8]>::len));
     index.extend_from_slice(INDEX_MAGIC);
     let mut pages = Vec::new();
-    let mut page = Vec::with_capacity(PAGE_ENTRIES * ENTRY_BYTES);
-    let mut prefix = None;
-    let mut finish = |page: &mut Vec<u8>| {
-        if page.is_empty() {
-            return;
-        }
-        let digest = blake3::hash(page);
-        let count = page.len() / ENTRY_BYTES;
-        index.extend_from_slice(&(count as u16).to_le_bytes());
-        index.extend_from_slice(digest.as_bytes());
-        if !previous.contains(digest.as_bytes()) {
-            let payload = std::mem::replace(page, Vec::with_capacity(PAGE_ENTRIES * ENTRY_BYTES));
-            pages.push((page_key(keyspace.dataset_id(), digest.as_bytes()), payload));
-        } else {
-            page.clear();
-        }
+    let mut page = Vec::new();
+    let mut encode = |first, last, index: &mut Vec<u8>| {
+        let mut prefix = None;
+        let mut finish = |page: &mut Vec<u8>| {
+            if page.is_empty() { return; }
+            let digest = blake3::hash(page);
+            let count = page.len() / ENTRY_BYTES;
+            index.extend_from_slice(&(count as u16).to_le_bytes());
+            index.extend_from_slice(digest.as_bytes());
+            if previous.contains(digest.as_bytes()) {
+                page.clear();
+            } else {
+                pages.push((page_key(keyspace.dataset_id(), digest.as_bytes()), std::mem::take(page)));
+            }
+        };
+        queue.visit_prefixes(first, last, |entry| {
+            let next_prefix = entry.object_key.0[0];
+            if prefix != Some(next_prefix) || page.len() == PAGE_ENTRIES * ENTRY_BYTES {
+                finish(&mut page);
+                prefix = Some(next_prefix);
+            }
+            page.extend_from_slice(&entry.encode());
+        });
+        finish(&mut page);
     };
-    queue.for_each_ordered(|entry| {
-        // A change cannot shift page boundaries in the next key prefix. The
-        // secondary count limit also applies to an arbitrarily skewed prefix.
-        let next_prefix = entry.object_key.0[0];
-        if prefix != Some(next_prefix) || page.len() == PAGE_ENTRIES * ENTRY_BYTES {
-            finish(&mut page);
-            prefix = Some(next_prefix);
+    if let (Some((changes, counts)), Some(old)) = (delta, current) {
+        // Redeem each input row once, in key order. A deleted prefix may
+        // produce nothing, a newly occupied prefix consumes no old rows.
+        let mut pos = INDEX_MAGIC.len();
+        let mut first = 0usize;
+        while first < counts.len() {
+            let dirty = changes.includes(first as u8);
+            let start = pos;
+            let mut end = first;
+            while end < counts.len() && changes.includes(end as u8) == dirty {
+                pos += ROW_BYTES * counts[end];
+                end += 1;
+            }
+            if dirty { encode(first as u8, (end - 1) as u8, &mut index); }
+            else { index.extend_from_slice(&old[start..pos]); }
+            first = end;
         }
-        page.extend_from_slice(&entry.encode());
-    });
-    finish(&mut page);
-    (current != Some(&index)).then_some(PendingQueue::Paged { index, pages })
+    } else {
+        encode(0, u8::MAX, &mut index);
+    }
+    (current != Some(index.as_slice())).then_some(PendingQueue::Paged { index, pages })
 }
 
 #[cfg(test)]
@@ -386,6 +437,7 @@ pub(super) mod tests {
                 queue,
                 Some(&wave.index_bytes),
                 wave.pages.into_iter().map(|(digest, _)| digest).collect(),
+                None,
             )
         }
     }
@@ -630,6 +682,12 @@ pub(super) mod tests {
             let mut queue = BPlusTreeReclaimQueue::new();
             queue.insert(ReclaimQueueEntry::new(ReclaimObjectKey([1; 32]), -1, ReclaimQueueFamily::Extent));
             encode_paged(&fs.store, keyspace, &queue, None).unwrap().unwrap().persist(&mut fs.store, keyspace).unwrap();
+            // Install the exact selected image in the mounted owner just
+            // as open does. A Store-only test write otherwise leaves the
+            // live queue empty, so final close would publish the empty tree.
+            let selected_queue = load(&fs.store, keyspace).unwrap();
+            assert_eq!(selected_queue.entries(), queue.entries());
+            *fs.filesystem.reclaim_queue.lock().unwrap() = selected_queue;
 
             let mut credit = ReplacementReadCredit { reads: 6, bytes: 8 << 10 };
             let wave = prepare_bounded_pages(&fs.store, keyspace, &mut credit, 1, ENTRY_BYTES as u64).unwrap().unwrap();
@@ -677,7 +735,11 @@ pub(super) mod tests {
             }
             assert!(matches!(lane.try_collect(), Some(PreparationResult::Cancelled)));
             assert!(worker_budget.try_reserve(1).is_some());
+            assert_eq!(fs.filesystem.reclaim_queue.lock().unwrap().entries(), queue.entries());
+            let selected_generation = fs.store.generation();
             fs.close_mounted().unwrap();
+            assert_eq!(fs.store.generation(), selected_generation);
+            assert_eq!(fs.filesystem.reclaim_queue.lock().unwrap().entries(), queue.entries());
             drop(fs);
             if let Some(owner) = owner {
                 owner.export().unwrap();
@@ -943,6 +1005,56 @@ pub(super) mod tests {
             assert!(pool.get_with_current_receipt(DeviceIoClass::Data, key).unwrap().is_some());
         }
         assert_eq!(pool.get(DeviceIoClass::Data, guard).unwrap().as_deref(), Some(&b"unchanged"[..]));
+    }
+
+    #[test]
+    fn dirty_snapshot_rollback_leaves_accepted_file_and_queue_untouched() {
+        let root = tempfile::tempdir().unwrap();
+        let member = root.path().join("member.img");
+        std::fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
+        let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+            root.path(), std::slice::from_ref(&member), "tidefs",
+            tidefs_local_object_store::pool::PoolRedundancyPolicy::default(),
+            StoreOptions::default(), RootAuthenticationKey::demo_key(), RecoveryPolicy::default(),
+        ).unwrap();
+        fs.stop_background_scheduler();
+        fs.create_file("/file", 0o640).unwrap();
+        fs.write_file("/file", 0, &[0x31; 4096]).unwrap();
+        fs.sync_all().unwrap();
+        fs.create_snapshot("base").unwrap();
+        fs.set_auto_commit(false).unwrap();
+        fs.write_file("/file", 0, &[0x32; 4096]).unwrap();
+        assert!(fs.filesystem.mutation_delta.is_some());
+        let before = fs.store.generation();
+        let keyspace = fs.object_keyspace();
+        let selected = load(&fs.store, keyspace).unwrap().entries();
+        let live = fs.filesystem.reclaim_queue.lock().unwrap().clone();
+        assert!(matches!(fs.rollback_to_snapshot("base"), Err(FileSystemError::DirtyAdmissionDeferred)));
+        assert_eq!(fs.store.generation(), before);
+        assert!(fs.filesystem.reclaim_queue.lock().unwrap().shares_version(&live));
+        assert_eq!(load(&fs.store, keyspace).unwrap().entries(), selected);
+        assert_eq!(fs.read_file("/file").unwrap(), &[0x32; 4096]);
+        fs.sync_all().unwrap();
+        fs.rollback_to_snapshot("base").unwrap();
+        assert_eq!(fs.read_file("/file").unwrap(), &[0x31; 4096]);
+    }
+
+    #[test]
+    fn legacy_queue_noop_still_checks_the_current_receipt_body() {
+        let root = tempfile::tempdir().unwrap();
+        let mut fs = LocalFileSystem::open(root.path()).unwrap();
+        fs.stop_background_scheduler();
+        let keyspace = fs.object_keyspace();
+        let key = keyspace.scope(filesystem_reclaim_queue_object_key());
+        let mut queue = BPlusTreeReclaimQueue::new();
+        queue.insert(ReclaimQueueEntry::new(ReclaimObjectKey([0xa3; 32]), -1, ReclaimQueueFamily::Extent));
+        let mut bytes = queue.encode();
+        fs.store.pool_mut().put(DeviceIoClass::Data, key, &bytes).unwrap();
+        assert!(pending_checkpoint(&fs.store, keyspace, &queue).unwrap().is_none());
+        let last = bytes.last_mut().unwrap();
+        *last ^= 1;
+        fs.store.pool_mut().put(DeviceIoClass::Data, key, &bytes).unwrap();
+        assert!(matches!(pending_checkpoint(&fs.store, keyspace, &queue), Err(FileSystemError::CorruptState { .. })));
     }
 
     #[test]

@@ -501,7 +501,7 @@ impl LocalFileSystem {
         let expected = PoolRuntime::dataset_root_reference(
             id, DatasetRootKind::Snapshot, snapshot.snapshot_generation, &snapshot.encode(),
         );
-        if self.store.dataset_root(id) != Some(&expected) {
+        if self.store.dataset_root(id) != Some(expected) {
             return Err(FileSystemError::CorruptState {
                 reason: "snapshot authority typed root does not match snapshot record",
             });
@@ -1960,7 +1960,7 @@ impl LocalFileSystem {
             self.ensure_snapshot_record_authority(record)?;
             self.check_snapshot_manifest(record)?;
             let id = snapshot_record_dataset_id_for_dataset(record, source);
-            let reference = self.store.dataset_root(id).copied()
+            let reference = self.store.dataset_root(id)
                 .ok_or(tidefs_pool_runtime::PoolRuntimeError::MissingRoot(id))?;
             Ok((name.clone(), reference))
         }).collect()
@@ -2274,7 +2274,7 @@ mod tests {
                 fs.state.snapshots.get(&snapshot_name_bytes(name).unwrap()).unwrap(),
                 keyspace.dataset_id(),
             );
-            *fs.store.dataset_root(id).unwrap()
+            fs.store.dataset_root(id).unwrap()
         };
         let kept = descriptor("keep");
         let old_descriptors = [descriptor("release"), descriptor("last")];
@@ -2363,7 +2363,7 @@ mod tests {
                 "obsolete snapshot descriptor remains selected: {:?}", old.object_key);
             assert!(pool.placement_receipt_for_key(DeviceIoClass::Data, old.object_key).unwrap().is_none());
         }
-        assert_eq!(fs.store.dataset_root(kept.dataset_id), Some(&kept));
+        assert_eq!(fs.store.dataset_root(kept.dataset_id), Some(kept));
         assert_eq!(fs.store.load_dataset_root(kept.dataset_id, tidefs_pool_runtime::DatasetRootKind::Snapshot).unwrap(), kept_bytes);
         assert_eq!(fs.read_file("/released").unwrap(), bytes(2));
         assert_eq!(fs.extract_snapshot_file_from_open_pool("keep", "/guard").unwrap(), b"surviving guard");

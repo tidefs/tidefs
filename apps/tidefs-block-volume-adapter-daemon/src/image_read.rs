@@ -26,7 +26,7 @@ pub(super) fn resolve(
     BackendReadResult {
         completion_class,
         payload: if completion_class == Class::Completed {
-            payload
+            payload.map(Into::into)
         } else {
             None
         },

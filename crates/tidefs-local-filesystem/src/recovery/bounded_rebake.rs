@@ -980,7 +980,7 @@ pub(crate) fn try_select_and_install_file(
     let successor = validated.staged.reference();
     if successor.dataset_id != predecessor.dataset_id
         || owner.mounted_dataset_id() != *successor.dataset_id.as_bytes()
-        || owner.store.dataset_root(predecessor.dataset_id) != Some(&predecessor)
+        || owner.store.dataset_root(predecessor.dataset_id) != Some(predecessor)
         || owner.mounted_mutation_quiescence_failure_with::<true>().is_some()
     {
         return Err(refuse("rebake live predecessor unavailable"));

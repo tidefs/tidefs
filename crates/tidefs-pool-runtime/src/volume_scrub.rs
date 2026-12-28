@@ -441,7 +441,7 @@ mod tests {
         owner.check_volume_snapshot_rollback("vol@saved").unwrap();
 
         let generation = owner.generation();
-        let current = *owner.dataset_root(id).unwrap();
+        let current = owner.dataset_root(id).unwrap();
         let frontier = owner.pool.raw_member_next_records();
         let file = OpenOptions::new().read(true).write(true).open(dir.path().join("device.img")).unwrap();
         let mut original = [0];
@@ -454,7 +454,7 @@ mod tests {
 
         assert!(result.is_err(), "offline rollback selected a damaged payload");
         assert_eq!(owner.generation(), generation);
-        assert_eq!(owner.dataset_root(id), Some(&current));
+        assert_eq!(owner.dataset_root(id), Some(current));
         assert_eq!(owner.pool.raw_member_next_records(), frontier);
         assert!(!owner.publication_requires_reopen());
         owner.restore_offline_volume_snapshot("vol@saved").unwrap();
@@ -478,19 +478,19 @@ mod tests {
 
         let mut check = owner.begin_live_volume_rollback(path).unwrap();
         assert!(!check.step(&owner).unwrap());
-        let before = *owner.dataset_root(id).unwrap();
+        let before = owner.dataset_root(id).unwrap();
         let frontier = owner.pool.raw_member_next_records();
         assert!(owner.select_live_volume_rollback(path, check).is_err());
-        assert_eq!(owner.dataset_root(id), Some(&before));
+        assert_eq!(owner.dataset_root(id), Some(before));
         assert_eq!(owner.pool.raw_member_next_records(), frontier);
 
         let mut check = owner.begin_live_volume_rollback(path).unwrap();
         while !check.step(&owner).unwrap() {}
         write(&mut owner, 0x69);
-        let before = *owner.dataset_root(id).unwrap();
+        let before = owner.dataset_root(id).unwrap();
         let frontier = owner.pool.raw_member_next_records();
         assert!(owner.select_live_volume_rollback(path, check).is_err());
-        assert_eq!(owner.dataset_root(id), Some(&before));
+        assert_eq!(owner.dataset_root(id), Some(before));
         assert_eq!(owner.pool.raw_member_next_records(), frontier);
         assert_eq!(owner.open_volume("vol").unwrap().read_blocks(&owner, 0, 1).unwrap(), [0x69; 4096]);
 

@@ -598,46 +598,56 @@ impl CombinedFilesystemCheckpoint {
         } else if !runtime.try_publish_combined_filesystem_checkpoint(&update, reclaim, &self.entries)? {
             runtime.publish_filesystem_checkpoint_fallback(&update, reclaim, &self.entries)?;
         }
-        *queue = self.candidate;
+        *queue = crate::reclaim_persistence::selected(runtime, self.keyspace, self.candidate);
         Ok(self.publication)
     }
 
     #[cfg(target_os = "linux")]
     fn post(
         self,
-        turn: &tidefs_local_object_store::host_io::CheckpointTurn,
+        cut: tidefs_pool_runtime::FilesystemCut<'_>,
         runtime: &mut PoolRuntime,
         queue: &mut BPlusTreeReclaimQueue,
         pending: Option<crate::reclaim_persistence::PendingQueue>,
     ) -> Result<StatePost> {
         let (update, reclaim) = self.updates(&pending)?;
         use tidefs_pool_runtime::{FilesystemFallback, FilesystemIssue};
+        if cut.post_only() && self.suffix.is_some() {
+            return Err(FileSystemError::DirtyAdmissionDeferred);
+        }
+        if self.suffix.is_some_and(|(key, _)| {
+            self.keyspace.dataset_id() != tidefs_pool_runtime::ROOT_DATASET_ID || key != self.keyspace.orphan_index()
+        }) {
+            return Err(FileSystemError::CorruptState { reason: "filesystem derivative has the wrong key scope" });
+        }
         let fallback = match self.suffix {
             Some((key, bytes)) => FilesystemFallback::WithTail(key, bytes),
             None if self.coupled_fallback => FilesystemFallback::Coupled,
             None => FilesystemFallback::Ordinary,
         };
-        let job = match runtime.issue_combined_filesystem_checkpoint(turn, &update, reclaim, &self.entries, fallback)? {
+        let job = match runtime.issue_combined_filesystem_checkpoint(cut, &update, reclaim, &self.entries, fallback)? {
             FilesystemIssue::Selected => {
-                *queue = self.candidate;
+                *queue = crate::reclaim_persistence::selected(runtime, self.keyspace, self.candidate);
                 return Ok(StatePost::Ready(self.publication));
             }
             FilesystemIssue::NotApplicable => {
-                if turn.publication_host().is_none() {
+                if !cut.current() {
                     return Err(runtime.fence_hosted_filesystem_checkpoint("provider lost during checkpoint planning").into());
                 }
-                if !turn.permits_follower() { return Err(FileSystemError::DirtyAdmissionDeferred); }
+                if cut.post_only() { return Err(FileSystemError::DirtyAdmissionDeferred); }
+                if !cut.guarded_current() {
+                    return Err(runtime.fence_hosted_filesystem_checkpoint("guarded filesystem fallback lost its barrier port").into());
+                }
                 return self.select(runtime, queue, pending).map(StatePost::Ready);
             }
             FilesystemIssue::Posted(job) => job,
         };
-        // Only the already bounded queue needs a second observation.
-        // Keep its exact ordered rows, not another tree or a per-poll
-        // encoded image. The temporary index and entries die here.
-        let mut predecessor = Vec::with_capacity(queue.len());
-        queue.for_each_ordered(|entry| predecessor.push(entry.clone()));
+        // A clone retains exactly the live predecessor without visiting
+        // its rows. Never reconstruct that identity from a count or digest.
+        let predecessor = queue.clone();
         Ok(StatePost::Posted(Box::new(PostedState {
             job,
+            keyspace: self.keyspace,
             predecessor,
             suffix: self.suffix,
             phase: Some(Posting::Root(self.candidate, self.publication)),
@@ -658,7 +668,8 @@ pub(crate) enum StatePost {
 #[must_use = "collect the original selection before releasing the mounted turn"]
 pub(crate) struct PostedState {
     job: tidefs_pool_runtime::PostedFilesystemCheckpoint,
-    predecessor: Vec<crate::ReclaimQueueEntry>,
+    keyspace: FilesystemObjectKeyspace,
+    predecessor: BPlusTreeReclaimQueue,
     suffix: Option<(ObjectKey, u64)>,
     phase: Option<Posting>,
 }
@@ -675,10 +686,16 @@ impl PostedState {
         self.job.readiness()
     }
 
+    pub(crate) fn abort(&mut self, runtime: &mut PoolRuntime) {
+        runtime.abort_posted_filesystem_checkpoint(&mut self.job);
+        self.phase = None;
+    }
+
     pub(crate) fn begin_sync(
         &mut self, runtime: &mut PoolRuntime,
     ) -> Result<tidefs_pool_runtime::PostedFilesystemSync<'_>> {
         if self.phase.is_some() {
+            self.abort(runtime);
             return Err(runtime.fence_hosted_filesystem_checkpoint("unjoined filesystem sync").into());
         }
         Ok(runtime.begin_posted_filesystem_sync(&mut self.job)?)
@@ -687,37 +704,50 @@ impl PostedState {
     pub(crate) fn collect(
         &mut self, owner: &mut crate::PoolDatasetOwner, proposed: Option<InodeId>,
     ) -> Result<Option<crate::VerifiedFilesystemRoot>> {
+        if owner.object_keyspace().dataset_id() != self.keyspace.dataset_id()
+            || owner.filesystem.state.dataset_id() != self.keyspace.dataset_id()
+            || (proposed.is_some() && self.suffix.is_none())
+        {
+            self.abort(&mut owner.store);
+            return Err(owner.store.fence_hosted_filesystem_checkpoint("hosted checkpoint lost its dataset or derivative scope").into());
+        }
         match &self.phase {
             None => return Err(FileSystemError::CorruptState { reason: "hosted filesystem state already joined" }),
             Some(Posting::Derivative(_)) => {
-                if !owner.store.collect_filesystem_derivative(&mut self.job)? { return Ok(None); }
+                let complete = owner.store.collect_filesystem_derivative(&mut self.job).inspect_err(|_| {
+                    // Runtime already fenced this exact physical flight.
+                    self.phase = None;
+                })?;
+                if !complete { return Ok(None); }
                 let Some(Posting::Derivative(verified)) = self.phase.take() else { unreachable!() };
                 return Ok(Some(verified));
             }
             Some(Posting::Root(..)) => (),
         }
+        let keyspace = self.keyspace;
         let mut queue = owner.filesystem.reclaim_queue.lock().unwrap();
-        let mut rows = self.predecessor.iter();
-        let mut current = queue.len() == rows.len();
-        if current {
-            queue.for_each_ordered(|entry| current &= rows.next() == Some(entry));
-        }
-        if !current || rows.next().is_some() {
+        if !queue.shares_version(&self.predecessor) {
+            drop(queue);
+            self.abort(&mut owner.store);
             return Err(owner.store.fence_hosted_filesystem_checkpoint("hosted checkpoint lost its reclaim predecessor").into());
         }
-        if !owner.store.finish_combined_filesystem_checkpoint(&mut self.job)? { return Ok(None); }
+        let selected = owner.store.finish_combined_filesystem_checkpoint(&mut self.job).inspect_err(|_| {
+            self.phase = None;
+        })?;
+        if !selected { return Ok(None); }
         let Some(Posting::Root(candidate, publication)) = self.phase.take() else { unreachable!() };
-        *queue = candidate;
+        *queue = crate::reclaim_persistence::selected(&owner.store, keyspace, candidate);
         drop(queue);
-        let verified = owner.verify_selected_filesystem_root(publication)?;
+        let verified = owner.verify_selected_filesystem_root(publication).inspect_err(|_| {
+            self.abort(&mut owner.store);
+        })?;
         if let Some((key, len)) = self.suffix {
-            let bytes = owner.selected_orphan_bytes(key, len, proposed)?;
+            let bytes = owner.selected_orphan_bytes(key, len, proposed).inspect_err(|_| {
+                self.abort(&mut owner.store);
+            })?;
             owner.store.post_filesystem_derivative(&mut self.job, key, &bytes)?;
             self.phase = Some(Posting::Derivative(verified));
             return Ok(None);
-        }
-        if proposed.is_some() {
-            return Err(owner.store.fence_hosted_filesystem_checkpoint("unfunded orphan on selected checkpoint").into());
         }
         Ok(Some(verified))
     }
@@ -842,7 +872,7 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
 /// turn and the mounted transaction across every subsequent collection.
 #[cfg(target_os = "linux")]
 pub(crate) fn post_state_with_runtime_at_transaction(
-    turn: &tidefs_local_object_store::host_io::CheckpointTurn,
+    cut: tidefs_pool_runtime::FilesystemCut<'_>,
     after_selection: Option<(ObjectKey, u64)>,
     runtime: &mut PoolRuntime,
     state: &FileSystemState,
@@ -854,18 +884,10 @@ pub(crate) fn post_state_with_runtime_at_transaction(
     retain_reclaim_evidence: bool,
     purpose: CheckpointPurpose,
 ) -> Result<StatePost> {
-    let Some(host) = turn.publication_host() else {
-        return Err(runtime.fence_hosted_filesystem_checkpoint("lost original checkpoint ticket").into());
-    };
-    // Busy is not a shape decline. Do not stage a guarded fallback or
-    // touch its queue while a different member selection owns the cut.
-    let prior = !turn.permits_follower();
-    if !host.checkpoint_active() || host.installing() && !prior || runtime.pool().host_selector_busy() {
-        return Err(FileSystemError::DirtyAdmissionDeferred);
-    }
+    if !runtime.admit_filesystem_cut(cut)? { return Err(FileSystemError::DirtyAdmissionDeferred); }
     let ordinary = purpose == CheckpointPurpose::Ordinary
         && !matches!(identity, TransactionIdentity::FoldedRingSuccessor(..));
-    let route = match (prior, ordinary) {
+    let route = match (cut.post_only(), ordinary) {
         (true, false) => return Err(FileSystemError::DirtyAdmissionDeferred),
         (true, true) => PublicationRoute::PostOnly,
         (false, true) => PublicationRoute::Native,
@@ -877,7 +899,7 @@ pub(crate) fn post_state_with_runtime_at_transaction(
     )? {
         RuntimeCheckpoint::Published(publication) => Ok(StatePost::Ready(publication)),
         RuntimeCheckpoint::Staged { checkpoint, mut queue, pending } if ordinary => {
-            checkpoint.post(turn, runtime, &mut queue, pending)
+            checkpoint.post(cut, runtime, &mut queue, pending)
         }
         RuntimeCheckpoint::Staged { checkpoint, mut queue, pending } => {
             checkpoint.select(runtime, &mut queue, pending).map(StatePost::Ready)
@@ -997,38 +1019,64 @@ fn stage_filesystem_checkpoint<'q>(
     let bytes = encode_root_commit(&signed);
     let mut snapshot_roots = Vec::new();
     let mut consumed_snapshot_predecessors = BTreeSet::new();
-    for record in state
-        .snapshots
-        .values()
-        .filter(|record| crate::snapshot::snapshot_record_retains_data(record))
-    {
-        let snapshot_dataset_id =
-            crate::snapshot::snapshot_record_dataset_id_for_dataset(record, source_dataset_id);
-        let root =
-            crate::snapshot::snapshot_record_typed_root_for_dataset(record, source_dataset_id)?;
-        if runtime.dataset_root(snapshot_dataset_id).is_some() {
-            let stored = runtime.load_snapshot_root(snapshot_dataset_id)?;
-            if stored != root {
-                if expected_snapshot_predecessors.get(&snapshot_dataset_id) != Some(&stored) {
+    // This proves the typed-root comparison only. The selected filesystem
+    // and its manifest were authenticated above even on an inherited cut.
+    let ordinary = purpose == CheckpointPurpose::Ordinary && expected_snapshot_predecessors.is_empty()
+        && mounted_reclaim_queue.is_some();
+    let offered = ordinary.then(|| PoolRuntime::dataset_root_reference(source_dataset_id,
+        DatasetRootKind::Filesystem, signed.generation, &bytes));
+    if !offered.is_some_and(|root| state.snapshots.stage_inherited_successor(runtime, root)) {
+        for record in state
+            .snapshots
+            .values()
+            .filter(|record| crate::snapshot::snapshot_record_retains_data(record))
+        {
+            let snapshot_dataset_id =
+                crate::snapshot::snapshot_record_dataset_id_for_dataset(record, source_dataset_id);
+            let root =
+                crate::snapshot::snapshot_record_typed_root_for_dataset(record, source_dataset_id)?;
+            if runtime.dataset_root(snapshot_dataset_id).is_some() {
+                let stored = runtime.load_snapshot_root(snapshot_dataset_id)?;
+                if stored != root {
+                    if expected_snapshot_predecessors.get(&snapshot_dataset_id) != Some(&stored) {
+                        return Err(FileSystemError::CorruptState {
+                            reason:
+                                "canonical Pool snapshot root differs from filesystem snapshot state",
+                        });
+                    }
+                    consumed_snapshot_predecessors.insert(snapshot_dataset_id);
+                    snapshot_roots.push((snapshot_dataset_id, root.snapshot_generation, root.encode()));
+                } else if expected_snapshot_predecessors.contains_key(&snapshot_dataset_id) {
                     return Err(FileSystemError::CorruptState {
-                        reason:
-                            "canonical Pool snapshot root differs from filesystem snapshot state",
+                        reason: "device lifecycle snapshot predecessor did not advance",
                     });
                 }
-                consumed_snapshot_predecessors.insert(snapshot_dataset_id);
+            } else {
+                if expected_snapshot_predecessors.contains_key(&snapshot_dataset_id) {
+                    return Err(FileSystemError::CorruptState {
+                        reason: "device lifecycle snapshot predecessor is missing",
+                    });
+                }
                 snapshot_roots.push((snapshot_dataset_id, root.snapshot_generation, root.encode()));
-            } else if expected_snapshot_predecessors.contains_key(&snapshot_dataset_id) {
-                return Err(FileSystemError::CorruptState {
-                    reason: "device lifecycle snapshot predecessor did not advance",
-                });
             }
-        } else {
-            if expected_snapshot_predecessors.contains_key(&snapshot_dataset_id) {
-                return Err(FileSystemError::CorruptState {
-                    reason: "device lifecycle snapshot predecessor is missing",
-                });
+        }
+        if snapshot_roots.is_empty() {
+            if let (Some(offered), Some(selected), Some(bindings)) = (
+                offered, runtime.dataset_root(source_dataset_id),
+                ordinary.then(|| runtime.selected_snapshot_bindings(source_dataset_id)).flatten(),
+            ) {
+                // The typed roots above are only half the proof. Match the
+                // authenticated predecessor's names and the whole live
+                // lineage before allowing any successor to inherit them.
+                let manifest = prior.manifest.manifest();
+                let keyspace = FilesystemObjectKeyspace::new(source_dataset_id);
+                if crate::recovery::checkpoint_snapshot_rows_match(&state.snapshots, manifest,
+                    keyspace, |key| get_pool_transaction_metadata(runtime.pool(), key))?
+                    && checked_snapshot_lineage(runtime, state, source_dataset_id)?
+                {
+                    state.snapshots.remember_bindings(bindings, selected, offered);
+                }
             }
-            snapshot_roots.push((snapshot_dataset_id, root.snapshot_generation, root.encode()));
         }
     }
     if consumed_snapshot_predecessors.len() != expected_snapshot_predecessors.len() {
@@ -1046,15 +1094,17 @@ fn stage_filesystem_checkpoint<'q>(
         && source_dataset_id == tidefs_pool_runtime::ROOT_DATASET_ID
         && crate::checkpoint_retirement_enabled(runtime.pool())
         && runtime.can_protect_ordinary_root();
-    // A hosted named/replicated transaction is still a complete roster
-    // publication. Never turn its refusal into split dependency staging.
-    if route == PublicationRoute::PostOnly && (!try_combined || suffix.is_some()
-        || mounted_reclaim_queue.is_none() || purpose != CheckpointPurpose::Ordinary)
-    { return Err(FileSystemError::DirtyAdmissionDeferred); }
-    let try_native_pair = route == PublicationRoute::Native && !try_combined && purpose == CheckpointPurpose::Ordinary
+    // A post-only refusal cannot stage dependencies on its way out.
+    // Named projections use the same coupled publisher as named native
+    // cuts, without acquiring the default dataset's split authority.
+    let try_native_pair = route != PublicationRoute::Guarded && !try_combined
+        && !protect_snapshot_append && purpose == CheckpointPurpose::Ordinary
         && unchanged_snapshot_roots && crate::canonical_reclaim_evidence_enabled(runtime.pool())
         && runtime.can_protect_coupled_raw_root();
     let combined = try_combined || try_native_pair;
+    if route == PublicationRoute::PostOnly && (!combined || suffix.is_some()
+        || purpose != CheckpointPurpose::Ordinary || !runtime.can_project_filesystem(source_dataset_id))
+    { return Err(FileSystemError::DirtyAdmissionDeferred); }
     let try_protected_rollback = purpose == CheckpointPurpose::SnapshotRollback
         && unchanged_snapshot_roots
         && !try_combined
@@ -1095,73 +1145,70 @@ fn stage_filesystem_checkpoint<'q>(
             unwritten_bytes: 0,
         },
     ));
+    let rollback = purpose == CheckpointPurpose::SnapshotRollback;
+    if rollback && mounted_reclaim_queue.is_none() {
+        return Err(FileSystemError::CorruptState { reason: "rollback has no reclaim owner" });
+    }
+    let mut serial_queue = None;
     let reclaim = if let Some(queue) = mounted_reclaim_queue {
         let keyspace = FilesystemObjectKeyspace::new(source_dataset_id);
         // Pages still referenced by the successor are not obsolete. A
         // retained snapshot can also protect a page dropped here.
         obsolete.retain(|key| !page_keys.contains(key));
-        obsolete.extend(superseded_transaction_metadata(
-            &prior.manifest,
-            &successor_keys,
-        ));
+
         if crate::canonical_reclaim_evidence_enabled(runtime.pool()) {
             let prior = runtime.dataset_root(source_dataset_id).ok_or(
                 FileSystemError::CorruptState { reason: "mounted filesystem lacks its typed root" },
             )?;
             obsolete.push(prior.object_key);
         }
-        let enqueue = |queue: &mut BPlusTreeReclaimQueue| {
-            for key in &obsolete {
-                queue.insert(crate::ReclaimQueueEntry::new(
-                    crate::ReclaimObjectKey(*key.as_bytes()),
-                    -1,
-                    crate::ReclaimQueueFamily::FilesystemMetadata,
-                ));
+        // A queue fork is cheap. Preserve it until the exact roots have
+        // been selected, regardless of which route will carry them.
+        let queue = queue.lock().unwrap();
+        let mut candidate = queue.clone();
+        let mut changes = 0usize;
+        let mut add = |key: ObjectKey, family: crate::ReclaimQueueFamily| {
+            let key = crate::ReclaimObjectKey(*key.as_bytes());
+            let entry = crate::ReclaimQueueEntry::new(key, -1, family);
+            let previous = candidate.get(&key);
+            if previous == Some(entry) || (family == crate::ReclaimQueueFamily::Extent && previous.is_some()) {
+                return;
             }
+            candidate.insert(entry);
+            changes += 1;
         };
-        let mut queue = queue.lock().unwrap();
+        // Legacy guarded carriers now select existing queue changes in
+        // the root too, but do not assume the optimized metadata-retirement
+        // lane. Whole-state replacement always owns its displaced rows.
+        if retain_reclaim_evidence || rollback || protect_snapshot_append {
+            for key in obsolete { add(key, crate::ReclaimQueueFamily::FilesystemMetadata); }
+            for (key, family) in displaced_objects(&prior.manifest, &successor_keys, rollback) {
+                add(key, family);
+            }
+        }
         if combined || try_protected_rollback {
-            // Bound the tentative queue copy and encoding separately from
-            // Pool append credit. The predecessor queue remains untouched
-            // unless the new checkpoint was selected.
+            // Limits constrain suspended work, not ownership. Rollback uses
+            // the guarded writer; an over-budget projection cannot widen.
             const QUEUE_BYTES: usize = 64 * 1024;
             const NEW_ENTRIES: usize = 256;
-            if queue.encoded_len() <= QUEUE_BYTES && obsolete.len() <= NEW_ENTRIES {
-                let mut candidate = queue.clone();
-                enqueue(&mut candidate);
-                let with_payload = if purpose == CheckpointPurpose::SnapshotRollback {
-                    // Rollback replaces payload without going through unlink or
-                    // overwrite. Use only old payload keys absent from the successor.
-                    let room = NEW_ENTRIES - obsolete.len();
-                    rollback_payload_queue(
-                        &candidate,
-                        &prior.manifest,
-                        &successor_keys,
-                        room,
-                        QUEUE_BYTES,
-                    )
-                } else {
-                    None
+            if rollback || (queue.encoded_len() <= QUEUE_BYTES && changes <= NEW_ENTRIES) {
+                let checkpoint = CombinedFilesystemCheckpoint {
+                    keyspace,
+                    publication: FilesystemStatePublication {
+                        root: signed,
+                        inode_writes: writes.inodes,
+                        directory_write_ids: writes.directories,
+                        extent_map_write_ids: writes.extent_maps,
+                        sealed_metadata,
+                    },
+                    unwritten_bytes: updates[0].unwritten_bytes,
+                    root_bytes: bytes,
+                    entries,
+                    candidate,
+                    coupled_fallback: try_protected_rollback || try_native_pair,
+                    suffix,
                 };
-                if combined || with_payload.is_some() {
-                    let checkpoint = CombinedFilesystemCheckpoint {
-                        keyspace,
-                        publication: FilesystemStatePublication {
-                            root: signed,
-                            inode_writes: writes.inodes,
-                            directory_write_ids: writes.directories,
-                            extent_map_write_ids: writes.extent_maps,
-                            sealed_metadata,
-                        },
-                        unwritten_bytes: updates[0].unwritten_bytes,
-                        root_bytes: bytes,
-                        entries,
-                        candidate: with_payload.unwrap_or(candidate),
-                        coupled_fallback: try_protected_rollback || try_native_pair,
-                        suffix,
-                    };
-                    return Ok(FilesystemCheckpointOutcome::Staged { checkpoint, queue });
-                }
+                return Ok(FilesystemCheckpointOutcome::Staged { checkpoint, queue });
             }
             #[cfg(all(test, target_os = "linux"))]
             if capture_combined {
@@ -1171,28 +1218,22 @@ fn stage_filesystem_checkpoint<'q>(
                 });
             }
             if route == PublicationRoute::PostOnly { return Err(FileSystemError::DirtyAdmissionDeferred); }
-            // The serial queue may be larger than the hosted copy bound.
-            // Keep the dependencies together when it owes a suffix; never
-            // report space exhaustion merely because a cache is full.
-            if suffix.is_none() {
-                runtime.pool_mut().put_prepublication_metadata_batch(&entries)?;
-            }
+            if suffix.is_none() { runtime.pool_mut().put_prepublication_metadata_batch(&entries)?; }
         }
-        enqueue(&mut queue);
-        // The predecessor can still be selected if publication fails. Its
-        // authenticated manifest protects these queued candidates until then.
-        if protect_snapshot_append || crate::canonical_reclaim_evidence_enabled(runtime.pool()) {
-            crate::reclaim_persistence::pending_checkpoint(runtime, keyspace, &queue)?
-        } else {
-            crate::reclaim_persistence::pending(runtime, keyspace, &queue)?
-        }
+        let pending = crate::reclaim_persistence::pending_checkpoint(runtime, keyspace, &candidate)?;
+        serial_queue = Some((queue, candidate));
+        pending
     } else {
         None
     };
+    if route == PublicationRoute::PostOnly {
+        return Err(FileSystemError::DirtyAdmissionDeferred);
+    }
     let reclaim = match &reclaim {
-        Some(crate::reclaim_persistence::PendingQueue::Inline(key, bytes)) => {
-            runtime.pool_mut().put(DeviceIoClass::Data, *key, bytes)?;
-            None
+        Some(crate::reclaim_persistence::PendingQueue::Inline(..)) => {
+            return Err(FileSystemError::CorruptState {
+                reason: "filesystem checkpoint prepared a mutable reclaim queue",
+            });
         }
         Some(crate::reclaim_persistence::PendingQueue::Paged { index, pages }) => {
             Some(tidefs_pool_runtime::FilesystemReclaimQueueUpdate {
@@ -1208,6 +1249,9 @@ fn stage_filesystem_checkpoint<'q>(
             &updates, reclaim, protect_snapshot_append.then_some(entries.as_slice()),
         )?;
     }
+    if let Some((mut queue, candidate)) = serial_queue {
+        *queue = crate::reclaim_persistence::selected(runtime, FilesystemObjectKeyspace::new(source_dataset_id), candidate);
+    }
     Ok(FilesystemCheckpointOutcome::Published(FilesystemStatePublication {
         root: signed,
         inode_writes: writes.inodes,
@@ -1217,53 +1261,49 @@ fn stage_filesystem_checkpoint<'q>(
     }))
 }
 
-/// Only immutable transaction metadata is admitted here. The consumer must
-/// subtract current and retained snapshot roots again before handing it off.
-fn superseded_transaction_metadata<'a>(
+/// Cold side of checkpoint inheritance. The caller has already compared
+/// every typed snapshot object with its expected value. Check the selected
+/// lineage in both directions and retain no witness for unverified sources.
+fn checked_snapshot_lineage(runtime: &PoolRuntime, state: &FileSystemState, source: DatasetId) -> Result<bool> {
+    let catalog = runtime.dataset_catalog();
+    let Some((path, _, _, _, _, _)) = catalog.get_by_id(&source) else { return Ok(false); };
+    let mut ids = BTreeSet::new();
+    for record in state.snapshots.values().filter(|r| crate::snapshot::snapshot_record_retains_data(r)) {
+        let id = crate::snapshot::snapshot_record_dataset_id_for_dataset(record, source);
+        if !ids.insert(id) || !crate::snapshot::snapshot_catalog_entry_matches(catalog, record, &path, source) {
+            return Ok(false);
+        }
+        let reference = crate::snapshot::snapshot_record_source_reference_for_dataset(record, source);
+        let _ = runtime.load_root_reference(reference)?;
+    }
+    Ok(runtime.selected_snapshot_inventory_matches(source, &ids)?)
+}
+
+/// A retained row or a key reintroduced elsewhere has no handoff. Ordinary
+/// overwrites already own their payload withdrawal; a whole-state rollback
+/// does not. This is the same walk for a combined or a guarded publication.
+fn displaced_objects<'a>(
     old: &'a IndexedTransactionManifest,
     next: &'a SuccessorKeys,
-) -> impl Iterator<Item = ObjectKey> + 'a {
+    rollback: bool,
+) -> impl Iterator<Item = (ObjectKey, crate::ReclaimQueueFamily)> + 'a {
+    use TransactionManifestObjectRole::{VersionedContent, VersionedContentChunk};
     let rows = &old.manifest().entries;
     next.displaced_ranges(rows.len())
         .flat_map(move |range| &rows[range])
-        .filter_map(move |entry| match entry.role {
-            TransactionManifestObjectRole::VersionedContent
-            | TransactionManifestObjectRole::VersionedContentChunk => None,
-            _ => (!next.changed.contains_key(&entry.object_key)).then_some(entry.object_key),
+        .filter(move |entry| !next.changed.contains_key(&entry.object_key))
+        .filter_map(move |entry| {
+            let family = match entry.role {
+                VersionedContent | VersionedContentChunk if !rollback => return None,
+                // Chunk rows name the versioned placement, including the
+                // redirect key on a dedup dataset, never its canonical
+                // target. The retirement consumer still checks protection
+                // and owns any redirect/refcount handoff.
+                VersionedContent | VersionedContentChunk => crate::ReclaimQueueFamily::Extent,
+                _ => crate::ReclaimQueueFamily::FilesystemMetadata,
+            };
+            Some((entry.object_key, family))
         })
-}
-
-/// Only add a complete payload difference that fits this checkpoint. The
-/// consumer still checks all retained roots before retiring any payload.
-fn rollback_payload_queue(
-    metadata_only: &BPlusTreeReclaimQueue,
-    old: &IndexedTransactionManifest,
-    next: &SuccessorKeys,
-    room: usize,
-    byte_limit: usize,
-) -> Option<BPlusTreeReclaimQueue> {
-    use TransactionManifestObjectRole::{VersionedContent, VersionedContentChunk};
-    let rows = &old.manifest().entries;
-    let additions: Vec<_> = next.displaced_ranges(rows.len())
-        .flat_map(|range| &rows[range])
-        .filter(|entry| matches!(entry.role, VersionedContent | VersionedContentChunk))
-        .filter(|entry| !next.changed.contains_key(&entry.object_key))
-        .map(|entry| crate::ReclaimObjectKey(*entry.object_key.as_bytes()))
-        .filter(|key| !metadata_only.contains(key))
-        .take(room + 1)
-        .collect();
-    if additions.is_empty() || additions.len() > room {
-        return None;
-    }
-    let mut candidate = metadata_only.clone();
-    for key in additions {
-        candidate.insert(crate::ReclaimQueueEntry::new(
-            key,
-            -1,
-            crate::ReclaimQueueFamily::Extent,
-        ));
-    }
-    (candidate.encoded_len() <= byte_limit).then_some(candidate)
 }
 
 /// Encode the initial transaction and find vacant keys without writing.
@@ -2408,6 +2448,40 @@ mod prior_manifest_tests {
     use super::*;
 
     #[test]
+    fn checked_snapshot_witness_requires_the_selected_lineage() {
+        use crate::{LocalFileSystem, RecoveryPolicy};
+        use tidefs_local_object_store::StoreOptions;
+        use tidefs_pool_runtime::{SnapshotRoot, ROOT_DATASET_ID};
+
+        let dir = tempfile::tempdir().unwrap();
+        let member = dir.path().join("member.img");
+        std::fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
+        let auth = RootAuthenticationKey::demo_key();
+        let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+            dir.path(), &[member], "tidefs", Default::default(), StoreOptions::default(),
+            auth, RecoveryPolicy::default(),
+        ).unwrap();
+        fs.stop_background_scheduler();
+        fs.create_snapshot("retain").unwrap();
+        // Force an ordinary publish after the catalog/root installation.
+        fs.create_file("/ordinary", 0o600).unwrap();
+        fs.sync_all().unwrap();
+        let table = fs.filesystem.state.snapshots.clone();
+        let selected = fs.store.dataset_root(ROOT_DATASET_ID).unwrap();
+        assert!(table.stage_inherited_successor(&fs.store, selected), "ordinary publication carries the checked witness");
+        let id = crate::snapshot::snapshot_record_dataset_id_for_dataset(table.values().next().unwrap(), ROOT_DATASET_ID);
+        assert!(!fs.store.selected_snapshot_inventory_matches(ROOT_DATASET_ID, &BTreeSet::new()).unwrap());
+        let old = fs.store.load_snapshot_root(id).unwrap();
+        let changed = SnapshotRoot::new(old.snapshot_generation + 1, old.source_reference).unwrap();
+        for snapshot in [changed, old] {
+            fs.store.publish_dataset_root(id, DatasetRootKind::Snapshot,
+                snapshot.snapshot_generation, &snapshot.encode()).unwrap();
+        }
+        assert_eq!(fs.store.dataset_root(ROOT_DATASET_ID), Some(selected));
+        assert!(!table.stage_inherited_successor(&fs.store, selected), "A-B-A typed-root transition invalidates the old witness");
+    }
+
+    #[test]
     fn combined_checkpoint_consumes_a_checked_wave_only_for_its_predecessor() {
         use crate::reclaim_persistence::{
             self, tests::{prepare_bounded_pages, CheckedQueue, FinishedReclaimReadWave},
@@ -2623,7 +2697,7 @@ mod prior_manifest_tests {
     }
 
     #[test]
-    fn snapshot_rollback_payload_queue_refuses_a_partial_difference() {
+    fn snapshot_rollback_owns_the_entire_displaced_payload() {
         use TransactionManifestObjectRole::{VersionedContent, VersionedContentChunk};
         let rows = [
             manifest_entry(
@@ -2648,12 +2722,12 @@ mod prior_manifest_tests {
             changed: HashMap::from([(rows[0].object_key, 0)]),
             kept: BTreeMap::new(),
         };
-        let queue = BPlusTreeReclaimQueue::new();
-        assert!(rollback_payload_queue(&queue, &old, &next, 1, 64 * 1024).is_none());
-        let candidate = rollback_payload_queue(&queue, &old, &next, 2, 64 * 1024).unwrap();
-        assert_eq!(candidate.len(), 2);
-        assert!(rollback_payload_queue(&queue, &old, &next, 2, candidate.encoded_len() - 1).is_none());
-        assert!(queue.is_empty());
+        assert_eq!(displaced_objects(&old, &next, false).count(), 0);
+        let debt: Vec<_> = displaced_objects(&old, &next, true).collect();
+        assert_eq!(debt, [
+            (rows[1].object_key, crate::ReclaimQueueFamily::Extent),
+            (rows[2].object_key, crate::ReclaimQueueFamily::Extent),
+        ]);
     }
 
     #[cfg(target_os = "linux")]
@@ -2711,8 +2785,7 @@ mod prior_manifest_tests {
             let selected = fs
                 .pool_runtime()
                 .dataset_root(ROOT_DATASET_ID)
-                .unwrap()
-                .clone();
+                .unwrap();
             let root =
                 decode_root_commit(&fs.pool_runtime().load_root_reference(selected).unwrap())
                     .unwrap();
@@ -2767,7 +2840,7 @@ mod prior_manifest_tests {
             assert_eq!(fs.latest_local_ack_receipt(), ack);
             assert_eq!(
                 fs.pool_runtime().dataset_root(ROOT_DATASET_ID),
-                Some(&selected)
+                Some(selected)
             );
             // This test must not let Drop try the unacknowledged operation.
             fs.arm_mutation_reopen_fence();
@@ -3052,7 +3125,7 @@ mod prior_manifest_tests {
         for entry in &draft.rows.entries {
             assert_eq!(keys.position(&prior.manifest, entry.object_key), full.position(entry.object_key));
         }
-        assert_eq!(superseded_transaction_metadata(&prior.manifest, &keys).collect::<Vec<_>>(), [superblock_key]);
+        assert_eq!(displaced_objects(&prior.manifest, &keys, false).map(|(key, _)| key).collect::<Vec<_>>(), [superblock_key]);
         for duplicate in [old_second, retained] {
             assert!(matches!(run(duplicate.clone(), old_second.clone()), Err(FileSystemError::Decode {
                 reason: "duplicate manifest object key", ..
@@ -3148,7 +3221,7 @@ mod prior_manifest_tests {
         assert_eq!(new.get(empty_position), original.entry(empty_key));
 
         let frontier = runtime.pool().raw_member_next_records();
-        let root = *runtime.dataset_root(id).unwrap();
+        let root = runtime.dataset_root(id).unwrap();
         let changed = std::sync::Arc::make_mut(&mut candidate.inodes)
             .get_mut(&data.inode_id)
             .unwrap();
@@ -3160,7 +3233,7 @@ mod prior_manifest_tests {
             matches!(stage(&candidate), Err(FileSystemError::ReceiptAuthorityMissing { object_key, .. }) if object_key == missing_key)
         );
         assert_eq!(runtime.pool().raw_member_next_records(), frontier);
-        assert_eq!(runtime.dataset_root(id), Some(&root));
+        assert_eq!(runtime.dataset_root(id), Some(root));
     }
 
     #[cfg(target_os = "linux")]
@@ -3452,7 +3525,7 @@ mod prior_manifest_tests {
         });
         let old_inode = fs.stat("/data").unwrap();
         let inode = old_inode.inode_id;
-        let old_reference = *fs.pool_runtime().dataset_root(id).unwrap();
+        let old_reference = fs.pool_runtime().dataset_root(id).unwrap();
         let snapshot_id = crate::snapshot::snapshot_record_dataset_id_for_dataset(
             fs.filesystem.state.snapshots.values().next().unwrap(),
             id,
@@ -3606,7 +3679,7 @@ mod prior_manifest_tests {
                     assert!(matches!(error, FileSystemError::CorruptState { reason: actual } if actual == reason), "{error:?}");
                     assert_eq!(runtime.pool().raw_member_next_records(), frontier);
                     assert_eq!(runtime.pool().stats().total_write_ops, writes);
-                    assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+                    assert_eq!(runtime.dataset_root(id), Some(old_reference));
                 }
                 if case == RebakeCase::ColdQuote {
                     let inherited = keyspace.content_chunk(inode, old_inode.data_version, 2);
@@ -3624,7 +3697,7 @@ mod prior_manifest_tests {
                     assert!(matches!(damaged, Err(FileSystemError::Store(_))));
                     assert_eq!(runtime.pool().raw_member_next_records(), frontier);
                     assert_eq!(runtime.pool().stats().total_write_ops, writes);
-                    assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+                    assert_eq!(runtime.dataset_root(id), Some(old_reference));
                     assert!(!runtime.pool().has_reserved_replacement_generation());
                 }
                 let prepared = ExactChunkSource::capture(&runtime, &captured, credit()).unwrap()
@@ -3636,7 +3709,7 @@ mod prior_manifest_tests {
                     })));
                     assert_eq!(runtime.pool().raw_member_next_records(), frontier);
                     assert_eq!(runtime.pool().stats().total_write_ops, writes);
-                    assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+                    assert_eq!(runtime.dataset_root(id), Some(old_reference));
                     assert!(!runtime.pool().has_reserved_replacement_generation());
                     return old_reference;
                 }
@@ -3673,7 +3746,7 @@ mod prior_manifest_tests {
                     assert_eq!(runtime.pool().raw_member_next_records(), frontier);
                     assert_eq!(marker, credit);
                     assert!(!runtime.pool().has_reserved_replacement_generation());
-                    assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+                    assert_eq!(runtime.dataset_root(id), Some(old_reference));
                     return old_reference;
                 }
                 assert!(!prepared.reserve_cold_receipts(&mut runtime, &mut queue_credit(), &mut ReplacementCommitCredit {
@@ -3727,24 +3800,24 @@ mod prior_manifest_tests {
                     assert_eq!(runtime.pool().stats().total_write_ops, writes);
                     assert_eq!(runtime.pool().raw_member_next_records(), frontier);
                     assert!(!runtime.pool().has_reserved_replacement_generation());
-                    assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+                    assert_eq!(runtime.dataset_root(id), Some(old_reference));
                 }
                 assert!(prepared.reserve_cold_receipts(&mut runtime, &mut funded_queue, &mut marker).unwrap());
                 if reclaim.is_some() {
                     assert_eq!(funded_queue, ReplacementReadCredit::default());
                 }
                 assert_eq!((marker.writes, marker.data_barriers), (0, 0));
-                assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+                assert_eq!(runtime.dataset_root(id), Some(old_reference));
 
                 let staged = prepared.seal(&mut runtime).unwrap();
                 let tx = staged.first_transaction().unwrap();
                 let signed = staged.sign(tx).unwrap();
                 let root = signed.stage(&mut runtime).unwrap();
-                assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+                assert_eq!(runtime.dataset_root(id), Some(old_reference));
                 let (validated, _) = root.prepare_validation(&runtime).unwrap().run(&cancelled, || {});
                 assert_eq!(validated.unwrap().select(&mut runtime).unwrap(), FilesystemReplacementOutcome::Selected);
                 assert!(!runtime.pool().has_reserved_replacement_generation(), "all quoted receipts were used");
-                let successor = *runtime.dataset_root(id).unwrap();
+                let successor = runtime.dataset_root(id).unwrap();
                 assert_ne!(successor, old_reference);
                 successor
 
@@ -3759,7 +3832,7 @@ mod prior_manifest_tests {
             assert_eq!(label_copies(&devices[0]), labels);
 
             let fs = open_child_read_only().unwrap();
-            assert_eq!(fs.pool_runtime().dataset_root(id), Some(&successor));
+            assert_eq!(fs.pool_runtime().dataset_root(id), Some(successor));
             if let Some((mut prior, nominated)) = retirement_check {
                 use crate::ReclaimQueueFamily::Extent;
                 let next = selected_edges(fs.pool_runtime());
@@ -3802,7 +3875,7 @@ mod prior_manifest_tests {
                 let child = primary.attach_filesystem("child", false).unwrap();
                 {
                     let mut writable = child.borrow_mut();
-                    assert_eq!(writable.pool_runtime().dataset_root(id), Some(&successor));
+                    assert_eq!(writable.pool_runtime().dataset_root(id), Some(successor));
                     assert_eq!(writable.next_inode_id(), InodeId::new(floor));
                     assert_eq!(writable.create_file("/after", 0o600).unwrap().inode_id, InodeId::new(floor));
                     writable.sync_all().unwrap();
@@ -3863,7 +3936,7 @@ mod prior_manifest_tests {
                 owner.begin_transaction().unwrap();
                 owner.create_file("/pending", 0o600).unwrap();
             }
-            *owner.pool_runtime().dataset_root(ROOT_DATASET_ID).unwrap()
+            owner.pool_runtime().dataset_root(ROOT_DATASET_ID).unwrap()
         };
         let mut fs = child.borrow_mut();
         let capture_reads = fs.pool_runtime().pool().stats().total_read_ops;
@@ -3930,7 +4003,7 @@ mod prior_manifest_tests {
                     .err().expect("unfit source must not stage");
                 assert!(matches!(error, FileSystemError::CorruptState { reason: actual } if actual == reason), "{error:?}");
                 assert_eq!(runtime.pool().raw_member_next_records(), frontier);
-                assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+                assert_eq!(runtime.dataset_root(id), Some(old_reference));
             }
             eprintln!("signed-rebake-source: clean refusals end");
             let member = std::fs::OpenOptions::new().read(true).write(true).open(&devices[0]).unwrap();
@@ -3949,7 +4022,7 @@ mod prior_manifest_tests {
             member.sync_data().unwrap();
             assert!(matches!(refusal, Err(FileSystemError::Store(_))), "damaged source did not return a Store error");
             assert_eq!(runtime.pool().raw_member_next_records(), frontier);
-            assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+            assert_eq!(runtime.dataset_root(id), Some(old_reference));
         }
         let mut staging = staging_grant;
         let mut commit = funded_commit;
@@ -3977,12 +4050,12 @@ mod prior_manifest_tests {
             assert_eq!(stats.total_write_ops, after.total_write_ops);
             assert_eq!(stats.total_read_ops, after.total_read_ops);
             assert!(!runtime.publication_requires_reopen());
-            assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+            assert_eq!(runtime.dataset_root(id), Some(old_reference));
             drop(fs);
             primary.detach_filesystem(child).unwrap();
             primary.into_inner().close_mounted().unwrap();
             let fs = open_child_read_only().unwrap();
-            assert_eq!(fs.pool_runtime().dataset_root(id), Some(&old_reference));
+            assert_eq!(fs.pool_runtime().dataset_root(id), Some(old_reference));
             assert_eq!(fs.pool_runtime().load_snapshot_root(snapshot_id).unwrap(), snapshot);
             assert_eq!(fs.read_file("/data").unwrap(), expected);
             for key in proposed {
@@ -4049,7 +4122,7 @@ mod prior_manifest_tests {
                 eprintln!("signed-rebake-source: foreground begin");
                 runtime.pool_mut().put(DeviceIoClass::Data, guard_key, b"source copy guard").unwrap();
                 runtime.pool_mut().sync_all().unwrap();
-                assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+                assert_eq!(runtime.dataset_root(id), Some(old_reference));
                 assert!(!slot.is_finished());
                 eprintln!("signed-rebake-source: foreground end");
             }
@@ -4076,7 +4149,7 @@ mod prior_manifest_tests {
             runtime.pool_mut().put_with_receipt(DeviceIoClass::Data, key, &bytes).unwrap();
             runtime.pool_mut().sync_all().unwrap();
             assert_ne!(runtime.pool().raw_receipt_identity(DeviceIoClass::Data, key), Some(birth));
-            assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+            assert_eq!(runtime.dataset_root(id), Some(old_reference));
             let frontier = runtime.pool().raw_member_next_records();
             let before = runtime.pool().stats();
             eprintln!("signed-rebake-source: birth refusal begin");
@@ -4091,7 +4164,7 @@ mod prior_manifest_tests {
             primary.detach_filesystem(child).unwrap();
             primary.into_inner().close_mounted().unwrap();
             let fs = open_child_read_only().unwrap();
-            assert_eq!(fs.pool_runtime().dataset_root(id), Some(&old_reference));
+            assert_eq!(fs.pool_runtime().dataset_root(id), Some(old_reference));
             assert_eq!(fs.pool_runtime().load_snapshot_root(snapshot_id).unwrap(), snapshot);
             assert_eq!(fs.read_file("/data").unwrap(), expected);
             if hold.is_some() {
@@ -4122,12 +4195,12 @@ mod prior_manifest_tests {
             assert!(matches!(result, Err(FileSystemError::PoolRuntime(tidefs_pool_runtime::PoolRuntimeError::Store(_)))));
             assert_eq!(runtime.pool().raw_member_next_records(), frontier);
             assert_eq!(runtime.pool().stats().total_write_ops, writes);
-            assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+            assert_eq!(runtime.dataset_root(id), Some(old_reference));
             drop(fs);
             primary.detach_filesystem(child).unwrap();
             primary.into_inner().close_mounted().unwrap();
             let fs = open_child_read_only().unwrap();
-            assert_eq!(fs.pool_runtime().dataset_root(id), Some(&old_reference));
+            assert_eq!(fs.pool_runtime().dataset_root(id), Some(old_reference));
             assert_eq!(fs.pool_runtime().load_snapshot_root(snapshot_id).unwrap(), snapshot);
             assert_eq!(fs.read_file("/data").unwrap(), expected);
             return;
@@ -4141,7 +4214,7 @@ mod prior_manifest_tests {
             };
             assert_eq!(error.raw_os_error(), Some(5));
             assert!(runtime.publication_requires_reopen());
-            assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+            assert_eq!(runtime.dataset_root(id), Some(old_reference));
             let new_version = old_inode.data_version + 1;
             let leaf = keyspace.content_chunk(inode, new_version, source.chunk_index);
             let parent = keyspace.content(inode, new_version);
@@ -4155,7 +4228,7 @@ mod prior_manifest_tests {
             drop(child);
             drop(primary);
             let fs = open_child_read_only().unwrap();
-            assert_eq!(fs.pool_runtime().dataset_root(id), Some(&old_reference));
+            assert_eq!(fs.pool_runtime().dataset_root(id), Some(old_reference));
             assert_eq!(fs.pool_runtime().load_snapshot_root(snapshot_id).unwrap(), snapshot);
             assert_eq!(fs.read_file("/data").unwrap(), expected);
             return;
@@ -4203,7 +4276,7 @@ mod prior_manifest_tests {
             &before, collided_root.generation, &encode_root_commit(&collided_root), &collided, &mut diagnostic_staging,
         ), Err(tidefs_pool_runtime::PoolRuntimeError::Store(StoreError::ImmutableKeyOccupied { key })) if key == occupied));
         assert_eq!(runtime.pool().raw_member_next_records(), before_refusal);
-        assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+        assert_eq!(runtime.dataset_root(id), Some(old_reference));
         assert_eq!(get_pool_transaction_metadata(runtime.pool(), occupied).unwrap(), Some(earlier));
 
         // The fixture explicitly supplies another identity, not an inline
@@ -4340,7 +4413,7 @@ mod prior_manifest_tests {
             assert_eq!(runtime.pool().stats().total_write_ops, before_stage.total_write_ops);
             assert!(matches!(stage, Err(FileSystemError::CorruptState { reason: actual }) if actual == reason));
             assert_eq!(runtime.pool().raw_member_next_records(), frontier);
-            assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+            assert_eq!(runtime.dataset_root(id), Some(old_reference));
             assert!(!runtime.publication_requires_reopen());
             for key in metadata_keys {
                 assert!(runtime.pool().raw_primary_store().location_of(key).is_none());
@@ -4350,7 +4423,7 @@ mod prior_manifest_tests {
             primary.detach_filesystem(child).unwrap();
             primary.into_inner().close_mounted().unwrap();
             let fs = open_child_read_only().unwrap();
-            assert_eq!(fs.pool_runtime().dataset_root(id), Some(&old_reference));
+            assert_eq!(fs.pool_runtime().dataset_root(id), Some(old_reference));
             assert_eq!(fs.pool_runtime().load_snapshot_root(snapshot_id).unwrap(), snapshot);
             assert_eq!(fs.read_file("/data").unwrap(), expected);
             assert_eq!(fs.pool_runtime().pool().placement_receipt_for_key(DeviceIoClass::Data, new_key).unwrap(), Some(new_receipt));
@@ -4359,7 +4432,7 @@ mod prior_manifest_tests {
         let staged_move = stage.unwrap();
         let ready = Arc::clone(staged_move.staged());
         let staged = ready.reference();
-        assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+        assert_eq!(runtime.dataset_root(id), Some(old_reference));
         assert_eq!(fs.stat("/data").unwrap(), old_inode);
         drop(fs);
         child.publish_open_read(inode, 9, 1);
@@ -4425,7 +4498,7 @@ mod prior_manifest_tests {
                     Err(tidefs_pool_runtime::PoolRuntimeError::Store(_)),
                 ));
                 assert_eq!(runtime.pool().raw_member_next_records(), frontiers);
-                assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+                assert_eq!(runtime.dataset_root(id), Some(old_reference));
                 assert!(!runtime.publication_requires_reopen());
 
                 member.write_all_at(&byte, location.payload_offset).unwrap();
@@ -4466,7 +4539,7 @@ mod prior_manifest_tests {
                 member.write_all_at(&old, inherited.payload_offset).unwrap();
                 member.sync_data().unwrap();
                 assert_eq!(runtime.pool().raw_member_next_records(), frontiers);
-                assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+                assert_eq!(runtime.dataset_root(id), Some(old_reference));
 
                 // A new physical birth for identical inherited metadata
                 // invalidates the completed check, not the signed manifest.
@@ -4483,7 +4556,7 @@ mod prior_manifest_tests {
                 assert_eq!(validated.remaining_commit(), funded_commit);
                 assert_eq!(runtime.pool().stats().total_read_ops, read_ops);
                 assert_eq!(runtime.pool().raw_member_next_records(), frontier);
-                assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+                assert_eq!(runtime.dataset_root(id), Some(old_reference));
                 assert!(!runtime.publication_requires_reopen());
 
                 // This carrier supplies an already quiet Pool. The funded
@@ -4512,7 +4585,7 @@ mod prior_manifest_tests {
                 assert_eq!(runtime.pool().stats().total_read_ops, stats.total_read_ops);
                 assert_eq!(runtime.pool().stats().total_write_ops, stats.total_write_ops);
                 assert_eq!(runtime.pool().raw_member_next_records(), frontier);
-                assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+                assert_eq!(runtime.dataset_root(id), Some(old_reference));
                 member.write_all_at(&[byte[0] ^ 1], location.payload_offset).unwrap();
                 member.sync_data().unwrap();
                 eprintln!("signed-funded-rebake: damaged read begin");
@@ -4529,7 +4602,7 @@ mod prior_manifest_tests {
                 assert_eq!(runtime.pool().stats().total_read_ops, after.total_read_ops);
                 assert_eq!(runtime.pool().stats().total_write_ops, after.total_write_ops);
                 assert_eq!(runtime.pool().raw_member_next_records(), frontier);
-                assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+                assert_eq!(runtime.dataset_root(id), Some(old_reference));
                 assert!(!runtime.publication_requires_reopen());
                 member.write_all_at(&byte, location.payload_offset).unwrap();
                 member.sync_data().unwrap();
@@ -4615,8 +4688,8 @@ mod prior_manifest_tests {
                 owner.fsync_file("/guard").unwrap();
                 eprintln!("off-owner-rebake: foreground end");
                 assert!(owner.pool_runtime().generation() > generation);
-                assert_ne!(owner.pool_runtime().dataset_root(ROOT_DATASET_ID), Some(&sibling_root));
-                assert_eq!(owner.pool_runtime().dataset_root(id), Some(&old_reference));
+                assert_ne!(owner.pool_runtime().dataset_root(ROOT_DATASET_ID), Some(sibling_root));
+                assert_eq!(owner.pool_runtime().dataset_root(id), Some(old_reference));
             } else if case != RebakeCase::ValidationReadShort {
                 let mut owner = child.borrow_mut();
                 let runtime = owner.pool_runtime_mut("foreground while validation is posted").unwrap();
@@ -4626,7 +4699,7 @@ mod prior_manifest_tests {
                 runtime.pool_mut().sync_all().unwrap();
                 eprintln!("off-owner-rebake: foreground end");
                 assert_ne!(runtime.pool().raw_member_next_records(), before);
-                assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+                assert_eq!(runtime.dataset_root(id), Some(old_reference));
             }
             release.send(()).unwrap();
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -4679,7 +4752,7 @@ mod prior_manifest_tests {
             let (stats, frontier) = {
                 let owner = child.borrow();
                 let runtime = owner.pool_runtime();
-                assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+                assert_eq!(runtime.dataset_root(id), Some(old_reference));
                 assert!(runtime.filesystem_replacement_source(&before).is_none());
                 (runtime.pool().stats(), runtime.pool().raw_member_next_records())
             };
@@ -4698,7 +4771,7 @@ mod prior_manifest_tests {
                 assert_eq!(runtime.pool().stats().total_read_ops, stats.total_read_ops);
                 assert_eq!(runtime.pool().stats().total_write_ops, stats.total_write_ops);
                 assert_eq!(runtime.pool().raw_member_next_records(), frontier);
-                assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+                assert_eq!(runtime.dataset_root(id), Some(old_reference));
                 assert!(!runtime.publication_requires_reopen());
             }
             assert_eq!(child.read_open_range(inode, 9, 1, offset, len).unwrap().unwrap(), read_expected);
@@ -4707,7 +4780,7 @@ mod prior_manifest_tests {
             primary.detach_filesystem(child).unwrap();
             primary.into_inner().close_mounted().unwrap();
             let fs = open_child_read_only().unwrap();
-            assert_eq!(fs.pool_runtime().dataset_root(id), Some(&old_reference));
+            assert_eq!(fs.pool_runtime().dataset_root(id), Some(old_reference));
             assert_eq!(fs.pool_runtime().load_snapshot_root(snapshot_id).unwrap(), snapshot);
             assert_eq!(fs.read_file("/data").unwrap(), expected);
             drop(fs);
@@ -4741,7 +4814,7 @@ mod prior_manifest_tests {
             assert_eq!(runtime.pool().stats().total_read_ops, before.total_read_ops);
             assert_eq!(runtime.pool().stats().total_write_ops, before.total_write_ops);
             assert_eq!(runtime.pool().raw_member_next_records(), frontier);
-            assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+            assert_eq!(runtime.dataset_root(id), Some(old_reference));
             assert!(!runtime.publication_requires_reopen());
             drop(owner);
             drop(old_read);
@@ -4751,7 +4824,7 @@ mod prior_manifest_tests {
             primary.detach_filesystem(child).unwrap();
             primary.into_inner().close_mounted().unwrap();
             let fs = open_child_read_only().unwrap();
-            assert_eq!(fs.pool_runtime().dataset_root(id), Some(&old_reference));
+            assert_eq!(fs.pool_runtime().dataset_root(id), Some(old_reference));
             assert_eq!(fs.pool_runtime().load_snapshot_root(snapshot_id).unwrap(), snapshot);
             assert_eq!(fs.read_file("/data").unwrap(), expected);
             return;
@@ -4815,7 +4888,7 @@ mod prior_manifest_tests {
                 assert_eq!(pool.stats().total_read_ops, stats.total_read_ops);
                 assert_eq!(pool.stats().total_write_ops, stats.total_write_ops);
                 assert_eq!(pool.raw_member_next_records(), frontier);
-                assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+                assert_eq!(runtime.dataset_root(id), Some(old_reference));
                 assert!(!runtime.publication_requires_reopen());
             }
             assert_eq!(primary.read_open_range(sibling, 10, 1, 0, len).unwrap().unwrap(),
@@ -4825,7 +4898,7 @@ mod prior_manifest_tests {
             primary.detach_filesystem(child).unwrap();
             primary.into_inner().close_mounted().unwrap();
             let fs = open_child_read_only().unwrap();
-            assert_eq!(fs.pool_runtime().dataset_root(id), Some(&old_reference));
+            assert_eq!(fs.pool_runtime().dataset_root(id), Some(old_reference));
             assert_eq!(fs.stat("/data").unwrap(), old_inode);
             assert_eq!(fs.read_file("/data").unwrap(), expected);
             assert_eq!(fs.pool_runtime().load_snapshot_root(snapshot_id).unwrap(), snapshot);
@@ -4863,7 +4936,7 @@ mod prior_manifest_tests {
         {
             let owner = child.borrow();
             let runtime = owner.pool_runtime();
-            assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+            assert_eq!(runtime.dataset_root(id), Some(old_reference));
             assert_eq!(runtime.pool().stats().total_read_ops, before.total_read_ops);
             assert_eq!(runtime.pool().stats().total_write_ops, before.total_write_ops);
         }
@@ -4897,7 +4970,7 @@ mod prior_manifest_tests {
         {
             let owner = child.borrow();
             let runtime = owner.pool_runtime();
-            assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+            assert_eq!(runtime.dataset_root(id), Some(old_reference));
             assert_eq!(runtime.pool().stats().total_read_ops, before.total_read_ops);
             assert_eq!(runtime.pool().stats().total_write_ops, before.total_write_ops);
         }
@@ -4973,7 +5046,7 @@ mod prior_manifest_tests {
                     assert!(!runtime.pool().mutation_requires_reopen());
                     assert!(runtime.pool().detached_member_source().unwrap().is_some());
                 }
-                assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+                assert_eq!(runtime.dataset_root(id), Some(old_reference));
             }
             assert!(!has_view());
             // A fresh handle must not recreate either withdrawn view in the old owner.
@@ -4989,7 +5062,7 @@ mod prior_manifest_tests {
             drop(child);
             drop(primary);
             let fs = open_child_read_only().unwrap();
-            assert_eq!(fs.pool_runtime().dataset_root(id), Some(&staged));
+            assert_eq!(fs.pool_runtime().dataset_root(id), Some(staged));
             assert_eq!(fs.stat("/data").unwrap(), new_inode);
             assert_eq!(fs.read_file("/data").unwrap(), expected);
             assert_eq!(fs.pool_runtime().load_snapshot_root(snapshot_id).unwrap(), snapshot);
@@ -5066,7 +5139,7 @@ mod prior_manifest_tests {
         assert_eq!(inode_bytes(sibling_partition), sibling_credit);
         assert_eq!(commit.writes, 0);
         assert_eq!(commit.data_barriers, 0);
-        assert_eq!(child.borrow().pool_runtime().dataset_root(id), Some(&staged));
+        assert_eq!(child.borrow().pool_runtime().dataset_root(id), Some(staged));
         assert!(child
             .read_open_range(inode, 9, 1, offset, len)
             .unwrap()
@@ -5108,7 +5181,7 @@ mod prior_manifest_tests {
             let mut owner = primary.borrow_mut();
             assert_eq!(
                 owner.pool_runtime().dataset_root(ROOT_DATASET_ID),
-                Some(&sibling_root)
+                Some(sibling_root)
             );
             assert!(owner.filesystem.in_transaction);
             assert!(owner.stat("/pending").is_ok());
@@ -5121,7 +5194,7 @@ mod prior_manifest_tests {
             // named filesystem recovery must reread the inherited chunk.
             let cold = open(RecoveryPolicy::ReadOnly);
             let runtime = cold.pool_runtime();
-            assert_eq!(runtime.dataset_root(id), Some(&staged));
+            assert_eq!(runtime.dataset_root(id), Some(staged));
             assert_eq!(runtime.load_root_reference(staged).unwrap(), encode_root_commit(&next));
             let frontier = runtime.pool().raw_member_next_records();
             drop(cold);
@@ -5148,7 +5221,7 @@ mod prior_manifest_tests {
             assert_eq!(open(RecoveryPolicy::ReadOnly).read_file("/selector-guard").unwrap(), selector_guard);
         }
         assert_eq!(runtime.pool().get(DeviceIoClass::Data, foreground_key).unwrap().as_deref(), Some(&b"foreground guard"[..]));
-        assert_eq!(runtime.dataset_root(id), Some(&staged));
+        assert_eq!(runtime.dataset_root(id), Some(staged));
         assert_eq!(fs.stat("/data").unwrap(), new_inode);
         assert_eq!(fs.read_file("/data").unwrap(), expected);
         assert_eq!(runtime.load_snapshot_root(snapshot_id).unwrap(), snapshot);

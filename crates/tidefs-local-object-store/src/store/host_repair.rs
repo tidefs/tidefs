@@ -51,7 +51,7 @@ impl ReservedRepairBody {
 
     fn install(&self, offer: Offer, image: Image) -> std::result::Result<Image, WriteFailure> {
         let uncertain = |error| WriteFailure { error, unsent: false };
-        if self.host.lost() || !self.host.checkpoint_active() || self.host.installing()
+        if self.host.lost() || !self.host.transactions().checkpoint_active() || self.host.transactions().installing()
             || !self.owner.owns(PhysicalDuty::Repair)
         { return Err(uncertain(invalid())); }
         let mut pending = offer.install(&self.file, self.location.record_offset, image).map_err(|error| {
@@ -103,10 +103,11 @@ impl LocalObjectStore {
         pending: DeadObjectEntry, payload: &[u8],
     ) -> Result<Option<ReservedRepairBody>> {
         let key = target.logical_object_key;
+        self.pool_raw_mutation_allowed.as_ref().ok_or_else(invalid)?.require_host(host)?;
         self.ensure_writable("reserve raw repair body")?;
         self.ensure_pool_raw_mutation_allowed()?;
         Self::ensure_public_pool_key_mutation_allowed(key)?;
-        if host.lost() || !host.checkpoint_active() || host.installing() { return Err(invalid()); }
+        if host.lost() || !host.transactions().checkpoint_active() || host.transactions().installing() { return Err(invalid()); }
         // Unlike a new body, this replacement must have a durable death
         // for its current physical birth. A changed row or target loses
         // the repair; it must not authorize even an ordinary locked put.
@@ -189,7 +190,7 @@ impl LocalObjectStore {
     pub(crate) fn join_repair_body(&mut self, mut work: ReservedRepairBody, payload: &[u8]) -> Result<StoredObject> {
         if !self.pool_raw_mutation_allowed.as_ref().is_some_and(|gate| Arc::ptr_eq(gate, &work.owner))
             || !work.owner.owns(PhysicalDuty::Repair)
-            || work.host.lost() || !work.host.checkpoint_active() || work.host.installing()
+            || work.host.lost() || !work.host.transactions().checkpoint_active() || work.host.transactions().installing()
             || self.current_offset != work.location.record_offset || self.next_sequence != work.location.sequence
             || self.current_segment_id != work.location.segment_id
             || self.index_location(&work.location.key) != Some(work.predecessor)

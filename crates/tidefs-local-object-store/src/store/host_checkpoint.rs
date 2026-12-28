@@ -157,7 +157,28 @@ pub(super) struct AppendExclusion {
     pub(super) births: Range<u64>,
     pub(super) keys: AppendNames,
     pub(super) has_prior_body: bool,
-    posted: AtomicBool,
+    read_phase: std::sync::atomic::AtomicU8,
+}
+
+const APPEND_STAGED: u8 = 0;
+const APPEND_SENDING: u8 = 1;
+const APPEND_POSTED: u8 = 2;
+const APPEND_WITHDRAWN: u8 = 3;
+
+impl AppendExclusion {
+    pub(super) fn readable_at(&self, generation: u64) -> bool {
+        self.generation == generation && self.posted()
+    }
+
+    fn posted(&self) -> bool { self.read_phase.load(Ordering::Acquire) == APPEND_POSTED }
+
+    fn start_send(&self) -> bool {
+        self.read_phase.compare_exchange(APPEND_STAGED, APPEND_SENDING, Ordering::AcqRel, Ordering::Acquire).is_ok()
+    }
+
+    fn confirm_send(&self) { self.read_phase.store(APPEND_POSTED, Ordering::Release); }
+
+    fn withdraw_read(&self) { self.read_phase.store(APPEND_WITHDRAWN, Ordering::Release); }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,10 +195,11 @@ impl EmptyStop {
     }
 }
 
-struct VisiblePut {
+struct StagedPut {
     previous: Option<ObjectLocation>,
+    history_tip: Option<ObjectLocation>,
     next: ObjectLocation,
-    checksum: ObjectDigest,
+    checksum: Option<ObjectDigest>,
 }
 
 struct HostAppend {
@@ -188,7 +210,9 @@ struct HostAppend {
     end: u64,
     next: u64,
     image: Image,
-    visible: Vec<VisiblePut>,
+    puts: Vec<StagedPut>,
+    visible: usize,
+    written: bool,
 }
 
 /// Staging temporarily uses the Store append writer; retain its bounded
@@ -222,7 +246,7 @@ struct HostPendingReclaim {
 
 struct HostFinalReclaim {
     entry: DeadObjectEntry,
-    location: ObjectLocation,
+    put: StagedPut,
     selection: raw_receipt_selection::Selection,
     exclusion: Arc<AppendExclusion>,
     image: Image,
@@ -239,6 +263,26 @@ pub(crate) struct RawHostPrefix {
     held: HeldPrefix,
     exclusion: Arc<AppendExclusion>,
     joined: bool,
+}
+
+/// Weak identity of the *one* posted ordinary append. It grants no
+/// ownership of its address interval, replay window or selector.
+#[derive(Clone, Debug)]
+pub(crate) struct PrefixKey(std::sync::Weak<AppendExclusion>);
+
+/// A checked no-write prefix. It still fences if dropped before its owner
+/// withdraws the staged hold. The Pool checks every member before doing so.
+pub(crate) struct UnwrittenHostPrefix(RawHostPrefix, bool);
+
+impl RawHostPrefix {
+    pub(crate) fn prefix_key(&self) -> PrefixKey { PrefixKey(Arc::downgrade(&self.exclusion)) }
+}
+
+impl LocalObjectStore {
+    pub(crate) fn current_prefix(&self, key: &PrefixKey) -> bool {
+        let Some(posted) = key.0.upgrade() else { return false; };
+        self.host_prefix_exclusion().is_some_and(|active| std::ptr::eq(active, posted.as_ref()))
+    }
 }
 
 fn invalid() -> StoreError {
@@ -269,20 +313,20 @@ impl RawHostCheckpoint {
     pub(crate) fn post(&self, barrier: Barrier, offer: Offer, path: &Path) -> Result<Pending> {
         if self.prior_body.as_ref().is_some_and(|prior| !prior.bound()) { return Err(invalid()); }
         let pending = self.append.post(barrier, offer, path)?;
-        self.exclusion.posted.store(true, Ordering::Release);
+        self.exclusion.confirm_send();
         Ok(pending)
     }
 }
 
 impl Drop for RawHostCheckpoint {
-    fn drop(&mut self) { self.exclusion.posted.store(false, Ordering::Release); }
+    fn drop(&mut self) { self.exclusion.withdraw_read(); }
 }
 
 impl RawHostPrefix {
     pub(crate) fn post(&self, offer: Offer, path: &Path) -> Result<Pending> {
         let result = (|| {
             if !self.owner.host_selecting() || !self.owner.allows_mutation()
-                || self.exclusion.posted.swap(true, Ordering::AcqRel)
+                || !self.exclusion.start_send()
             {
                 return Err(invalid());
             }
@@ -296,7 +340,9 @@ impl RawHostPrefix {
             // predecessor/successor checks in this same provider turn.
             let barrier = Barrier::prepare(&before, &[], &witnesses)
                 .map_err(|error| io_error("seal protected raw prefix", path, error))?;
-            self.append.post(barrier, offer, path)
+            let pending = self.append.post(barrier, offer, path)?;
+            self.exclusion.confirm_send();
+            Ok(pending)
         })();
         if result.is_err() { self.owner.fence_transition(); }
         result
@@ -305,7 +351,7 @@ impl RawHostPrefix {
     pub(crate) fn post_derivative(&self, offer: Offer, path: &Path, full: bool) -> Result<Pending> {
         let result = (|| {
             if !self.owner.host_selecting() || !self.owner.allows_mutation()
-                || self.exclusion.posted.swap(true, Ordering::AcqRel) || self.append.visible.len() != 1
+                || self.append.visible != 1 || !self.exclusion.start_send()
             { return Err(invalid()); }
             let span = self.append.span;
             let selected = span.selector().encode(span.identity());
@@ -315,7 +361,9 @@ impl RawHostPrefix {
             let barrier = Barrier::derivative(raw_receipt_wire::OFFSETS, &receipt,
                 self.append.start, &witnesses, full)
                 .map_err(|error| io_error("seal protected derivative append", path, error))?;
-            self.append.post(barrier, offer, path)
+            let pending = self.append.post(barrier, offer, path)?;
+            self.exclusion.confirm_send();
+            Ok(pending)
         })();
         if result.is_err() { self.owner.fence_transition(); }
         result
@@ -325,13 +373,14 @@ impl RawHostPrefix {
 
 impl Drop for RawHostPrefix {
     fn drop(&mut self) {
+        self.exclusion.withdraw_read();
         if !self.joined { self.owner.fence_transition(); }
     }
 }
 
 impl LocalObjectStore {
-    /// Only detached *placement* may use this exception. A fresh key and a
-    /// disjoint paid range/births are still required at the reservation.
+    /// A private quote may match this identity. Only detached placement
+    /// may reserve against it, with fresh keys and a disjoint paid range.
     pub(super) fn host_prefix_exclusion(&self) -> Option<&AppendExclusion> {
         let hold = self.hosted_prefix_hold.as_deref()?;
         (self.hosted_checkpoint_hold.is_none()
@@ -342,7 +391,7 @@ impl LocalObjectStore {
     fn host_append_exclusion_current(&self, hold: &AppendExclusion, frontier: (u64, u64)) -> bool {
         let Some(gate) = &self.pool_raw_mutation_allowed else { return false; };
         let Some(span) = self.raw_span else { return false; };
-        gate.host_selecting() && gate.allows_mutation() && hold.posted.load(Ordering::Acquire)
+        gate.host_selecting() && gate.allows_mutation() && hold.posted()
             && self.prepublication_tail_verification_deferred && self.prepublication_append_start.is_none()
             && self.prepublication_append_bytes.is_empty() && !self.prepublication_checksums_dirty
             && self.funded_prefix_end.is_none() && self.prepared_receipt_activation.is_none()
@@ -550,8 +599,9 @@ impl LocalObjectStore {
             span: append.span, receipt_selection: selection, generation: append.generation,
             replay: start..append.end + RECORD_HEADER_LEN_U64,
             births: first..append.next, keys,
-            has_prior_body: false, posted: AtomicBool::new(false),
+            has_prior_body: false, read_phase: APPEND_STAGED.into(),
         });
+        if let Some(reader) = &self.hosted_read_file { reader.announce(&exclusion); }
         self.hosted_prefix_hold = Some(Arc::clone(&exclusion));
         Ok(RawHostPrefix { owner, append, held, exclusion, joined: false })
     }
@@ -564,20 +614,13 @@ impl LocalObjectStore {
         }
         let result = (|| {
             self.recheck_host_prefix(&job, true)?;
+            self.withdraw_hosted_append_read(&job.exclusion);
             self.current_offset = job.append.end;
             self.next_sequence = job.append.next;
             self.segment_write_count = job.held.next_write_count;
             self.enospc_bytes_written = job.held.next_fault_bytes;
             self.segment_record_digests.append(&mut job.held.digests);
-            for put in &job.append.visible {
-                let at = put.next;
-                self.index_receipt_bound_physical_lifetime(ReceiptBoundPhysicalLifetime::from_location(at.key, at))?;
-                self.history.write().unwrap().entry(at.key).or_default().push(at);
-                if !is_public_scan_internal_key(at.key) && !is_strict_pool_authority_key(at.key) {
-                    self.reclaim_consumer.live_counts_mut().apply_delta(at.segment_id, 1);
-                    self.record_test_current_dataset_write(at.payload_len);
-                }
-            }
+            self.join_written_host_append(&mut job.append)?;
             self.last_replicated_write = Some(crate::ReplicatedWriteResult::committed(0, self.replica_quorum()));
             self.publish_host_append(&job.append);
             self.hosted_prefix_hold = None;
@@ -588,34 +631,44 @@ impl LocalObjectStore {
         result
     }
 
-    /// Only after the original Pending reports its terminal zero-effect
-    /// refusal. An ENOSPC from any other phase is not cancellation authority.
-    pub(crate) fn cancel_unwritten_host_prefix(&mut self, mut job: RawHostPrefix) -> Result<()> {
+    /// A posted leg requires its own terminal no-write witness. An unposted
+    /// mirror mate must still be in the original staged state, not sending.
+    pub(crate) fn verify_unwritten_host_prefix(&mut self, job: RawHostPrefix, terminal: Option<&Pending>)
+        -> Result<UnwrittenHostPrefix>
+    {
         use std::os::unix::fs::MetadataExt;
-        if !self.pool_raw_mutation_allowed.as_ref().is_some_and(|gate| Arc::ptr_eq(gate, &job.owner)) {
-            return Err(invalid());
+        match terminal {
+            Some(pending) if pending.terminal() && pending.refused_prefix() => {
+                job.owner.require_host(pending.issuing_host())?;
+            }
+            None if job.exclusion.read_phase.load(Ordering::Acquire) == APPEND_STAGED => (),
+            _ => return Err(invalid()),
         }
-        let result = (|| {
-            self.recheck_host_prefix(&job, true)?;
-            let member = |file: &File| file.metadata()
-                .map_err(|error| io_error("recheck unwritten prefix member", &self.root, error));
-            let live = member(&self.current_file)?;
-            let held = member(&job.append.file)?;
-            if !live.is_file() || !held.is_file()
-                || (live.dev(), live.ino(), live.rdev()) != (held.dev(), held.ino(), held.rdev())
-            { return Err(invalid()); }
-            job.append.span.verify_settled_selectors(&self.current_file, &self.root)?;
-            self.verify_raw_receipt_selector()?;
-            self.verify_block_device_tail_terminator_with_read(job.append.start, RawPositionedIo::SingleAttempt)?;
-            // The staged counters and history never escaped this ticket.
-            // Merely release the deferred hold; do not write a terminator.
-            self.prepublication_tail_verification_deferred = false;
-            self.hosted_prefix_hold = None;
-            job.joined = true;
-            Ok(())
-        })();
-        if result.is_err() { self.fence_raw_checkpoint_predecessor(); }
-        result
+        self.recheck_host_prefix(&job, terminal.is_some())?;
+        let member = |file: &File| file.metadata()
+            .map_err(|error| io_error("recheck unwritten prefix member", &self.root, error));
+        let live = member(&self.current_file)?;
+        let held = member(&job.append.file)?;
+        if !live.is_file() || !held.is_file()
+            || (live.dev(), live.ino(), live.rdev()) != (held.dev(), held.ino(), held.rdev())
+        { return Err(invalid()); }
+        job.append.span.verify_settled_selectors(&self.current_file, &self.root)?;
+        self.verify_raw_receipt_selector()?;
+        self.verify_block_device_tail_terminator_with_read(job.append.start, RawPositionedIo::SingleAttempt)?;
+        Ok(UnwrittenHostPrefix(job, terminal.is_some()))
+    }
+
+    pub(crate) fn release_unwritten_host_prefix(&mut self, UnwrittenHostPrefix(mut job, was_posted): UnwrittenHostPrefix)
+        -> Result<()>
+    {
+        self.recheck_host_prefix(&job, was_posted)?;
+        // The staged counters and history never escaped this ticket.
+        // Merely release the deferred hold; do not write a terminator.
+        self.withdraw_hosted_append_read(&job.exclusion);
+        self.prepublication_tail_verification_deferred = false;
+        self.hosted_prefix_hold = None;
+        job.joined = true;
+        Ok(())
     }
 
     /// Validate the still-hidden grant without reading media or joining it.
@@ -624,15 +677,16 @@ impl LocalObjectStore {
     pub(crate) fn recheck_host_prefix(&self, job: &RawHostPrefix, posted: bool) -> Result<()> {
         if !self.pool_raw_mutation_allowed.as_ref().is_some_and(|gate| Arc::ptr_eq(gate, &job.owner))
             || !self.hosted_prefix_hold.as_ref().is_some_and(|hold| Arc::ptr_eq(hold, &job.exclusion))
-            || job.exclusion.posted.load(Ordering::Acquire) != posted || !job.owner.host_selecting()
+            || job.exclusion.posted() != posted || !job.owner.host_selecting()
             || !job.owner.allows_mutation() || self.raw_receipt_selection != Some(job.exclusion.receipt_selection)
             || self.segment_record_digests.len() != job.held.prior_digest_count
             || self.segment_write_count != job.held.prior_write_count
             || self.enospc_bytes_written != job.held.prior_fault_bytes
             || self.prepublication_io_admitted != job.held.prior_io_admitted
             || self.prepublication_checksums_dirty
-            || job.append.visible.iter().any(|put| {
+            || job.append.puts.iter().any(|put| {
                 put.previous.is_some()
+                    || put.history_tip.is_some()
                     || put.next.segment_id != self.current_segment_id
                     || self.raw_bodies.contains_key(put.next.key)
                     || self.receipt_bound_physical_lifetimes.contains_key(
@@ -732,7 +786,7 @@ impl LocalObjectStore {
         }
         let expected = AppendRecords { pairs: rows, names: &keys, tail };
         let end = start.checked_add(bytes).and_then(|end| end.checked_add(RECORD_HEADER_LEN_U64)).ok_or_else(invalid)?;
-        if expected.exact_bytes() != Some(bytes) || prior_body.as_ref().is_some_and(|prior| {
+        if !keys.unique() || expected.exact_bytes() != Some(bytes) || prior_body.as_ref().is_some_and(|prior| {
             !self.raw_prior_body_disjoint(prior, false, start..end, first, &keys)
         }) { return Err(invalid()); }
         span.verify_settled_selectors(&self.current_file, &self.root)?;
@@ -747,11 +801,13 @@ impl LocalObjectStore {
         let exclusion = Arc::new(AppendExclusion {
             span: append.span, receipt_selection: selection, generation: append.generation,
             replay: start..end, births: first..append.next, keys, has_prior_body: prior_body.is_some(),
-            posted: AtomicBool::new(false),
+            read_phase: APPEND_STAGED.into(),
         });
+        if let Some(reader) = &self.hosted_read_file { reader.announce(&exclusion); }
         self.hosted_checkpoint_hold = Some(Arc::clone(&exclusion));
         let reclaim = reclaim.map(|entry| {
-            let location = self.index_location(&dead_object_reclaim_entry_state_key(entry.object_id)).ok_or_else(invalid)?;
+            let location = append.puts.last().map(|put| put.next)
+                .filter(|location| location.key == dead_object_reclaim_entry_state_key(entry.object_id)).ok_or_else(invalid)?;
             Ok::<_, StoreError>(HostPendingReclaim { entry, location, sealed: false })
         }).transpose()?;
         Ok(RawHostCheckpoint { append, receipt, witness, exclusion, prior_body, reclaim, handoff: None })
@@ -778,16 +834,15 @@ impl LocalObjectStore {
             for (i, (key, payload)) in expected.iter().enumerate() {
                 if receipt_index == Some(i) {
                     let birth = self.stage_raw_canonical_receipt(payload)?;
-                    let tail = self.prepared_witness_tail(birth, payload.len())?;
                     let suffix = reclaim.map(|entry| self.dead_object_reclaim_entry_record_bytes(entry)).transpose()?.unwrap_or(0);
-                    if birth != first + i as u64 || tail.checked_add(suffix) != Some(end) {
+                    if birth != first + i as u64 || self.current_offset.checked_add(suffix) != Some(end) {
                         return Err(invalid());
                     }
                 } else if let Some(entry) = reclaim.filter(|_| i + 1 == expected.len()) {
                     let (upserts, removals) = self.prepare_dead_object_reclaim_queue_authority(None)?.ok_or_else(invalid)?;
                     if upserts.as_slice() != [entry] || !removals.is_empty() { return Err(invalid()); }
                 } else {
-                    self.append_host_checkpoint_object(key, payload, canonical.is_none())?;
+                    self.append_host_checkpoint_object(key, payload)?;
                 }
             }
             if self.current_offset != end || self.next_sequence != next
@@ -819,13 +874,13 @@ impl LocalObjectStore {
                 let witness = raw_receipt_selection::WrittenWitness::plan_hosted(selection, birth)?;
                 Some((receipt, witness))
             } else { None };
+            let visible = receipt_index.unwrap_or(expected.len());
             let domain = DomainTag::ReadVerify.derive_key();
-            let count = receipt_index.unwrap_or(expected.len());
-            let visible = expected.iter().take(count).zip(&checked).map(|((key, payload), record)| {
-                VisiblePut { previous: self.index_location(&key), next: record.location,
-                    checksum: ObjectDigest::compute(payload, &domain) }
+            let puts = expected.iter().zip(&checked).enumerate().map(|(i, ((_, payload), record))| {
+                let checksum = (receipt_index != Some(i)).then(|| ObjectDigest::compute(payload, &domain));
+                self.staged_host_put(record.location, checksum)
             }).collect();
-            Ok((HostAppend { file, span, generation, start, end, next, image, visible }, prepared))
+            Ok((HostAppend { file, span, generation, start, end, next, image, puts, visible, written: false }, prepared))
         })();
         self.funded_prefix_end = None;
         self.prepublication_append_start = None;
@@ -833,11 +888,10 @@ impl LocalObjectStore {
         staged
     }
 
-    fn append_host_checkpoint_object(&mut self, key: ObjectKey, payload: &[u8], prefix: bool) -> Result<()> {
+    fn append_host_checkpoint_object(&mut self, key: ObjectKey, payload: &[u8]) -> Result<()> {
         let effective = self.prepare_payload_with_fault_injection(payload)?;
         if effective.as_ref() != payload { return Err(invalid()); }
-        let stage = if prefix { PutReplication::StageHostedPrefix } else { PutReplication::StageHostedCheckpoint };
-        self.put_inner(key, payload, 0, !is_strict_pool_authority_key(key), stage, Some(checksum64(payload)))?;
+        self.put_inner(key, payload, 0, !is_strict_pool_authority_key(key), PutReplication::Ordinary, Some(checksum64(payload)))?;
         Ok(())
     }
 
@@ -867,14 +921,12 @@ impl LocalObjectStore {
                 Some(reclaim) if !reclaim.sealed => !self.host_pending_root_reclaim_staged(reclaim.entry)?,
                 _ => self.dead_object_reclaim_queue_dirty || self.dead_object_reclaim_pending_upsert_record_bytes != 0,
             }
-            || reclaim.is_some_and(|row| self.index_location(&row.location.key) != Some(row.location)
-                || self.version_locations(row.location.key).last() != Some(&row.location)
+            || reclaim.is_some_and(|row| row.sealed != job.written
                 || (row.sealed && (self.dead_object_reclaim_queue.entry(&row.entry.object_id) != Some(row.entry)
                     || self.durable_dead_object_reclaim_queue.entry(&row.entry.object_id) != Some(row.entry))))
-            || job.visible.iter().any(|put| {
-                let same_index = self.index_location(&put.next.key) == put.previous;
-                let history = self.version_locations(put.next.key);
-                !same_index || if held_first.is_some() { !history.is_empty() } else { history.last() != Some(&put.next) }
+            || job.puts.iter().any(|put| {
+                let queue_visible = job.written && reclaim.is_some_and(|row| row.location == put.next);
+                !self.host_put_current(put, job.written, queue_visible)
             })
         {
             return Err(invalid());
@@ -885,10 +937,9 @@ impl LocalObjectStore {
     pub(crate) fn recheck_host_checkpoint(&self, job: &RawHostCheckpoint, posted: bool) -> Result<()> {
         self.recheck_host_append(&job.append, None, job.reclaim.as_ref())?;
         if !self.hosted_checkpoint_hold.as_ref().is_some_and(|hold| Arc::ptr_eq(hold, &job.exclusion))
-            || job.exclusion.posted.load(Ordering::Acquire) != posted
+            || job.exclusion.posted() != posted
             || !self.pool_raw_mutation_allowed.as_ref().is_some_and(|gate| gate.allows_mutation() && gate.host_selecting())
             || !self.raw_receipt_selection.is_some_and(|choice| job.witness.hosted_matches(choice))
-            || self.version_locations(job.receipt.key).last() != Some(&job.receipt)
             || !self.host_checkpoint_prior_body_current(job)
         {
             return Err(invalid());
@@ -907,19 +958,49 @@ impl LocalObjectStore {
     /// Only after the original prepare Done has verified the full image.
     /// Use the ordinary durable-queue join and reread the exact local row.
     pub(crate) fn finish_host_checkpoint_prepare(&mut self, job: &mut RawHostCheckpoint) -> Result<()> {
+        self.join_written_host_append(&mut job.append)?;
         if let Some(reclaim) = &mut job.reclaim {
             if reclaim.sealed || !self.host_pending_root_reclaim_staged(reclaim.entry)? { return Err(invalid()); }
+            let put = job.append.puts.last().filter(|put| put.next == reclaim.location).ok_or_else(invalid)?;
+            self.select_host_put(put);
             self.finish_dead_object_reclaim_queue_authority(&[reclaim.entry], &[])?;
             reclaim.sealed = true;
         }
         Ok(())
     }
 
+    fn staged_host_put(&self, next: ObjectLocation, checksum: Option<ObjectDigest>) -> StagedPut {
+        StagedPut { previous: self.index_location(&next.key), history_tip: self.history.read().unwrap()
+            .get(&next.key).and_then(|rows| rows.last()).copied(), next, checksum }
+    }
+
+    fn host_put_current(&self, put: &StagedPut, written: bool, selected: bool) -> bool {
+        let visible = if selected { Some(put.next) } else { put.previous };
+        let history = if written { Some(put.next) } else { put.history_tip };
+        self.index_location(&put.next.key) == visible
+            && self.history.read().unwrap().get(&put.next.key).and_then(|rows| rows.last()).copied()
+                == history
+    }
+
+    fn join_written_host_put(&mut self, put: &StagedPut) -> Result<()> {
+        self.record_written_store_put(put.next, ReceiptBoundPhysicalLifetime::from_location(put.next.key, put.next))
+    }
+
+    fn join_written_host_append(&mut self, job: &mut HostAppend) -> Result<()> {
+        if job.written || job.puts.iter().any(|put| !self.host_put_current(put, false, false)) { return Err(invalid()); }
+        for put in &job.puts { self.join_written_host_put(put)?; }
+        job.written = true;
+        Ok(())
+    }
+
+    fn select_host_put(&mut self, put: &StagedPut) {
+        self.account_store_put(put.next, !is_strict_pool_authority_key(put.next.key), false);
+        self.set_index_location(put.next.key, put.next);
+        if let Some(checksum) = put.checksum { self.checksums.insert(put.next.key, checksum); }
+    }
+
     fn publish_host_append(&mut self, job: &HostAppend) {
-        for put in &job.visible {
-            self.set_index_location(put.next.key, put.next);
-            self.checksums.insert(put.next.key, put.checksum);
-        }
+        for put in &job.puts[..job.visible] { self.select_host_put(put); }
         self.prepublication_tail_verification_deferred = false;
         self.prepublication_checksums_dirty = false;
     }
@@ -987,22 +1068,25 @@ impl LocalObjectStore {
                 || self.current_offset != end || self.prepublication_tail_offset(start) != Some(end)
             { return Err(invalid()); }
             let image = self.host_frames.take().ok_or_else(invalid)?.seal(&self.root)?;
-            let location = self.index_location(&pending.location.key).ok_or_else(invalid)?;
             let checked = self.index_prepublication_batch_readback(start, &image, RecordKind::Put, false)?;
-            if checked.len() != 1 || checked[0].location != location || location.sequence != job.append.next
-                || checked[0].raw_window_epoch != span.epoch() || checked[0].compression_algorithm != 0
-                || image.get(checked[0].payload_start..checked[0].payload_end)
-                    != Some(Self::encode_dead_object_reclaim_entry_state(entry).as_slice())
+            let [record] = checked.as_slice() else { return Err(invalid()); };
+            let location = record.location;
+            let payload = Self::encode_dead_object_reclaim_entry_state(entry);
+            if location.key != pending.location.key || location.sequence != job.append.next
+                || record.raw_window_epoch != span.epoch() || record.compression_algorithm != 0
+                || image.get(record.payload_start..record.payload_end) != Some(payload.as_slice())
             { return Err(invalid()); }
+            let checksum = ObjectDigest::compute(&payload, &DomainTag::ReadVerify.derive_key());
+            let put = self.staged_host_put(location, Some(checksum));
             let mut keys = AppendNames::with_capacity(1);
             keys.push(location.key);
             let exclusion = Arc::new(AppendExclusion {
                 span, receipt_selection: selection, generation: job.append.generation,
                 replay: start..stop_end, births: job.append.next..next, keys, has_prior_body: false,
                 // This hold is not a disjoint-placement offer.
-                posted: AtomicBool::new(false),
+                read_phase: APPEND_STAGED.into(),
             });
-            Ok(HostFinalReclaim { entry, location, selection, exclusion, image, barrier: Some(barrier), joined: false })
+            Ok(HostFinalReclaim { entry, put, selection, exclusion, image, barrier: Some(barrier), joined: false })
         })();
         self.funded_prefix_end = None;
         self.prepublication_append_start = None;
@@ -1016,7 +1100,7 @@ impl LocalObjectStore {
     pub(crate) fn recheck_host_checkpoint_handoff(&self, job: &RawHostCheckpoint, posted: bool, joined: bool) -> Result<()> {
         let pending = job.reclaim.as_ref().filter(|row| row.sealed).ok_or_else(invalid)?;
         let final_row = job.handoff.as_ref().ok_or_else(invalid)?;
-        let location = final_row.location;
+        let location = final_row.put.next;
         let end = location.record_offset.checked_add(Self::checked_record_total_len_u64(location.payload_len)).ok_or_else(invalid)?;
         let span = self.raw_span.filter(|span| host_span_matches(*span, job.append.span)).ok_or_else(invalid)?;
         let durable = if joined { final_row.entry } else { pending.entry };
@@ -1033,8 +1117,7 @@ impl LocalObjectStore {
             || self.reclaim_receipts_dirty || self.snapshot_extent_pin_set_dirty
             || self.durable_dead_object_reclaim_queue.entry(&pending.entry.object_id) != Some(durable)
             || self.dead_object_reclaim_queue.entry(&pending.entry.object_id) != Some(final_row.entry)
-            || self.index_location(&location.key) != Some(location)
-            || self.version_locations(location.key).last() != Some(&location)
+            || !self.host_put_current(&final_row.put, joined, joined)
             || self.dead_object_reclaim_queue_dirty == joined || !self.dead_object_reclaim_pending_removals.is_empty()
             || (!joined && (self.dead_object_reclaim_pending_upserts.len() != 1
                 || self.dead_object_reclaim_pending_upserts.get(&pending.entry.object_id) != Some(&final_row.entry)
@@ -1051,6 +1134,8 @@ impl LocalObjectStore {
     pub(crate) fn finish_host_checkpoint_handoff(&mut self, job: &mut RawHostCheckpoint) -> Result<()> {
         self.recheck_host_checkpoint_handoff(job, true, false)?;
         let final_row = job.handoff.as_mut().ok_or_else(invalid)?;
+        self.join_written_host_put(&final_row.put)?;
+        self.select_host_put(&final_row.put);
         self.finish_dead_object_reclaim_queue_authority(&[final_row.entry], &[])?;
         self.prepublication_tail_verification_deferred = false;
         self.prepublication_checksums_dirty = false;
@@ -1065,10 +1150,12 @@ impl LocalObjectStore {
     pub(crate) fn finish_host_checkpoint(&mut self, job: &RawHostCheckpoint) -> Result<()> {
         if !self.hosted_checkpoint_hold.as_ref().is_some_and(|hold| Arc::ptr_eq(hold, &job.exclusion))
             || !self.host_checkpoint_prior_body_current(job)
+            || !job.append.written
             || job.reclaim.as_ref().is_some_and(|row| !row.sealed)
         {
             return Err(invalid());
         }
+        self.withdraw_hosted_append_read(&job.exclusion);
         job.witness.accept_hosted(self.raw_receipt_selection.as_mut().ok_or_else(invalid)?)?;
         self.publish_host_append(&job.append);
         self.set_index_location(job.receipt.key, job.receipt);
@@ -1078,6 +1165,11 @@ impl LocalObjectStore {
         }
         self.hosted_checkpoint_hold = None;
         Ok(())
+    }
+
+    fn withdraw_hosted_append_read(&self, hold: &Arc<AppendExclusion>) {
+        hold.withdraw_read();
+        if let Some(reader) = &self.hosted_read_file { reader.withdraw(hold); }
     }
 }
 
@@ -1090,6 +1182,57 @@ fn host_span_matches(current: raw_span::Active, held: raw_span::Active) -> bool 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_member_observes_draft_join_and_the_exact_parked_cut() {
+        use super::super::block_device_open_tests::{block_options, block_test_identity};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("member.img");
+        File::create(&path).unwrap().set_len(64 << 20).unwrap();
+        let id = block_test_identity();
+        LocalObjectStore::initialize_block_device_bootstrap(&path, id).unwrap();
+        let mut store = LocalObjectStore::open_block_device_writable_existing(&path, block_options(16 << 20), id).unwrap();
+        let gate = Arc::new(RawMutationGate::new(true));
+        store.install_pool_raw_mutation_guard(Arc::clone(&gate));
+        let cached = store.raw_read_source().unwrap().unwrap();
+        let key = ObjectKey::from_name(b"member-cut body");
+        let copy = crate::pool::placement_receipt_object_key(key);
+        store.begin_prepublication_append_batch();
+        for (key, payload) in [(key, b"body".as_slice()), (copy, b"receipt".as_slice())] {
+            store.put_prepublication_pool_internal_with_checksum(key, payload, checksum64(payload)).unwrap();
+        }
+        assert!(store.location_of(copy).is_some());
+        assert!(!store.hosted_read_slots_available());
+        assert!(matches!(cached.hosted_pair(key, copy).unwrap(), HostedPair::Pending));
+        store.finish_prepublication_append_batch().unwrap();
+        assert!(store.hosted_read_slots_available());
+        let pair = (store.location_of(key).unwrap(), store.location_of(copy).unwrap());
+        assert!(matches!(cached.hosted_pair(key, copy).unwrap(), HostedPair::Current(found) if found == pair));
+        let hold = Arc::new(AppendExclusion {
+            span: store.raw_span.unwrap(), receipt_selection: store.raw_receipt_selection.unwrap(),
+            generation: cached.expected, replay: store.current_offset..store.current_offset + RECORD_HEADER_LEN_U64,
+            births: store.next_sequence..store.next_sequence + 1, keys: AppendNames::with_capacity(0),
+            has_prior_body: false, read_phase: APPEND_STAGED.into(),
+        });
+        store.hosted_read_file.as_ref().unwrap().announce(&hold);
+        assert!(gate.begin_host_selection());
+        // A second mirror member can have an announced but unposted hold.
+        assert!(matches!(cached.hosted_pair(key, copy).unwrap(), HostedPair::Pending));
+        assert!(hold.start_send());
+        assert!(matches!(cached.hosted_pair(key, copy).unwrap(), HostedPair::Pending));
+        hold.confirm_send();
+        assert!(matches!(cached.hosted_pair(key, copy).unwrap(), HostedPair::Current(found) if found == pair));
+        store.retired_raw_births.write().unwrap().insert(pair.0.sequence);
+        assert!(matches!(cached.hosted_pair(key, copy).unwrap(), HostedPair::Excluded));
+        store.retired_raw_births.write().unwrap().remove(&pair.0.sequence);
+        store.withdraw_hosted_append_read(&hold);
+        assert!(!hold.readable_at(cached.expected));
+        assert!(!store.hosted_read_slots_available());
+        assert!(matches!(cached.hosted_pair(key, copy).unwrap(), HostedPair::Pending));
+        gate.finish_host_selection();
+        assert!(store.hosted_read_slots_available());
+        assert!(matches!(cached.hosted_pair(key, copy).unwrap(), HostedPair::Current(found) if found == pair));
+    }
 
     #[test]
     fn prefix_names_keep_wire_order_and_exclude_reserved_tail_without_emitting_it() {

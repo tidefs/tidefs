@@ -17,7 +17,7 @@ struct Attr {
     time: PosixTimeRecord,
     inode_dirty: bool,
     dir_dirty: bool,
-    inode_tracked: bool,
+    work: Option<crate::writeback::InodeWork>,
     dir_tracked: bool,
     inode_captured: bool,
     dir_captured: bool,
@@ -30,7 +30,7 @@ impl Attr {
         Some(Self { id, size: record.size, nlink: record.nlink, version: record.metadata_version,
             data: record.data_version, subtree: record.subtree_rev, dir: record.dir_rev,
             time: record.posix_time, inode_dirty: fs.state.dirty_inodes.contains(&id),
-            dir_dirty: fs.state.dirty_dirs.contains(&id), inode_tracked: fs.dirty_set.dirty_inodes.contains(&id),
+            dir_dirty: fs.state.dirty_dirs.contains(&id), work: fs.dirty_set.dirty_inodes.get(&id).copied(),
             dir_tracked: fs.dirty_set.dirty_dirs.contains(&id),
             inode_captured: delta.is_some_and(|delta| delta.old_inodes.contains_key(&id)),
             dir_captured: delta.is_some_and(|delta| delta.old_directories.contains_key(&id)),
@@ -57,7 +57,8 @@ impl Attr {
         if self.inode_dirty { fs.state.dirty_inodes.insert(id); }
         else { fs.state.dirty_inodes.remove(&id); }
         if !self.dir_dirty { fs.state.dirty_dirs.remove(&id); }
-        if !self.inode_tracked { fs.dirty_set.dirty_inodes.remove(&id); }
+        if let Some(row) = self.work { fs.dirty_set.dirty_inodes.insert(id, row); }
+        else { fs.dirty_set.dirty_inodes.remove(&id); }
         if !self.dir_tracked { fs.dirty_set.dirty_dirs.remove(&id); }
         let delta = fs.mutation_delta.as_mut()?;
         if !self.inode_captured { delta.old_inodes.remove(&id); }

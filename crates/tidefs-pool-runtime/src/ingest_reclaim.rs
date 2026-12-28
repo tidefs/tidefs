@@ -205,7 +205,7 @@ fn verify(
             "ingest retirement does not name the selected filesystem root",
         )
     };
-    let selected = *root
+    let selected = root
         .dataset_roots
         .get(&binding.dataset)
         .ok_or_else(invalid)?;

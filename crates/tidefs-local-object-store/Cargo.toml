@@ -58,6 +58,7 @@ tidefs-pool-scan = { workspace = true }
 default = []
 root-sync-fault = []
 ingest-test-fixture = []
+host-claim-fixture = []
 cluster-import = ["dep:tidefs-cluster"]
 distributed-repair = [
     "cluster-import",

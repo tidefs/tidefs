@@ -6,7 +6,7 @@
 //! containing the inode's dirty data has been committed and the journal
 //! record is durable.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex};
 
 use crate::types::{CommitGroupError, CommitGroupId};
@@ -15,62 +15,67 @@ use crate::types::{CommitGroupError, CommitGroupId};
 // SyncBarrier
 // ---------------------------------------------------------------------------
 
-/// A lightweight notification primitive for one waiter.
-///
-/// When multiple waiters need to be woken (e.g., syncfs wakes all fsync
-/// waiters), we broadcast through a shared `SyncGate`.
+/// One completion cell per observed obligation, shared by every waiter.
 #[derive(Clone, Debug)]
 pub struct SyncBarrier {
-    inner: Arc<(Mutex<bool>, Condvar)>,
+    inner: Arc<(Mutex<Option<bool>>, Condvar)>,
 }
 
 impl SyncBarrier {
     fn new() -> Self {
-        Self {
-            inner: Arc::new((Mutex::new(false), Condvar::new())),
-        }
+        Self { inner: Arc::new((Mutex::new(None), Condvar::new())) }
     }
 
-    /// Block until `signal()` is called.
-    fn wait(&self) {
-        let (lock, cvar) = &*self.inner;
-        let mut done = lock.lock().unwrap();
-        while !*done {
-            done = cvar.wait(done).unwrap();
-        }
+    /// Observe termination without consuming the registration. A failed
+    /// obligation is terminal too; only `wait` distinguishes the result.
+    #[must_use]
+    pub fn is_finished(&self) -> bool {
+        self.inner.0.lock().unwrap().is_some()
     }
 
-    /// Wake the waiting thread.
-    fn signal(&self) {
-        let (lock, cvar) = &*self.inner;
-        let mut done = lock.lock().unwrap();
-        *done = true;
-        cvar.notify_all();
+    /// Wait for this registration, including an explicit rollback error.
+    ///
+    /// # Errors
+    /// Returns an I/O error for a discarded or fenced image.
+    pub fn wait(&self) -> Result<(), CommitGroupError> {
+        let (lock, wake) = &*self.inner;
+        let mut outcome = lock.lock().unwrap();
+        while outcome.is_none() {
+            outcome = wake.wait(outcome).unwrap();
+        }
+        if *outcome == Some(true) { Ok(()) } else { Err(CommitGroupError::Io(std::io::ErrorKind::Other)) }
+    }
+
+    fn finish(self, success: bool) {
+        let (lock, wake) = &*self.inner;
+        *lock.lock().unwrap() = Some(success);
+        wake.notify_all();
     }
 }
 
-// ---------------------------------------------------------------------------
-// InodeSyncState
-// ---------------------------------------------------------------------------
-
-/// Tracks sync state for a single inode: what commit_group it last dirtied in
-/// and a barrier to wait on.
-#[derive(Clone, Debug)]
-struct InodeSyncState {
-    /// The commit_group in which this inode was last dirtied.
-    dirty_commit_group: CommitGroupId,
-    /// Barrier to signal when the commit_group commits.
-    barrier: SyncBarrier,
+/// The inode obligation ends at verified commit. A global wait also
+/// needs the carrier sync covering that commit. Re-dirtying a selecting
+/// inode creates another row in the open group, never another waiter slot
+/// in place of its selecting predecessor.
+#[derive(Debug, Default)]
+struct Obligations {
+    inodes: BTreeMap<u64, Option<SyncBarrier>>,
+    global: Option<SyncBarrier>,
 }
 
-// ---------------------------------------------------------------------------
-// SyncGate
-// ---------------------------------------------------------------------------
+impl Obligations {
+    fn resolve_inodes(&mut self, success: bool) {
+        for barrier in std::mem::take(&mut self.inodes).into_values().flatten() {
+            barrier.finish(success);
+        }
+    }
 
-/// A shared coordination point for commit_group → fsync notification.
-///
-/// When a commit_group commits, `SyncGate` wakes all fsync waiters whose inodes
-/// were dirtied in that commit_group and advances the durable commit_group pointer.
+    fn resolve(self, success: bool) {
+        if let Some(barrier) = self.global { barrier.finish(success); }
+    }
+}
+
+/// A shared coordination point for commit group and sync notification.
 #[derive(Clone, Debug, Default)]
 pub struct SyncGate {
     inner: Arc<Mutex<SyncGateInner>>,
@@ -78,14 +83,38 @@ pub struct SyncGate {
 
 #[derive(Debug, Default)]
 struct SyncGateInner {
-    /// Durable commit_group id — the highest commit_group known to be committed.
     durable_commit_group: CommitGroupId,
-    /// Per-inode sync state: ino → InodeSyncState.
-    inode_states: BTreeMap<u64, InodeSyncState>,
-    /// Completed commit_groups waiting for syncfs.
-    committed_commit_groups: VecDeque<CommitGroupId>,
-    /// Global barrier: signaled on every syncfs.
-    global_barrier: Option<SyncBarrier>,
+    // Only the live cuts and outstanding waits are retained. Clean inodes
+    // do not occupy a slot, nor do commits accumulate until the next sync.
+    open: BTreeMap<CommitGroupId, Obligations>,
+    committed: Option<SyncBarrier>,
+    awaiting_sync: Vec<SyncBarrier>,
+    fenced: bool,
+}
+
+impl SyncGateInner {
+    fn capture_inode(&mut self, ino: u64) -> Option<SyncBarrier> {
+        if self.fenced {
+            let failed = SyncBarrier::new();
+            failed.clone().finish(false);
+            return Some(failed);
+        }
+        let slot = self.open.values_mut().rev().find_map(|group| group.inodes.get_mut(&ino))?;
+        Some(slot.get_or_insert_with(SyncBarrier::new).clone())
+    }
+
+    fn capture_mount(&mut self) -> SyncBarrier {
+        if self.fenced {
+            let failed = SyncBarrier::new();
+            failed.clone().finish(false);
+            return failed;
+        }
+        let slot = match self.open.last_entry() {
+            Some(group) => &mut group.into_mut().global,
+            None => &mut self.committed,
+        };
+        slot.get_or_insert_with(SyncBarrier::new).clone()
+    }
 }
 
 impl SyncGate {
@@ -113,81 +142,108 @@ impl SyncGate {
         self.inner.lock().unwrap().durable_commit_group
     }
 
-    /// Register that `ino` has dirty data in `commit_group_id`.
-    pub fn register_dirty(&self, ino: u64, commit_group_id: CommitGroupId) {
+    /// Metadata-only edits still belong to a filesystem-wide fence.
+    pub fn register_group(&self, id: CommitGroupId) {
         let mut inner = self.inner.lock().unwrap();
-        inner.inode_states.insert(
-            ino,
-            InodeSyncState {
-                dirty_commit_group: commit_group_id,
-                barrier: SyncBarrier::new(),
-            },
-        );
+        if !inner.fenced { inner.open.entry(id).or_default(); }
     }
 
-    /// A ready prefix leaves one accepted overwrite in the next group.
-    /// Move its existing notification, including any waiter that already
-    /// captured it. A new register_dirty would strand those waiters.
-    pub fn defer_dirty(&self, ino: u64, from: CommitGroupId, to: CommitGroupId) -> bool {
+    /// Repeated edits to the same open version preserve its waiters.
+    pub fn register_dirty(&self, ino: u64, id: CommitGroupId) {
         let mut inner = self.inner.lock().unwrap();
-        if from.0.checked_add(1) != Some(to.0) || from < inner.durable_commit_group { return false; }
-        let Some(row) = inner.inode_states.get_mut(&ino) else { return false; };
-        // The first open group can start at the recovered watermark.
-        // A fresh unsignalled notification is distinct from a previous
-        // commit of that number. Never move a delivered notification.
-        if row.dirty_commit_group != from || *row.barrier.inner.0.lock().unwrap() { return false; }
-        row.dirty_commit_group = to;
+        if !inner.fenced { inner.open.entry(id).or_default().inodes.entry(ino).or_default(); }
+    }
+
+    fn movable(inner: &SyncGateInner, ids: &[u64], from: CommitGroupId, to: CommitGroupId) -> bool {
+        if ids.is_empty() || inner.fenced || from.0.checked_add(1) != Some(to.0)
+            || from < inner.durable_commit_group || inner.open.contains_key(&to)
+        { return false; }
+        let Some(group) = inner.open.get(&from) else { return false; };
+        ids.windows(2).all(|pair| pair[0] < pair[1]) && ids.iter().all(|id| group.inodes.contains_key(id))
+    }
+
+    /// Validate before offering physical work. The filesystem owner excludes
+    /// registration and completion until the corresponding move or refusal.
+    #[must_use]
+    pub fn can_defer_dirty(&self, ids: &[u64], from: CommitGroupId, to: CommitGroupId) -> bool {
+        Self::movable(&self.inner.lock().unwrap(), ids, from, to)
+    }
+
+    /// Retarget the exact open rows and all waits covering the unsplit set.
+    /// A pre-existing global wait includes every deferred dirty inode.
+    pub fn defer_dirty(&self, ids: &[u64], from: CommitGroupId, to: CommitGroupId) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        if !Self::movable(&inner, ids, from, to) { return false; }
+        let group = inner.open.get_mut(&from).expect("validated cut");
+        let mut next = Obligations { global: group.global.take(), ..Obligations::default() };
+        for id in ids {
+            let barrier = group.inodes.remove(id).expect("validated row");
+            next.inodes.insert(*id, barrier);
+        }
+        inner.open.insert(to, next);
         true
     }
 
-    /// Notify that `commit_group_id` has been committed (journal record written).
-    ///
-    /// Wakes all inode-level fsync waiters whose dirty commit_group equals
-    /// `commit_group_id`. Also records the commit_group as committed for syncfs.
-    pub fn notify_committed(&self, commit_group_id: CommitGroupId) {
+    /// Commit releases only this exact set. The global waiter remains
+    /// pending until the caller confirms the member sync.
+    pub fn notify_committed(&self, id: CommitGroupId) {
         let mut inner = self.inner.lock().unwrap();
-
-        // Wake per-inode waiters whose dirty commit_group has completed.
-        let to_wake: Vec<SyncBarrier> = inner
-            .inode_states
-            .iter()
-            .filter(|(_, state)| state.dirty_commit_group == commit_group_id)
-            .map(|(_, state)| state.barrier.clone())
-            .collect();
-
-        for barrier in &to_wake {
-            barrier.signal();
+        if inner.fenced { return; }
+        // The serialized publisher never installs across an unresolved
+        // predecessor. A malformed completion must not release a newer
+        // frontier that also owes that predecessor.
+        if inner.open.first_key_value().is_some_and(|(first, _)| *first < id) { return; }
+        if let Some(mut rows) = inner.open.remove(&id) {
+            rows.resolve_inodes(true);
+            if let Some(barrier) = rows.global.take() {
+                // More than one commit can precede one final sync.
+                inner.awaiting_sync.push(barrier);
+            }
         }
-
-        // Update durable commit_group pointer.
-        if commit_group_id > inner.durable_commit_group {
-            inner.durable_commit_group = commit_group_id;
-        }
-
-        // Record for syncfs.
-        inner.committed_commit_groups.push_back(commit_group_id);
+        inner.durable_commit_group = inner.durable_commit_group.max(id);
     }
 
-    /// Notify that a syncfs barrier has been reached.
-    ///
-    /// This signals the global syncfs waiter and advances the durable
-    /// pointer to the most recent committed commit_group.
+    /// Confirm only completed roots, never the active successor.
     pub fn notify_synced(&self) {
         let mut inner = self.inner.lock().unwrap();
-        if let Some(barrier) = inner.global_barrier.take() {
-            barrier.signal();
-        }
-        // All committed commit_groups are now synced.
-        inner.committed_commit_groups.clear();
+        if inner.fenced { return; }
+        if let Some(barrier) = inner.committed.take() { barrier.finish(true); }
+        for barrier in inner.awaiting_sync.drain(..) { barrier.finish(true); }
     }
 
-    /// Prepare a global syncfs barrier and return the barrier to wait on.
-    pub fn prepare_syncfs(&self) -> SyncBarrier {
+    /// A refused, retained edit is not a rollback. Use this only when
+    /// discarding the accepted image, before reusing its numeric tag.
+    pub fn abort_group(&self, id: CommitGroupId) {
         let mut inner = self.inner.lock().unwrap();
-        let barrier = SyncBarrier::new();
-        inner.global_barrier = Some(barrier.clone());
-        barrier
+        if let Some(mut rows) = inner.open.remove(&id) {
+            rows.resolve_inodes(false);
+            rows.resolve(false);
+            // Every later frontier included this discarded predecessor.
+            // A fresh registration after rollback observes a new image.
+            for (_, dependent) in inner.open.range_mut(id..) {
+                if let Some(barrier) = dependent.global.take() { barrier.finish(false); }
+            }
+        }
     }
+
+    /// A lost publication invalidates all unresolved obligations of this import.
+    pub fn fence(&self) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.fenced = true;
+        for mut rows in std::mem::take(&mut inner.open).into_values() {
+            rows.resolve_inodes(false);
+            rows.resolve(false);
+        }
+        if let Some(barrier) = inner.committed.take() { barrier.finish(false); }
+        for barrier in inner.awaiting_sync.drain(..) { barrier.finish(false); }
+    }
+
+    /// Join exactly the frontier present at registration, even if a later
+    /// checkpoint splits it. Waiters for the same frontier share one cell.
+    pub fn prepare_syncfs(&self) -> SyncBarrier {
+        self.inner.lock().unwrap().capture_mount()
+    }
+
 }
 
 // ---------------------------------------------------------------------------
@@ -228,20 +284,11 @@ impl CommitGroupSync {
     /// Returns `CommitGroupError::Io` if the wait is interrupted.
     pub fn fsync(&self, ino: u64) -> Result<(), CommitGroupError> {
         let barrier = {
-            let inner = self.gate.inner.lock().unwrap();
-            inner.inode_states.get(&ino).map(|s| s.barrier.clone())
+            let mut inner = self.gate.inner.lock().unwrap();
+            if inner.fenced { return Err(CommitGroupError::Io(std::io::ErrorKind::Other)); }
+            inner.capture_inode(ino)
         };
-
-        match barrier {
-            Some(b) => {
-                b.wait();
-                Ok(())
-            }
-            None => {
-                // No dirty data for this inode — already durable.
-                Ok(())
-            }
-        }
+        barrier.map_or(Ok(()), |b| b.wait())
     }
 
     /// Block until all pending transactions have been committed *and*
@@ -253,9 +300,7 @@ impl CommitGroupSync {
     ///
     /// Returns `CommitGroupError::Io` if the wait is interrupted.
     pub fn syncfs(&self) -> Result<(), CommitGroupError> {
-        let barrier = self.gate.prepare_syncfs();
-        barrier.wait();
-        Ok(())
+        self.gate.prepare_syncfs().wait()
     }
 
     /// Block until `ino`'s data is durable, then also call syncfs.
@@ -267,8 +312,12 @@ impl CommitGroupSync {
     ///
     /// Returns `CommitGroupError::Io` if the wait is interrupted.
     pub fn fsync_and_syncfs(&self, ino: u64) -> Result<(), CommitGroupError> {
-        self.fsync(ino)?;
-        self.syncfs()
+        let (file, mount) = {
+            let mut inner = self.gate.inner.lock().unwrap();
+            (inner.capture_inode(ino), inner.capture_mount())
+        };
+        if let Some(file) = file { file.wait()?; }
+        mount.wait()
     }
 }
 
@@ -282,24 +331,54 @@ mod tests {
     use std::thread;
 
     #[test]
+    fn rollback_and_reuse_cannot_acknowledge_discarded_bytes() {
+        let gate = SyncGate::new();
+        let id = CommitGroupId(1);
+        gate.register_dirty(1, id);
+        let inode = gate.inner.lock().unwrap().capture_inode(1).unwrap();
+        let mount = gate.prepare_syncfs();
+        gate.abort_group(id);
+        gate.register_dirty(1, id);
+        gate.notify_committed(id);
+        gate.notify_synced();
+        assert!(inode.wait().is_err());
+        assert!(mount.wait().is_err());
+        gate.fence();
+        assert!(gate.prepare_syncfs().wait().is_err());
+    }
+
+    #[test]
     fn ready_prefix_does_not_notify_or_replace_pending_inode_waiter() {
         let first = CommitGroupId(1);
         let gate = SyncGate::with_durable_commit_group(first);
         let last = CommitGroupId(2);
         gate.register_dirty(7, first);
         gate.register_dirty(8, first);
-        let waiter = |ino| gate.inner.lock().unwrap().inode_states[&ino].barrier.clone();
+        let waiter = |ino| gate.inner.lock().unwrap().capture_inode(ino).unwrap();
         let early = waiter(7);
         let late = waiter(8);
-        assert!(!gate.defer_dirty(8, first, CommitGroupId(4)));
-        assert!(gate.defer_dirty(8, first, last));
-        assert!(!gate.defer_dirty(8, first, last));
+        assert!(!gate.defer_dirty(&[8], first, CommitGroupId(4)));
+        let before = gate.prepare_syncfs();
+        assert!(gate.defer_dirty(&[8], first, last));
+        assert!(!gate.defer_dirty(&[8], first, last));
+        let global = gate.prepare_syncfs();
+        let peer = gate.prepare_syncfs();
+        gate.register_dirty(8, last);
+        gate.register_dirty(7, last);
+        let next = waiter(7);
         gate.notify_committed(first);
-        assert!(*early.inner.0.lock().unwrap());
-        assert!(!*late.inner.0.lock().unwrap());
-        assert!(!gate.defer_dirty(7, first, last));
+        gate.notify_synced();
+        assert_eq!(*global.inner.0.lock().unwrap(), None);
+        assert_eq!(*next.inner.0.lock().unwrap(), None);
+        assert_eq!(*early.inner.0.lock().unwrap(), Some(true));
+        assert_eq!(*late.inner.0.lock().unwrap(), None);
+        assert!(!gate.defer_dirty(&[7], first, last));
         gate.notify_committed(last);
-        assert!(*late.inner.0.lock().unwrap());
+        assert_eq!(*late.inner.0.lock().unwrap(), Some(true));
+        gate.notify_synced();
+        assert_eq!(*before.inner.0.lock().unwrap(), Some(true));
+        assert_eq!(*peer.inner.0.lock().unwrap(), Some(true));
+        assert_eq!(*global.inner.0.lock().unwrap(), Some(true));
     }
 
     #[test]

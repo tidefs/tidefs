@@ -125,9 +125,9 @@ def tio4():
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
         conn.settimeout(3)
         conn.connect('/run/tidefs/host-io/register')
-        conn.sendall(b'TIO4' + bytes([0xc1, 40, 48, 8, 16, 178, 6, 1, 8, 6, 2, 66]))
+        conn.sendall(b'TIO4' + bytes([0xf1, 40, 48, 8, 16, 178, 6, 1, 8, 6, 2, 66]))
         for lane in range(7):
-            data, rights, flags, _ = conn.recvmsg(1, socket.CMSG_SPACE(4))
+            data, rights, flags, _ = conn.recvmsg(1, socket.CMSG_SPACE(16))
             assert data == bytes([lane]) and not flags & socket.MSG_CTRUNC, (lane, data, flags)
             received = []
             for level, kind, value in rights:
@@ -135,7 +135,7 @@ def tio4():
                 received.extend(array.array('i', value))
             for fd in received:
                 os.close(fd)
-            assert len(received) == 1
+            assert len(received) == (3 if lane == 6 else 1)
 
 
 def choices(fd):

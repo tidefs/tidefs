@@ -1122,13 +1122,15 @@ pub trait VfsEngine {
 
     /// As `write`, but allow the engine to retain a completed image. `None`
     /// leaves the append decision to the live handle as in a normal write.
+    /// `None` returns the intact input *before* any effect. It never
+    /// represents a short write, an errno or a late publication failure.
     fn write_image(&self, fh: &EngineFileHandle, offset: u64, image: &WriteImage,
-        append: Option<bool>, ctx: &RequestCtx) -> Result<u32, Errno>
+        append: Option<bool>, ctx: &RequestCtx) -> Result<Option<u32>, Errno>
     {
         match append {
             Some(append) => self.write_with_append(fh, offset, image, append, ctx),
             None => self.write(fh, offset, image, ctx),
-        }
+        }.map(Some)
     }
 
     /// Write `data` to `fh` at `offset`.

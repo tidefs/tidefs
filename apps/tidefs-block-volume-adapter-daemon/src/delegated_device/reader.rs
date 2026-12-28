@@ -47,7 +47,7 @@ impl<F: Fn(usize) -> io::Result<Option<Vec<u8>>>> BlockVolumeStorageBackend for 
             }
         };
         Ok(BackendReadResult {
-            payload: Some(block),
+            payload: Some(block.into()),
             completion_class: Completed,
         })
     }

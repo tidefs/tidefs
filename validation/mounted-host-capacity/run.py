@@ -934,8 +934,8 @@ class Trial:
     def require_tio4(self):
         # The client and provider must match before the first slot, not
         # after an old peer has already attempted the replacement write.
-        contract = b'TIO4' + bytes([0xc1, 40, 48, 8, 16, 178, 6, 1, 8, 6, 2, 66])
-        for index, mask, lane in ((4, 0x81, 'file-only handoff'), (9, 50, 'pre-WideRead READ'), (13, 2, 'Scrub'), (15, 6, 'Rebalance'), (13, 134, 'WideRead on Scrub')):
+        contract = b'TIO4' + bytes([0xf1, 40, 48, 8, 16, 178, 6, 1, 8, 6, 2, 66])
+        for index, mask, lane in ((4, 0xe1, 'unfunded returns'), (4, 0xc1, 'first-copy-only Rebalance'), (4, 0x81, 'file-only handoff'), (9, 50, 'pre-WideRead READ'), (13, 2, 'Scrub'), (15, 6, 'Rebalance'), (13, 134, 'WideRead on Scrub')):
             obsolete = bytearray(contract)
             obsolete[index] = mask
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
@@ -952,13 +952,13 @@ class Trial:
             require(peer == self.provider.pid, 'wrong TIO4 registration peer')
             conn.sendall(contract)
             for lane in range(7):
-                reply, ancillary, flags, _ = conn.recvmsg(1, socket.CMSG_SPACE(4))
+                reply, ancillary, flags, _ = conn.recvmsg(1, socket.CMSG_SPACE(16))
                 rights = [fd for level, kind, value in ancillary
                           if (level, kind) == (socket.SOL_SOCKET, socket.SCM_RIGHTS)
                           for fd in array.array('i', value)]
                 for fd in rights:
                     os.close(fd)
-                require(reply == bytes([lane]) and len(rights) == 1 and not flags & socket.MSG_CTRUNC,
+                require(reply == bytes([lane]) and len(rights) == (3 if lane == 6 else 1) and not flags & socket.MSG_CTRUNC,
                         'TIO4 provider did not grant the expected lanes')
         self.record('TIO4', provider=self.provider.pid)
 

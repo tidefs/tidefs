@@ -102,8 +102,15 @@ fn complete_read_data_queue_write(
     entry: DataQueueWorkerResultEntry,
 ) -> Result<DataQueueWorkerResultEntry, DataQueueWorkerError> {
     let payload = completed_read_payload(read_buf, &entry)?;
-    match data_queue_runtime.write_data_at(q_id, tag, payload) {
-        Ok(written) if written == payload.len() => Ok(entry),
+    write_read_delivery(payload, |bytes| data_queue_runtime.write_data_at(q_id, tag, bytes))?;
+    Ok(entry)
+}
+
+fn write_read_delivery(payload: &[u8], write: impl FnOnce(&[u8]) -> io::Result<usize>)
+    -> Result<(), DataQueueWorkerError>
+{
+    match write(payload) {
+        Ok(written) if written == payload.len() => Ok(()),
         Ok(_) | Err(_) => Err(DataQueueWorkerError::BackingStoreError(-libc::EIO)),
     }
 }
@@ -134,6 +141,13 @@ fn dispatch_queued_request(
     scratch: &mut Vec<u8>,
 ) -> Result<DataQueueWorkerResultEntry, DataQueueWorkerError> {
     let op = desc.op();
+    if op == UBLK_IO_OP_READ && dispatcher.is_none() {
+        // Use the backend's exact Vec as the source of the synchronous
+        // kernel transfer. No intermediate queue scratch or second copy.
+        return worker.dispatch_read(backend, tag, desc, Some(max_payload_bytes), |payload| {
+            write_read_delivery(payload, |bytes| runtime.write_data_at(queue, tag, bytes))
+        });
+    }
     let dispatch = |worker: &mut DataQueueWorker, read: Option<&mut [u8]>, write: Option<&[u8]>| {
         if let Some(dispatcher) = dispatcher {
             if matches!(
@@ -1232,7 +1246,7 @@ fn run_ublk_data_queue_io_loop_impl(
                                                         worker
                                                     })
                                                     .collect();
-                                                // Both backends complete buffer access before returning.
+                                                // Writes and ring-backed reads complete scratch access before returning.
                                                 let mut scratch = Vec::new();
                                                 let mut io_uring_dispatcher: Option<
                                                     UblkIoUringDispatcher,
@@ -2362,6 +2376,21 @@ mod tests {
     fn reconnect_skips_fresh_add_dev_and_set_params_setup() {
         assert!(!should_issue_fresh_device_setup(true));
         assert!(should_issue_fresh_device_setup(false));
+    }
+
+    #[test]
+    fn direct_read_user_copy_passes_the_original_bytes_and_rejects_short_writes() {
+        let payload = vec![0x4c; 4096];
+        let ptr = payload.as_ptr();
+        assert!(write_read_delivery(&payload, |bytes| {
+            assert_eq!(bytes.as_ptr(), ptr);
+            assert_eq!(bytes, payload.as_slice());
+            Ok(bytes.len())
+        }).is_ok());
+        for result in [Ok(4095), Err(io::Error::from_raw_os_error(libc::EINTR))] {
+            assert_eq!(write_read_delivery(&payload, |_| result),
+                Err(DataQueueWorkerError::BackingStoreError(-libc::EIO)));
+        }
     }
 
     #[test]

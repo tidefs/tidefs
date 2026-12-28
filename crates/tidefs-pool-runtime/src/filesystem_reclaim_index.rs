@@ -5,7 +5,7 @@ use super::{DatasetId, ObjectKey, PoolRuntimeError, Result, filesystem_object_ke
 
 pub const MAGIC: &[u8; 8] = b"VLFSRQI1";
 pub const MAX_PAGE_ENTRIES: usize = 1024;
-const ROW_BYTES: usize = 34;
+pub const ROW_BYTES: usize = 34;
 
 /// Encoded index size for a bounded page count, before reading its body.
 pub fn encoded_len(page_count: usize) -> Option<usize> {

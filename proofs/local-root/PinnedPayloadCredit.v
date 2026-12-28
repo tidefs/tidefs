@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Arith Bool Lia.
+From Stdlib Require Import Arith Bool List Lia.
 
 (* Price roots at the current, not original, catalog size. While attached,
    the seal and writer point to the same claim. A replacement must pay for
@@ -205,3 +205,162 @@ Proof. unfold fits. rewrite !andb_true_iff, !Nat.leb_le. intuition lia. Qed.
 Print Assumptions suffix_funded.
 Print Assumptions exact_tail.
 End VerifiedSuffix.
+
+(* Funding version, independent of byte delta and of when a worker starts.
+   The logical owner exposes a successfully admitted version with its edit;
+   a discarded preparation can leave a gap, never a dependency. *)
+Module FundedCut.
+Record version := { owner : nat; stamp : nat }.
+Definition covers (cut v : version) : bool :=
+  Nat.eqb (owner cut) (owner v) && (0 <? stamp v) && (stamp v <=? stamp cut).
+Definition fresh (cut : version) := {| owner := owner cut; stamp := S (stamp cut) |}.
+Theorem no_late_body cut v : covers cut v = true ->
+  owner v = owner cut /\ 0 < stamp v /\ stamp v <= stamp cut.
+Proof.
+  unfold covers. rewrite !andb_true_iff, Nat.eqb_eq, Nat.ltb_lt, Nat.leb_le.
+  intuition congruence.
+Qed.
+Theorem same_charge_replacement cut : covers cut (fresh cut) = false.
+Proof.
+  unfold covers. apply andb_false_iff. right. apply Nat.leb_gt. cbn. lia.
+Qed.
+Theorem no_foreign_seal cut v : owner cut <> owner v -> covers cut v = false.
+Proof. unfold covers. intros H. apply Nat.eqb_neq in H. now rewrite H. Qed.
+Print Assumptions no_late_body.
+Print Assumptions same_charge_replacement.
+End FundedCut.
+
+(* The temporary physical turn can end before a drain completes. Its
+   logical keys, including materialized keys, remain covered independently. *)
+From Stdlib Require Import List.
+Module FileDrain.
+Record lease := { dataset : nat; members : list nat }.
+Definition touches (l : lease) d i := dataset l = d /\ In i (members l).
+Definition permits (ls : list lease) d i := forall l, In l ls -> ~ touches l d i.
+Theorem held_before_handoff l ls i : In i (members l) ->
+  ~ permits (l :: ls) (dataset l) i.
+Proof. intros M P. apply (P l (or_introl eq_refl)). now split. Qed.
+Theorem disjoint_same_number l ls d i : dataset l <> d -> permits ls d i ->
+  permits (l :: ls) d i.
+Proof. intros N P x [<-|H]. unfold touches. tauto. apply P. exact H. Qed.
+Print Assumptions held_before_handoff.
+Print Assumptions disjoint_same_number.
+End FileDrain.
+
+Module ClosedDrain.
+Record scope := { ds : nat; through : nat; keys : list nat }.
+Definition covers (s : scope) (d k revision : nat) : Prop :=
+  d = ds s /\ List.In k (keys s) /\ revision <= through s.
+Definition admit (s : scope) (d : nat) : Prop := d <> ds s.
+Theorem no_late_charge s d k v : through s < v -> ~ covers s d k v.
+Proof. unfold covers; intros H [_ [_ L]]. lia. Qed.
+Theorem no_crossover s d k v : admit s d -> ~ covers s d k v.
+Proof. unfold admit, covers. intros H [E _]. now apply H. Qed.
+Theorem release_unrelated s d : ds s <> d -> admit s d.
+Proof. unfold admit; congruence. Qed.
+Print Assumptions no_late_charge.
+Print Assumptions no_crossover.
+Print Assumptions release_unrelated.
+End ClosedDrain.
+
+
+(* The admission cut fixes the list of bodies, not the contents of all
+   future calls to write. A younger file must have its own funded row. *)
+Module MaterializingCut.
+From Stdlib Require Import Arith Bool List Lia.
+Import ListNotations.
+Record version := { inode : nat; base : nat; edit : nat; debit : nat }.
+Record group := { frozen : list version; open_rows : list version; through : nat }.
+Definition joinable (g : group) (v : version) : Prop :=
+  In v (frozen g) /\ debit v <= through g.
+Definition extend (g : group) (v : version) : group :=
+  {| frozen := frozen g; open_rows := v :: open_rows g; through := through g |}.
+Definition successor (g : group) (v : version) : Prop :=
+  through g < debit v /\ base v < edit v /\
+  ~ In (inode v) (map inode (frozen g ++ open_rows g)).
+Definition exact (v : version) (joined : bool) (live : option version) : Prop :=
+  if joined then live = None else live = Some v.
+Theorem old_interval g v w : joinable (extend g v) w <-> joinable g w.
+Proof. reflexivity. Qed.
+Theorem new_not_joinable g v : successor g v -> ~ joinable (extend g v) v.
+Proof. unfold successor, joinable. simpl. intros [H _] [_ K]. lia. Qed.
+Theorem newer_keeps_obligation v : ~ exact v false None.
+Proof. simpl. discriminate. Qed.
+Theorem changed_credit_not_covered v w : debit v <> debit w -> ~ exact v false (Some w).
+Proof. simpl. intros H E. injection E as E. subst w. contradiction. Qed.
+Theorem fresh_cannot_replace g v w : successor g v -> In w (frozen g) -> inode v <> inode w.
+Proof.
+  intros [_ [_ H]] I E. apply H. rewrite E. apply in_map. apply in_or_app. now left.
+Qed.
+Print Assumptions old_interval.
+Print Assumptions new_not_joinable.
+Print Assumptions newer_keeps_obligation.
+Print Assumptions changed_credit_not_covered.
+Print Assumptions fresh_cannot_replace.
+End MaterializingCut.
+
+
+Module ImageAdmission.
+From Stdlib Require Import Bool Arith.
+Inductive milestone := Preparing | Placed | Collected | Selecting.
+Inductive terminal := Untouched | Changed | Failed.
+Definition emitting (phase : milestone) :=
+  match phase with Placed => true | _ => false end.
+Definition reserve (stage : milestone) (ticket current available : nat) :=
+  emitting stage && (ticket =? current) && (0 <? available).
+Definition repark (before : bool) (t : terminal) :=
+  match t with Untouched => before | _ => false end.
+Theorem offered_in_window s t c a : reserve s t c a = true -> s = Placed /\ t = c /\ 0 < a.
+Proof.
+  unfold reserve. rewrite !andb_true_iff, Nat.eqb_eq, Nat.ltb_lt.
+  destruct s; simpl; intuition congruence.
+Qed.
+Theorem no_duplicate before t : repark before t = true -> before = true /\ t = Untouched.
+Proof. destruct t, before; simpl; intuition congruence. Qed.
+Print Assumptions offered_in_window.
+Print Assumptions no_duplicate.
+End ImageAdmission.
+
+
+Module FiniteClosure.
+From Stdlib Require Import Arith Bool Lia.
+(* Each materializing cut has one finite bound shared by all of its
+   installations, including any late guarded closure. A refusal to split
+   does not reopen admission or reduce the existing bill. *)
+Definition payable (earlier later jobs cap bytes floor raw logical : nat) :=
+  jobs < cap /\ earlier + later + bytes + floor <= Nat.min raw logical.
+Definition select (reversible : bool) (old young : nat) :=
+  if reversible then (old, young) else (old + young, 0).
+Theorem survives_unsplit old young n cap bytes floor raw logical :
+  payable old young n cap bytes floor raw logical ->
+  S n <= cap /\ fst (select false old (young + bytes)) + floor <= raw /\
+  fst (select false old (young + bytes)) + floor <= logical.
+Proof. unfold payable. simpl. lia. Qed.
+Theorem no_debt_erased old young reversible :
+  fst (select reversible old young) + snd (select reversible old young) = old + young.
+Proof. destruct reversible; simpl; lia. Qed.
+Print Assumptions survives_unsplit.
+Print Assumptions no_debt_erased.
+End FiniteClosure.
+
+
+Module BodyCustody.
+From Stdlib Require Import Arith Bool.
+Inductive source := Independent | Contiguous | Checkpoint | Absent.
+Definition admission (body : source) (busy : bool) (paid held : nat) (lineage current : nat) :=
+  match body with
+  | Independent => negb busy && (lineage =? current)
+  | Contiguous => busy && (lineage =? current) && (held <=? paid)
+  | _ => false
+  end.
+Theorem prefix_remains_paid busy p h l c : admission Contiguous busy p h l c = true ->
+  busy = true /\ l = c /\ h <= p.
+Proof. simpl. rewrite !andb_true_iff, Nat.eqb_eq, Nat.leb_le. tauto. Qed.
+Theorem checkpoint_cannot_lend busy p h l c : admission Checkpoint busy p h l c = false.
+Proof. reflexivity. Qed.
+Theorem other_selector_blocks p h l c : admission Independent true p h l c = false.
+Proof. reflexivity. Qed.
+Print Assumptions prefix_remains_paid.
+Print Assumptions checkpoint_cannot_lend.
+Print Assumptions other_selector_blocks.
+End BodyCustody.

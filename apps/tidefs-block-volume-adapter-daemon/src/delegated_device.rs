@@ -67,7 +67,7 @@ impl BlockVolumeStorageBackend for Device<'_> {
             .block_on(self.queue.read_routed(self.slot.get(), start, &mut b))?;
         self.slot.set(id);
         Ok(BackendReadResult {
-            payload: Some(b),
+            payload: Some(b.into()),
             completion_class: Completed,
         })
     }

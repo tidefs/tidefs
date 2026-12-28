@@ -1461,6 +1461,7 @@ struct InodeOpenState {
 // This is not a short write: the same accepted count or the barrier error
 // goes to the original caller only once the sync obligation is settled.
 enum WriteCompletion {
+    Unconsumed,
     Written(u32),
     #[cfg(target_os = "linux")]
     Barrier { written: u32, datasync: bool },
@@ -3350,6 +3351,8 @@ enum ReleaseDuty {
 pub struct FuseVfsAdapter {
     #[cfg(target_os = "linux")]
     foreground: Option<foreground::Requests>,
+    #[cfg(target_os = "linux")]
+    registry_finishes_close: bool,
     pub(crate) engine: Arc<Mutex<Box<dyn VfsEngineStatFs + Send>>>,
     file_handles: Arc<Mutex<AdapterFileHandleTable>>,
     dir_handles: Mutex<AdapterDirHandleTable>,
@@ -3498,6 +3501,8 @@ impl FuseVfsAdapter {
         Ok(Self {
             #[cfg(target_os = "linux")]
             foreground: None,
+            #[cfg(target_os = "linux")]
+            registry_finishes_close: false,
             engine: Arc::clone(&engine),
             file_handles: Arc::new(Mutex::new(AdapterFileHandleTable::default())),
             dir_handles: Mutex::new(AdapterDirHandleTable::default()),
@@ -4039,6 +4044,14 @@ impl FuseVfsAdapter {
         self
     }
 
+    /// The mount registry retains this adapter's exact dataset owner and
+    /// reports its final barrier after joining the receiver.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn with_registry_close(mut self) -> Self {
+        self.registry_finishes_close = true;
+        self
+    }
+
     pub(crate) fn with_read_cache_budget(
         mut self,
         owner: &tidefs_local_filesystem::SharedPoolDatasetOwner,
@@ -4350,17 +4363,17 @@ impl FuseVfsAdapter {
         ino: u64,
         handle: &EngineFileHandle,
         write_flags: u32,
-    ) -> Result<(), Errno> {
+    ) -> Result<bool, Errno> {
         if (write_flags & FUSE_WRITE_KILL_PRIV) == 0 {
-            return Ok(());
+            return Ok(false);
         }
         let current = engine.getattr(InodeId::new(ino), Some(handle), ctx)?;
         if ctx.uid == 0 || ctx.uid == current.posix.uid {
-            return Ok(());
+            return Ok(false);
         }
         let mode = current.posix.mode;
         if (mode & (S_ISUID | S_ISGID)) == 0 {
-            return Ok(());
+            return Ok(false);
         }
         let mut set = SetAttr::new();
         set.valid = FATTR_MODE;
@@ -4374,7 +4387,7 @@ impl FuseVfsAdapter {
         };
         engine
             .setattr(InodeId::new(ino), &set, Some(handle), &clear_ctx)
-            .map(|_| ())
+            .map(|_| true)
     }
 
     /// Conditionally update atime on a directory after a successful readdir.
@@ -6678,6 +6691,7 @@ impl FuseVfsAdapter {
         flags: WriteDispatchFlags,
     ) -> Result<u32, Errno> {
         match self.dispatch_write_input(ctx, ino, fh, offset, tidefs_vfs_engine::WriteInput::Borrowed(data), flags)? {
+            WriteCompletion::Unconsumed => unreachable!("borrowed write cannot park"),
             WriteCompletion::Written(count) => Ok(count),
             #[cfg(target_os = "linux")]
             WriteCompletion::Barrier { .. } => unreachable!("borrowed writes keep their own barrier"),
@@ -6913,7 +6927,10 @@ impl FuseVfsAdapter {
                 } else {
                     let written = match input {
                         tidefs_vfs_engine::WriteInput::Shared(image) => {
+                            // Temporary handles, writeback and synchronous
+                            // changes already own the ordered path.
                             e.write_image(write_efh, effective_offset as u64, image, None, ctx)
+                                .and_then(|n| n.ok_or(Errno::EAGAIN))
                         }
                         tidefs_vfs_engine::WriteInput::Borrowed(bytes) => {
                             e.write(write_efh, effective_offset as u64, bytes, ctx)
@@ -7101,12 +7118,12 @@ impl FuseVfsAdapter {
                 // engine's CapacityAuthority during write dispatch; the adapter
                 // no longer maintains a parallel reservation lifecycle on
                 // CapacityFacade.
-                let metadata_error = if data.is_empty() {
-                    None
+                let privilege_change = if data.is_empty() {
+                    Ok(false)
                 } else {
-                    Self::apply_write_killpriv_before_write(&**e, ctx, ino, &efh, write_flags).err()
+                    Self::apply_write_killpriv_before_write(&**e, ctx, ino, &efh, write_flags)
                 };
-                if let Some(errno) = metadata_error {
+                if let Err(errno) = privilege_change {
                     Err(errno)
                 } else {
                     // The original handle still authorizes the write, but
@@ -7117,7 +7134,14 @@ impl FuseVfsAdapter {
                         current_append.filter(|&flag| flag != saved_append)
                     };
                     let result = if let tidefs_vfs_engine::WriteInput::Shared(image) = input {
-                        e.write_image(&efh, effective_offset as u64, image, append_override, ctx)
+                        match e.write_image(&efh, effective_offset as u64, image, append_override, ctx) {
+                            Ok(None) if flags.host_callback && privilege_change == Ok(false) => {
+                                return Ok(WriteCompletion::Unconsumed);
+                            }
+                            Ok(None) => Err(Errno::EAGAIN),
+                            Ok(Some(n)) => Ok(n),
+                            Err(error) => Err(error),
+                        }
                     } else if let Some(append) = append_override {
                         e.write_with_append(&efh, effective_offset as u64, data, append, ctx)
                     } else {
@@ -8355,6 +8379,10 @@ impl FuseVfsAdapter {
     /// Unlike per-file `fsync`, `syncfs` operates on the entire mount
     /// and does not require a file handle.
     pub fn dispatch_syncfs(&self, ctx: &RequestCtx) -> Result<(), Errno> {
+        self.reconcile_mount(ctx, || self.engine.lock().unwrap().syncfs(ctx))
+    }
+
+    fn reconcile_mount(&self, ctx: &RequestCtx, barrier: impl FnOnce() -> Result<(), Errno>) -> Result<(), Errno> {
         let _guards = self.write_cache_reconciliation.lock_all();
         let dirty = self.capture_mount_dirty();
         let sync_result = (|| {
@@ -8423,8 +8451,7 @@ impl FuseVfsAdapter {
                 }
             }
 
-            let engine = self.engine.lock().unwrap();
-            engine.syncfs(ctx)
+            barrier()
         })();
 
         self.finish_mount_dirty(dirty, sync_result)
@@ -9134,7 +9161,8 @@ impl FuseVfsAdapter {
             }
             if let Some(fallback) = fallback_to_release.take() {
                 let e = self.engine.lock().unwrap();
-                if let Err(errno) = e.release(&fallback) {
+                let retired = if release_error.is_some() { e.abandon_release(&fallback) } else { e.release(&fallback) };
+                if let Err(errno) = retired {
                     if release_error.is_none() {
                         release_error = Some(errno);
                     }
@@ -9230,7 +9258,8 @@ impl FuseVfsAdapter {
                     }
                 }
                 if let Some(fallback) = fallback_to_release.take() {
-                    if let Err(errno) = e.release(&fallback) {
+                    let retired = if release_error.is_some() { e.abandon_release(&fallback) } else { e.release(&fallback) };
+                if let Err(errno) = retired {
                         if release_error.is_none() {
                             release_error = Some(errno);
                         }
@@ -9243,7 +9272,9 @@ impl FuseVfsAdapter {
         // The engine.release() contract requires the caller to have
         // completed or cancelled all pending operations before release,
         // which is satisfied here by flushing above when requested.
-        if let Some(efh) = efh.as_ref().filter(|_| matches!(duty, ReleaseDuty::Expired | ReleaseDuty::ReadOnly)) {
+        let cleanup_only = matches!(duty, ReleaseDuty::Expired | ReleaseDuty::ReadOnly)
+            || (duty == ReleaseDuty::Normal && release_error.is_some());
+        if let Some(efh) = efh.as_ref().filter(|_| cleanup_only) {
             // Neither e.flush nor ordinary e.release is safe: the latter
             // may publish an orphan. Dirty and orphan debt stay with the
             // owner; registration and lock cleanup still happen once.
@@ -9251,7 +9282,7 @@ impl FuseVfsAdapter {
                 release_error.get_or_insert(errno);
             }
         }
-        if let Some(efh) = efh.as_ref().filter(|_| duty == ReleaseDuty::Normal) {
+        if let Some(efh) = efh.as_ref().filter(|_| duty == ReleaseDuty::Normal && !cleanup_only) {
             let e = self.engine.lock().unwrap();
             // Capture the engine's final metadata after writeback, before
             // release can remove the inode. A lookup does not pin its data.
@@ -9293,7 +9324,7 @@ impl FuseVfsAdapter {
                 }
             }
         }
-        if duty == ReleaseDuty::Normal && self.writeback_cache_enabled {
+        if duty == ReleaseDuty::Normal && !cleanup_only && self.writeback_cache_enabled {
             if let Some(open_flags) = release_read_open_flags {
                 let ctx = Self::system_request_ctx();
                 self.maybe_update_atime_for_read_handle(ino, open_flags, &ctx);
@@ -9321,7 +9352,7 @@ impl FuseVfsAdapter {
         if let Some(lock_owner) = lock_owner {
             // Native FUSE acquisitions use DaemonLockDispatch. A cleanup-
             // only release must not re-enter the Pool through engine SETLK.
-            if duty == ReleaseDuty::Normal {
+            if duty == ReleaseDuty::Normal && !cleanup_only {
                 let unlock_spec = LockSpec {
                     typ: F_UNLCK,
                     whence: 0,
@@ -10913,17 +10944,28 @@ impl Filesystem for FuseVfsAdapter {
         // Step 2: drain deferred forget entries before teardown
         self.drain_all_forget_refs();
 
-        // A named guest closes through its Pool owner after both queues
-        // stop. A host mount still reports the fallible teardown result.
-        if self.guest_transport {
-            Ok(())
-        } else {
-            #[cfg(target_os = "linux")]
-            let _drain = joined.as_ref()
-                .map(|owner| owner.pause_for_carrier_drain(std::time::Duration::from_secs(1)))
-                .transpose().map_err(|error| i32::from(error.raw()))?;
-            self.shutdown().map_err(|error| i32::from(error.raw()))
+        // Registered local mirrors carry no additional bytes beyond the
+        // filesystem owner. Explicitly return their final durability duty
+        // to the registry; genuine receiver errors remain terminal.
+        #[cfg(target_os = "linux")]
+        if self.registry_finishes_close && self.block_volume.lock().map_err(|_| libc::EIO)?.is_none() {
+            return joined.map_or(Ok(()), |(_, stopped)| stopped)
+                .map_err(|error| i32::from(error.raw()));
         }
+        // A named guest settles through the Pool after both queues stop.
+        #[cfg(target_os = "linux")]
+        if let Some((owner, stopped)) = joined {
+            let result = if self.guest_transport { Ok(()) } else {
+                let ctx = RequestCtx { uid: 0, gid: 0, pid: 0, umask: 0, groups: vec![0] };
+                self.reconcile_mount(&ctx, || owner.settle_departing_carrier(
+                    std::time::Duration::from_secs(1), self.read_only,
+                ))
+            };
+            // A late FLUSH/RELEASE error is a carrier error, even if the
+            // remaining obligations could all be settled successfully.
+            return stopped.and(result).map_err(|error| i32::from(error.raw()));
+        }
+        if self.guest_transport { Ok(()) } else { self.shutdown().map_err(|error| i32::from(error.raw())) }
     }
 
     fn forget(&mut self, _req: &Request<'_>, ino: u64, nlookup: u64) {

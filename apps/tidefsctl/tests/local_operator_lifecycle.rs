@@ -7474,7 +7474,7 @@ fn offline_dataset_creation_preserves_the_receipt_on_stdout_failure() {
             assert_eq!(geometry.capacity_bytes, 1 << 20);
             Some(geometry)
         } else {
-            let root = *runtime.dataset_root(id).unwrap();
+            let root = runtime.dataset_root(id).unwrap();
             assert!(!runtime.load_root_reference(root).unwrap().is_empty());
             None
         };
@@ -7967,8 +7967,8 @@ fn check_orphan_receipt_recovery(cut: OrphanMarkerCut) {
         (
             id,
             sibling_id,
-            *reader.dataset_root(id).unwrap(),
-            *reader.dataset_root(sibling_id).unwrap(),
+            reader.dataset_root(id).unwrap(),
+            reader.dataset_root(sibling_id).unwrap(),
         )
     };
     let marker = filesystem_object_key(id, orphan_index_object_key());
@@ -8002,8 +8002,8 @@ fn check_orphan_receipt_recovery(cut: OrphanMarkerCut) {
     let assert_old_marker = || {
         let reader = inspect();
         let raw = reader.pool();
-        assert_eq!(reader.dataset_root(id), Some(&original));
-        assert_eq!(reader.dataset_root(sibling_id), Some(&sibling_root));
+        assert_eq!(reader.dataset_root(id), Some(original));
+        assert_eq!(reader.dataset_root(sibling_id), Some(sibling_root));
         assert_eq!(
             raw.placement_receipt_for_key(DeviceIoClass::Data, marker)
                 .unwrap(),
@@ -8071,8 +8071,8 @@ fn check_orphan_receipt_recovery(cut: OrphanMarkerCut) {
     assert_child_mounted();
     if matches!(cut, OrphanMarkerCut::SingletonMalformedPayload | OrphanMarkerCut::ErasureShards) {
         let reader = inspect();
-        assert_eq!(reader.dataset_root(id), Some(&original));
-        assert_eq!(reader.dataset_root(sibling_id), Some(&sibling_root));
+        assert_eq!(reader.dataset_root(id), Some(original));
+        assert_eq!(reader.dataset_root(sibling_id), Some(sibling_root));
         let remaining = reader
             .pool()
             .get_with_current_receipt(DeviceIoClass::Data, marker);
@@ -8084,8 +8084,8 @@ fn check_orphan_receipt_recovery(cut: OrphanMarkerCut) {
     assert_eq!(fs::read(&witness_path).unwrap(), witness);
     pool.export();
     let reader = inspect();
-    assert_eq!(reader.dataset_root(id), Some(&original));
-    assert_eq!(reader.dataset_root(sibling_id), Some(&sibling_root));
+    assert_eq!(reader.dataset_root(id), Some(original));
+    assert_eq!(reader.dataset_root(sibling_id), Some(sibling_root));
     let remaining = reader
         .pool()
         .get_with_current_receipt(DeviceIoClass::Data, marker);
@@ -8125,7 +8125,7 @@ fn check_orphan_receipt_recovery(cut: OrphanMarkerCut) {
     assert_eq!(destroyed["id"], id.to_string());
     let reader = inspect();
     assert!(reader.dataset_root(id).is_none());
-    assert_eq!(reader.dataset_root(sibling_id), Some(&sibling_root));
+    assert_eq!(reader.dataset_root(sibling_id), Some(sibling_root));
 }
 
 #[test]
@@ -8155,7 +8155,7 @@ fn offline_filesystem_destroy_preserves_the_receipt_on_stdout_failure() {
     let sibling = |runtime: &PoolRuntime| {
         let id = runtime.dataset_catalog().lookup("sibling").unwrap();
         assert_eq!(id.to_string(), sibling_id);
-        let root = *runtime.dataset_root(id).unwrap();
+        let root = runtime.dataset_root(id).unwrap();
         (root, runtime.load_root_reference(root).unwrap())
     };
     let expected_sibling = sibling(&inspect());
@@ -8227,7 +8227,7 @@ fn check_filesystem_destroy_target_feature_access(live: bool) {
         let mut runtime = open();
         cases.map(|(leaf, class, _)| {
             let id = runtime.dataset_catalog().lookup(leaf).unwrap();
-            let root = *runtime.dataset_root(id).unwrap();
+            let root = runtime.dataset_root(id).unwrap();
             let pool = runtime.pool_mut();
             let mut flags = FeatureFlags::new();
             flags.insert_unchecked_for_test(
@@ -8288,10 +8288,10 @@ fn check_filesystem_destroy_target_feature_access(live: bool) {
         assert!(!runtime.dataset_catalog().contains("compat"));
         for (reference, bytes) in &retained[..2] {
             let id = reference.dataset_id;
-            assert_eq!(runtime.dataset_root(id), Some(reference));
+            assert_eq!(runtime.dataset_root(id), Some(*reference));
             assert_eq!(runtime.pool().get(DeviceIoClass::Data, feature_key(id)).unwrap().as_deref(), Some(bytes.as_slice()));
         }
-        *runtime.dataset_root(tidefs_pool_runtime::ROOT_DATASET_ID).unwrap()
+        runtime.dataset_root(tidefs_pool_runtime::ROOT_DATASET_ID).unwrap()
     };
     {
         let mut runtime = open();
@@ -8306,7 +8306,7 @@ fn check_filesystem_destroy_target_feature_access(live: bool) {
     }
     let runtime = inspect();
     assert!(retained.iter().all(|(reference, _)| runtime.dataset_root(reference.dataset_id).is_none()));
-    assert_eq!(runtime.dataset_root(root.dataset_id), Some(&root));
+    assert_eq!(runtime.dataset_root(root.dataset_id), Some(root));
     assert!(!claim.exists());
 }
 
@@ -8333,7 +8333,7 @@ fn offline_filesystem_destroy_refuses_an_unreadable_feature_pointer() {
     let (root, key, bytes, receipt) = {
         let mut runtime = PoolRuntime::open_block_devices(&metadata, members, &pool.name, policy, &options).unwrap();
         let id = runtime.dataset_catalog().lookup("victim").unwrap();
-        let root = *runtime.dataset_root(id).unwrap();
+        let root = runtime.dataset_root(id).unwrap();
         let key = filesystem_object_key(id, tidefs_local_filesystem::feature_flags_roots_object_key());
         let pool = runtime.pool_mut();
         let mut flags = FeatureFlags::new();
@@ -8373,7 +8373,7 @@ fn offline_filesystem_destroy_refuses_an_unreadable_feature_pointer() {
     {
         let runtime = inspect();
         assert_eq!(runtime.dataset_catalog().lookup("victim").unwrap(), root.dataset_id);
-        assert_eq!(runtime.dataset_root(root.dataset_id), Some(&root));
+        assert_eq!(runtime.dataset_root(root.dataset_id), Some(root));
         let (current, observed) = runtime.pool().get_with_current_receipt(DeviceIoClass::Data, key).unwrap().unwrap();
         assert_eq!(current, bytes);
         assert_eq!(observed, receipt);
@@ -8459,9 +8459,9 @@ fn offline_filesystem_destroy_preserves_a_signed_snapshot_missing_from_catalog()
         let sibling_id = catalog.lookup("sibling").unwrap();
         let saved_id = catalog.lookup(snapshot_name).unwrap();
         let (_, _, snapshot_type, txg, flags, _) = catalog.get_by_id(&saved_id).unwrap();
-        let victim_root = *runtime.dataset_root(victim_id).unwrap();
-        let sibling_root = *runtime.dataset_root(sibling_id).unwrap();
-        let snapshot_root = *runtime.dataset_root(saved_id).unwrap();
+        let victim_root = runtime.dataset_root(victim_id).unwrap();
+        let sibling_root = runtime.dataset_root(sibling_id).unwrap();
+        let snapshot_root = runtime.dataset_root(saved_id).unwrap();
         let snapshot_bytes = runtime
             .load_dataset_root(saved_id, snapshot_root.kind)
             .unwrap();
@@ -8488,8 +8488,8 @@ fn offline_filesystem_destroy_preserves_a_signed_snapshot_missing_from_catalog()
     {
         let runtime = inspect();
         assert!(!runtime.dataset_catalog().contains(snapshot_name));
-        assert_eq!(runtime.dataset_root(victim_id), Some(&victim_root));
-        assert_eq!(runtime.dataset_root(sibling_id), Some(&sibling_root));
+        assert_eq!(runtime.dataset_root(victim_id), Some(victim_root));
+        assert_eq!(runtime.dataset_root(sibling_id), Some(sibling_root));
     }
 
     let destroy = || {
@@ -8518,8 +8518,8 @@ fn offline_filesystem_destroy_preserves_a_signed_snapshot_missing_from_catalog()
     ));
     {
         let runtime = inspect();
-        assert_eq!(runtime.dataset_root(victim_id), Some(&victim_root));
-        assert_eq!(runtime.dataset_root(sibling_id), Some(&sibling_root));
+        assert_eq!(runtime.dataset_root(victim_id), Some(victim_root));
+        assert_eq!(runtime.dataset_root(sibling_id), Some(sibling_root));
         assert!(!runtime.dataset_catalog().contains(snapshot_name));
     }
 
@@ -8567,7 +8567,7 @@ fn offline_filesystem_destroy_preserves_a_signed_snapshot_missing_from_catalog()
     assert_eq!(json(&mut destroy())["id"], victim_id.to_string());
     let runtime = inspect();
     assert!(runtime.dataset_root(victim_id).is_none());
-    assert_eq!(runtime.dataset_root(sibling_id), Some(&sibling_root));
+    assert_eq!(runtime.dataset_root(sibling_id), Some(sibling_root));
 }
 
 #[test]
@@ -8638,9 +8638,9 @@ fn offline_filesystem_destroy_checks_legacy_reclaim_only_without_a_selected_inde
         runtime.pool_mut().sync_all().unwrap();
         (
             id,
-            *runtime.dataset_root(id).unwrap(),
+            runtime.dataset_root(id).unwrap(),
             sibling_id,
-            *runtime.dataset_root(sibling_id).unwrap(),
+            runtime.dataset_root(sibling_id).unwrap(),
             key,
         )
     };
@@ -8673,8 +8673,8 @@ fn offline_filesystem_destroy_checks_legacy_reclaim_only_without_a_selected_inde
     );
     {
         let runtime = inspect();
-        assert_eq!(runtime.dataset_root(id), Some(&victim));
-        assert_eq!(runtime.dataset_root(sibling_id), Some(&sibling));
+        assert_eq!(runtime.dataset_root(id), Some(victim));
+        assert_eq!(runtime.dataset_root(sibling_id), Some(sibling));
         assert!(runtime.filesystem_reclaim_index_reference(id).is_none());
         assert_eq!(witness(&runtime), exact);
     }
@@ -8692,7 +8692,7 @@ fn offline_filesystem_destroy_checks_legacy_reclaim_only_without_a_selected_inde
     success(destroy());
     let runtime = inspect();
     assert!(runtime.dataset_root(id).is_none());
-    assert_eq!(runtime.dataset_root(sibling_id), Some(&sibling));
+    assert_eq!(runtime.dataset_root(sibling_id), Some(sibling));
 }
 
 #[test]
@@ -8753,9 +8753,9 @@ fn offline_filesystem_destroy_refuses_invalid_selected_reclaim_rows() {
         let sibling_id = runtime.dataset_catalog().lookup("sibling").unwrap();
         (
             id,
-            *runtime.dataset_root(id).unwrap(),
+            runtime.dataset_root(id).unwrap(),
             sibling_id,
-            *runtime.dataset_root(sibling_id).unwrap(),
+            runtime.dataset_root(sibling_id).unwrap(),
         )
     };
     let row = |key: u8, family: u16| {
@@ -8835,8 +8835,8 @@ fn offline_filesystem_destroy_refuses_invalid_selected_reclaim_rows() {
             "refused destroy wrote to the Pool member"
         );
         let runtime = inspect();
-        assert_eq!(runtime.dataset_root(id), Some(&victim));
-        assert_eq!(runtime.dataset_root(sibling_id), Some(&sibling));
+        assert_eq!(runtime.dataset_root(id), Some(victim));
+        assert_eq!(runtime.dataset_root(sibling_id), Some(sibling));
         assert_eq!(
             runtime.filesystem_reclaim_index(id).unwrap().as_deref(),
             Some(index.as_slice())
@@ -8847,7 +8847,7 @@ fn offline_filesystem_destroy_refuses_invalid_selected_reclaim_rows() {
     success(destroy());
     let runtime = inspect();
     assert!(!runtime.dataset_catalog().contains("victim"));
-    assert_eq!(runtime.dataset_root(sibling_id), Some(&sibling));
+    assert_eq!(runtime.dataset_root(sibling_id), Some(sibling));
 }
 
 #[test]
@@ -8925,7 +8925,7 @@ fn check_offline_filesystem_destroy_preserves_an_unreadable_reclaim_object(corru
             id,
             key,
             page_key,
-            *runtime.dataset_root(id).unwrap(),
+            runtime.dataset_root(id).unwrap(),
             runtime.dataset_catalog().lookup("sibling").unwrap(),
         )
     };
@@ -8992,7 +8992,7 @@ fn check_offline_filesystem_destroy_preserves_an_unreadable_reclaim_object(corru
 
     {
         let runtime = inspect();
-        assert_eq!(runtime.dataset_root(id), Some(&victim_root));
+        assert_eq!(runtime.dataset_root(id), Some(victim_root));
         assert_eq!(
             runtime.filesystem_reclaim_index(id).unwrap().as_deref(),
             Some(index.as_slice())
@@ -9048,7 +9048,7 @@ fn live_filesystem_destroy_refuses_an_unreadable_detached_root() {
     let (victim_id, reference, bytes) = {
         let runtime = inspect(&pool.member, &pool.name);
         let id = runtime.dataset_catalog().lookup("victim").unwrap();
-        let reference = *runtime.dataset_root(id).unwrap();
+        let reference = runtime.dataset_root(id).unwrap();
         (id, reference, runtime.load_root_reference(reference).unwrap())
     };
     let offset = record_payload_offset(&pool.member, &reference.object_key.as_bytes32(), &bytes);
@@ -9766,7 +9766,7 @@ fn snapshot_get_requires_the_captured_volume_root_for_every_property() {
     let saved = runtime.create_volume_snapshot("data@saved").unwrap();
     runtime.resize_volume("data", 8 << 20).unwrap();
     let captured = runtime.load_snapshot_root(saved.snapshot_id).unwrap().source_reference;
-    assert_ne!(runtime.dataset_root(id), Some(&captured));
+    assert_ne!(runtime.dataset_root(id), Some(captured));
     let old = runtime.load_root_reference(captured).unwrap();
     let mut root = LocalFileSystem::open_mounted_on_pool(
         runtime.into_pool(), "root", options, LocalStorageAllocatorPolicy::default(),
@@ -9857,7 +9857,7 @@ fn live_snapshot_get_requires_the_captured_filesystem_root() {
     let runtime = root.pool_runtime();
     let id = runtime.dataset_catalog().snapshot_lookup("root@saved").unwrap();
     let captured = runtime.load_snapshot_root(id).unwrap().source_reference;
-    assert_ne!(runtime.dataset_root(ROOT_DATASET_ID), Some(&captured));
+    assert_ne!(runtime.dataset_root(ROOT_DATASET_ID), Some(captured));
     let old = runtime.load_root_reference(captured).unwrap();
     root.close_mounted().unwrap();
     drop(root);
@@ -9911,7 +9911,7 @@ fn live_snapshot_holds_require_a_readable_captured_root() {
     let other = runtime.dataset_catalog().snapshot_lookup("root@other").unwrap();
     let captured = runtime.load_snapshot_root(saved).unwrap().source_reference;
     assert_ne!(runtime.load_snapshot_root(other).unwrap().source_reference, captured);
-    assert_ne!(runtime.dataset_root(ROOT_DATASET_ID), Some(&captured));
+    assert_ne!(runtime.dataset_root(ROOT_DATASET_ID), Some(captured));
     let bytes = runtime.load_root_reference(captured).unwrap();
     root.close_mounted().unwrap();
     drop(root);
@@ -9966,7 +9966,7 @@ fn live_snapshot_hold_and_release_refuse_an_unreadable_captured_root() {
     let runtime = root.pool_runtime();
     let id = runtime.dataset_catalog().snapshot_lookup("root@saved").unwrap();
     let captured = runtime.load_snapshot_root(id).unwrap().source_reference;
-    assert_ne!(runtime.dataset_root(ROOT_DATASET_ID), Some(&captured));
+    assert_ne!(runtime.dataset_root(ROOT_DATASET_ID), Some(captured));
     let bytes = runtime.load_root_reference(captured).unwrap();
     root.close_mounted().unwrap();
     drop(root);
@@ -10032,7 +10032,7 @@ fn offline_snapshot_holds_require_a_readable_captured_root() {
     let runtime = fs.pool_runtime();
     let id = runtime.dataset_catalog().snapshot_lookup("root@saved").unwrap();
     let captured = runtime.load_snapshot_root(id).unwrap().source_reference;
-    assert_ne!(runtime.dataset_root(ROOT_DATASET_ID), Some(&captured));
+    assert_ne!(runtime.dataset_root(ROOT_DATASET_ID), Some(captured));
     let bytes = runtime.load_root_reference(captured).unwrap();
     fs.close_mounted().unwrap();
     drop(fs);
@@ -10142,13 +10142,13 @@ fn offline_volume_clone_promotion_refuses_an_unreadable_clone_map_before_writes(
         }
         let catalog = runtime.dataset_catalog();
         (
-            *runtime
+            runtime
                 .dataset_root(catalog.lookup("vol").unwrap())
                 .unwrap(),
-            *runtime
+            runtime
                 .dataset_root(catalog.snapshot_lookup("vol@saved").unwrap())
                 .unwrap(),
-            *runtime
+            runtime
                 .dataset_root(catalog.lookup("clone").unwrap())
                 .unwrap(),
         )
@@ -10225,7 +10225,7 @@ fn offline_volume_clone_promotion_refuses_an_unreadable_clone_map_before_writes(
             runtime.dataset_catalog().lineage_parent("clone").unwrap(),
             Some(snapshot_ref.dataset_id)
         );
-        assert_eq!(runtime.dataset_root(clone_ref.dataset_id), Some(&clone_ref));
+        assert_eq!(runtime.dataset_root(clone_ref.dataset_id), Some(clone_ref));
     }
 
     raw.write_all_at(b"T", at).unwrap();
@@ -10237,7 +10237,7 @@ fn offline_volume_clone_promotion_refuses_an_unreadable_clone_map_before_writes(
         None
     );
     for reference in [source_ref, snapshot_ref, clone_ref] {
-        assert_eq!(runtime.dataset_root(reference.dataset_id), Some(&reference));
+        assert_eq!(runtime.dataset_root(reference.dataset_id), Some(reference));
     }
     assert_eq!(
         runtime
@@ -10357,7 +10357,7 @@ fn check_offline_volume_destroy_payload(target: VolumeDeletionTarget) {
         } else {
             runtime.dataset_catalog().lookup(path).unwrap()
         };
-        *runtime.dataset_root(id).unwrap()
+        runtime.dataset_root(id).unwrap()
     };
     let original = selected();
     let origin = (target == VolumeDeletionTarget::Clone)
@@ -16534,7 +16534,7 @@ fn check_offline_voter_bound_volume_edit(edit: VolumeAuthorityEdit) {
             PoolRuntime::open_block_devices(&metadata, members, &pool.name, policy, &options)
                 .unwrap();
         let id = runtime.dataset_catalog().lookup("bound").unwrap();
-        let reference = *runtime.dataset_root(id).unwrap();
+        let reference = runtime.dataset_root(id).unwrap();
         runtime
             .bind_replicated_volume("bound", *id.as_bytes(), reference.digest, journal)
             .unwrap();
@@ -16587,7 +16587,7 @@ fn check_offline_voter_bound_volume_edit(edit: VolumeAuthorityEdit) {
     let runtime =
         PoolRuntime::open_block_devices_read_only(&metadata, members, &pool.name, policy, &options)
             .unwrap();
-    assert_eq!(runtime.dataset_root(original.dataset_id), Some(&original));
+    assert_eq!(runtime.dataset_root(original.dataset_id), Some(original));
     assert_eq!(
         runtime
             .replicated_volume_journal("bound", *original.dataset_id.as_bytes(), original.digest)
@@ -16653,7 +16653,7 @@ fn offline_volume_growth_refuses_an_unreadable_map_before_writes() {
         let mut volume = runtime.open_volume("vol").unwrap();
         volume.write_blocks(&runtime, 0, &payload).unwrap();
         volume.flush(&mut runtime).unwrap();
-        *runtime.dataset_root(id).unwrap()
+        runtime.dataset_root(id).unwrap()
     };
 
     // This fixture writes one map node: the first block of a 4 MiB volume.
@@ -16704,7 +16704,7 @@ fn offline_volume_growth_refuses_an_unreadable_map_before_writes() {
         PoolRuntime::open_block_devices_read_only(&metadata, members, &pool.name, policy, &options)
             .unwrap()
     };
-    assert_eq!(inspect().dataset_root(original.dataset_id), Some(&original));
+    assert_eq!(inspect().dataset_root(original.dataset_id), Some(original));
     success(grow("260MiB"));
     let runtime = inspect();
     let volume = runtime.open_volume("vol").unwrap();
@@ -19198,7 +19198,7 @@ fn offline_filesystem_snapshot_destroy_refuses_an_unreadable_manifest_before_wri
             .dataset_catalog()
             .snapshot_lookup("root@saved")
             .unwrap();
-        let saved_root = *runtime.dataset_root(id).unwrap();
+        let saved_root = runtime.dataset_root(id).unwrap();
         root.close_mounted().unwrap();
         (manifest_key, manifest, id, saved_root)
     };
@@ -19238,7 +19238,7 @@ fn offline_filesystem_snapshot_destroy_refuses_an_unreadable_manifest_before_wri
         let root = open(RecoveryPolicy::ReadOnly);
         assert_eq!(
             root.pool_runtime().dataset_root(saved_id),
-            Some(&saved_root)
+            Some(saved_root)
         );
         assert_eq!(root.read_file("/payload").unwrap(), b"current");
     }
@@ -19293,7 +19293,7 @@ fn offline_snapshot_prune_authenticates_the_later_target_before_writes() {
             .unwrap().unwrap().0;
         let selected = ["root@first", "root@second", "root@newest"].map(|name| {
             let id = runtime.dataset_catalog().snapshot_lookup(name).unwrap();
-            (id, *runtime.dataset_root(id).unwrap())
+            (id, runtime.dataset_root(id).unwrap())
         });
         root.close_mounted().unwrap();
         (key, manifest, selected)
@@ -19322,7 +19322,7 @@ fn offline_snapshot_prune_authenticates_the_later_target_before_writes() {
     {
         let root = open(RecoveryPolicy::ReadOnly);
         for (id, retained) in &selected {
-            assert_eq!(root.pool_runtime().dataset_root(*id), Some(retained));
+            assert_eq!(root.pool_runtime().dataset_root(*id), Some(*retained));
         }
         assert_eq!(root.read_file("/payload").unwrap(), b"current");
     }
@@ -19332,7 +19332,7 @@ fn offline_snapshot_prune_authenticates_the_later_target_before_writes() {
     for (id, _) in &selected[..2] {
         assert!(root.pool_runtime().dataset_root(*id).is_none());
     }
-    assert_eq!(root.pool_runtime().dataset_root(selected[2].0), Some(&selected[2].1));
+    assert_eq!(root.pool_runtime().dataset_root(selected[2].0), Some(selected[2].1));
     assert_eq!(root.extract_snapshot_file_from_open_pool("newest", "/payload").unwrap(), b"newest");
     assert_eq!(root.read_file("/payload").unwrap(), b"current");
 }
@@ -19682,7 +19682,7 @@ fn check_mirror_snapshot_manifest(case: MirrorSnapshotManifestCase) {
             .0;
         let selected = ["root@first", "root@second", "root@newest"].map(|name| {
             let id = runtime.dataset_catalog().snapshot_lookup(name).unwrap();
-            (id, *runtime.dataset_root(id).unwrap())
+            (id, runtime.dataset_root(id).unwrap())
         });
         root.close_mounted().unwrap();
         (key, manifest, selected)
@@ -19742,7 +19742,7 @@ fn check_mirror_snapshot_manifest(case: MirrorSnapshotManifestCase) {
     {
         let root = open(RecoveryPolicy::ReadOnly);
         for (id, retained) in &selected {
-            assert_eq!(root.pool_runtime().dataset_root(*id), Some(retained), "{refused:?}");
+            assert_eq!(root.pool_runtime().dataset_root(*id), Some(*retained), "{refused:?}");
         }
     }
     let error = String::from_utf8_lossy(&refused.stderr);
@@ -19766,7 +19766,7 @@ fn check_mirror_snapshot_manifest(case: MirrorSnapshotManifestCase) {
     let mut root = open(RecoveryPolicy::ReadOnly);
     for (index, (id, retained)) in selected.iter().enumerate() {
         let deleted = index == 1 || (prune && index == 0);
-        assert_eq!(root.pool_runtime().dataset_root(*id), (!deleted).then_some(retained));
+        assert_eq!(root.pool_runtime().dataset_root(*id), (!deleted).then_some(*retained));
     }
     assert_eq!(root.extract_snapshot_file_from_open_pool("newest", "/payload").unwrap(), b"newest");
     assert_eq!(root.read_file("/payload").unwrap(), b"current");
@@ -20406,7 +20406,7 @@ fn offline_filesystem_rollback_does_not_restore_a_captured_orphan() {
         .dataset_catalog()
         .snapshot_lookup("root@saved")
         .unwrap();
-    let retained_root = *runtime.dataset_root(id).unwrap();
+    let retained_root = runtime.dataset_root(id).unwrap();
     drop(before);
 
     success(
@@ -20425,7 +20425,7 @@ fn offline_filesystem_rollback_does_not_restore_a_captured_orphan() {
     );
     assert_eq!(
         restored.pool_runtime().dataset_root(id),
-        Some(&retained_root)
+        Some(retained_root)
     );
     assert_eq!(
         restored

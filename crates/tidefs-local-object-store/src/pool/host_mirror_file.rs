@@ -2,6 +2,7 @@
 //! One funded immutable file graph on both ordinary raw mirror members.
 
 use super::*;
+use crate::host_io::Pending;
 
 const MEMBERS: [usize; 2] = [0, 1];
 
@@ -11,6 +12,10 @@ pub(super) struct MirrorPrefix {
     first_done: bool,
     ceiling: u64,
     next_generation: u64,
+}
+
+impl MirrorPrefix {
+    pub(super) fn awaiting_first(&self) -> bool { !self.first_done }
 }
 
 impl Pool {
@@ -71,9 +76,10 @@ impl Pool {
         &mut self, host: &HostIo, leaves: &[(ObjectKey, &[u8])], parent: ObjectKey,
         paid: u64, encode: impl FnOnce(&[PrepublicationLeaf]) -> Vec<u8>,
     ) -> Result<Option<PendingHostBody>> {
+        self.require_host(host)?;
         self.ensure_writable_owner("post hosted mirrored file")?;
         if self.host_selector_busy() || !self.has_host_mirror_file_layout() { return Ok(None); }
-        let Some(turn) = host.begin_install() else { return Ok(None); };
+        let Some(turn) = host.transactions().begin_install(crate::pool::transactions::Placement::Independent) else { return Ok(None); };
         let count = leaves.len() + 1;
         let first = self.next_placement_receipt_generation;
         let ceiling = self.reserved_placement_receipt_generation_through;
@@ -110,7 +116,7 @@ impl Pool {
         let Some(offer) = host.reserve(Lane::Barrier).map_err(|error| {
             self.raw_store_mutation_allowed.fence_transition();
             io_error("reserve hosted mirror append barrier", path(), error)
-        })? else { return Ok(None); };
+        })? else { return Err(super::FileBodyWait::new(Lane::Barrier, None).error()); };
         self.validate_receipt_generation_high_water()?;
         self.close_joined_rebuild_reader();
         let result = (|| {
@@ -124,6 +130,7 @@ impl Pool {
             let pending = left.post(offer, path())?;
             Ok(PendingHostBody {
                 owner: Arc::clone(&self.raw_store_mutation_allowed), host: host.clone(), _turn: turn,
+                private_volume: false,
                 posted: Some(PostedBody { io: BodyIo::Pending(pending), class: IoClass::Data, receipts,
                     placement: Placement::MirrorPrefix(MirrorPrefix {
                         prefixes: Box::new([left, right]), first_done: false, ceiling, next_generation,
@@ -134,22 +141,46 @@ impl Pool {
         result.map(Some)
     }
 
-    // Invoked only after consuming Done from the exact current Pending.
-    // Caller owns all attempted-error fencing and has returned its port.
-    pub(super) fn advance_host_mirror(
-        &mut self, body: &mut PendingHostBody, mut mirror: MirrorPrefix, receipts: Vec<PlacementReceipt>,
-    ) -> Result<Option<Vec<PlacementReceipt>>> {
-        if body.host.lost() || !self.host_selector_busy() || !self.has_host_mirror_file_layout()
+    fn check_host_mirror_file(&self, host: &HostIo, mirror: &MirrorPrefix, receipts: &[PlacementReceipt]) -> Result<()> {
+        if host.lost() || !self.host_selector_busy() || !self.has_host_mirror_file_layout()
             || self.next_placement_receipt_generation != mirror.next_generation
             || self.reserved_placement_receipt_generation_through != mirror.ceiling
             || receipts.iter().any(|receipt| receipt.epoch != self.placement_epoch
                 || !self.hosted_exact_targets(receipt, &MEMBERS)
                 || self.raw_mirror_split_omission(receipt.object_key).is_some())
         { return Err(invalid("hosted mirror lost its exact Pool placement authority")); }
+        Ok(())
+    }
+
+    /// The original left request proved no write. The right hold must
+    /// still be unposted, and both media predecessors must match before
+    /// either staged hold is released.
+    pub(super) fn cancel_unwritten_host_mirror(&mut self, host: &HostIo, mirror: MirrorPrefix,
+        receipts: &[PlacementReceipt], terminal: &Pending,
+    ) -> Result<()> {
+        if mirror.first_done { return Err(invalid("mirror mate cannot cancel a completed first leg")); }
+        self.check_host_mirror_file(host, &mirror, receipts)?;
+        self.validate_receipt_generation_high_water()?;
+        let [left, right] = *mirror.prefixes;
+        let left = self.devices[0].store_mut().verify_unwritten_host_prefix(left, Some(terminal))?;
+        let right = self.devices[1].store_mut().verify_unwritten_host_prefix(right, None)?;
+        if host.lost() { return Err(invalid("unwritten mirror prefix lost its original host")); }
+        self.devices[0].store_mut().release_unwritten_host_prefix(left)?;
+        self.devices[1].store_mut().release_unwritten_host_prefix(right)?;
+        Ok(())
+    }
+
+    // Invoked only after consuming Done from the exact current Pending.
+    // Caller owns all attempted-error fencing. Keep the port through the mate.
+    pub(super) fn advance_host_mirror(
+        &mut self, body: &mut PendingHostBody, mut mirror: MirrorPrefix, receipts: Vec<PlacementReceipt>, previous: Pending,
+    ) -> Result<Option<Vec<PlacementReceipt>>> {
+        self.check_host_mirror_file(&body.host, &mirror, &receipts)?;
         self.devices[0].store().recheck_host_prefix(&mirror.prefixes[0], true)?;
         self.devices[1].store().recheck_host_prefix(&mirror.prefixes[1], mirror.first_done)?;
         if !mirror.first_done {
-            let offer = self.next_host_body_barrier(&body.host)?;
+            let offer = previous.continue_barrier()
+                .map_err(|error| io_error("advance hosted mirror barrier", path(), error))?;
             let pending = mirror.prefixes[1].post(offer, path())?;
             mirror.first_done = true;
             body.posted = Some(PostedBody { io: BodyIo::Pending(pending), class: IoClass::Data, receipts,

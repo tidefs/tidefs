@@ -275,3 +275,23 @@ Proof. destruct stop; discriminate. Qed.
 Theorem shutdown_still_works lost : choose true lost = Shutdown.
 Proof. reflexivity. Qed.
 End LostControl.
+
+(* A live provider, port and epoch are insufficient: the lent member and
+   the duty must be attached to exactly the same imported Pool. Identity
+   is an allocation instance retained by a Weak, not a reusable label. *)
+Module MemberImport.
+Definition register (owner : option nat) candidate :=
+  match owner with None => Some candidate | Some _ => owner end.
+Definition lend (owner : option nat) (duty : nat) (live : bool) :=
+  match owner with Some id => live && Nat.eqb id duty | None => false end.
+Theorem no_rebind id another : register (Some id) another = Some id.
+Proof. reflexivity. Qed.
+Theorem no_foreign_loan owner duty live :
+  lend owner duty live = true -> owner = Some duty /\ live = true.
+Proof.
+  destruct owner as [id|]; simpl; [|discriminate].
+  rewrite andb_true_iff, Nat.eqb_eq. intros [L E]. now subst.
+Qed.
+Print Assumptions no_rebind.
+Print Assumptions no_foreign_loan.
+End MemberImport.

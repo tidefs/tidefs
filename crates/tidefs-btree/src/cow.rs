@@ -242,6 +242,7 @@ impl<K: Ord + Clone, V: Clone, const MAX_LEAF: usize, const MAX_INTERNAL: usize>
         written: &mut Vec<NodeId>,
     ) -> Result<NodeId, CowFlushError> {
         match node {
+            BTreeNode::Shared(child) => self.flush_node(child, store, _serde, written),
             BTreeNode::Leaf(entries, _) => {
                 let mut body = Vec::new();
                 for (k, v) in entries {
