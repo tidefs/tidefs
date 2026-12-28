@@ -168,6 +168,12 @@ impl PendingHostBody {
 
     pub(super) fn volume_host(&self) -> &HostIo { &self.host }
 
+    /// A mounted singleton can keep its dirty version only when this
+    /// precise prefix is subsequently cancelled with no bytes written.
+    pub fn singleton_prefix(&self) -> bool {
+        self.posted.as_ref().is_some_and(|job| matches!(job.placement, Placement::Prefix(_)))
+    }
+
     pub fn volume_in_flight(&self) -> bool { self.posted.is_some() }
 
     pub fn abort_volume(&mut self) {

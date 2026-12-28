@@ -409,7 +409,7 @@ impl Pool {
                 return Err(invalid("hosted canonical checkpoint lost its Pool selector ticket"));
             }
             job.pending = Some(job.raw[0].post(barrier, offer, path())?);
-            Ok(())
+            RawHostCheckpoint::reserve_peers(&job.raw)
         })();
         if let Err(error) = posted {
             job.abort();

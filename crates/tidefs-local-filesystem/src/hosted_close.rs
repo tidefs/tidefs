@@ -499,21 +499,23 @@ impl SharedPoolDatasetOwner {
         // A selector started on the previous poll must be completed even
         // when a concurrent mutation has made the logical result stale.
         owner.ensure_mutation_allowed("join immutable file patch").map_err(|e| map_errno(&e))?;
-        let returned = owner.store.pool_mut().collect_host_body(&mut patch.body);
+        let returned = owner.store.collect_file_placements(&mut patch.body);
         if !matches!(&returned, Ok(None)) {
             if let Some((_, files)) = drain { files.place(None); }
         }
         let receipt = match returned {
-            Ok(Some(receipt)) => receipt,
+            Ok(Some(mut receipts)) => match receipts.pop() {
+                Some(receipt) => receipt,
+                None => { owner.abandon_hosted_checkpoint(); return Err(Errno::EIO); }
+            },
             Ok(None) if patch.body.completion_readiness().is_none() => return Ok(HostedClosePoll::Busy),
             Ok(None) => return Ok(HostedClosePoll::Pending),
             Err(error) => {
-                // The lower collector marks an unknown effect as fenced and
-                // retains any unconsumed provider work. A consumed clean
-                // refusal must not be upgraded to a lost install on Drop.
-                if owner.store.publication_requires_reopen() || patch.body.volume_in_flight() {
-                    owner.abandon_hosted_checkpoint();
+                if owner.store.publication_requires_reopen() {
+                    owner.arm_mutation_reopen_fence();
                 } else {
+                    // A proved singleton refusal keeps the dirty version.
+                    // Do not turn the consumed terminal into loss on drop.
                     close.phase = Phase::Terminal;
                     close.grant.take();
                 }

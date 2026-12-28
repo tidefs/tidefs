@@ -1300,6 +1300,22 @@ impl PoolRuntime {
         self.publication_requires_reopen || self.pool.mutation_requires_reopen()
     }
 
+    /// Both close and a finite sync drain own previously accepted edits.
+    /// Proof of no physical effect lets the Store restore its append holds;
+    /// it does not make a failed mirrored writeback a successful file cut.
+    #[cfg(target_os = "linux")]
+    pub fn collect_file_placements(&mut self, body: &mut tidefs_local_object_store::pool::PendingHostBody)
+        -> std::result::Result<Option<Vec<PlacementReceipt>>, StoreError>
+    {
+        let singleton = body.singleton_prefix();
+        let result = self.pool.collect_host_graph(body);
+        if result.is_err() && (!singleton || body.volume_in_flight() || self.publication_requires_reopen()) {
+            self.publication_requires_reopen = true;
+            self.file_dependencies().fence();
+        }
+        result
+    }
+
     /// Only a plain, independent buffered overwrite may use this window.
     /// This is a gate, not a byte grant: replace_filesystem must still
     /// price the actual claim against the live ledger under this owner.

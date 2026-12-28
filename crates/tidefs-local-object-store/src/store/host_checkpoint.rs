@@ -164,16 +164,28 @@ const APPEND_STAGED: u8 = 0;
 const APPEND_SENDING: u8 = 1;
 const APPEND_POSTED: u8 = 2;
 const APPEND_WITHDRAWN: u8 = 3;
+// Exact reserved mate of an already posted selection. The old pair can
+// be verified; this is neither a send witness nor an allocation right.
+const APPEND_RESERVED: u8 = 4;
 
 impl AppendExclusion {
     pub(super) fn readable_at(&self, generation: u64) -> bool {
-        self.generation == generation && self.posted()
+        self.generation == generation && matches!(self.read_phase.load(Ordering::Acquire), APPEND_POSTED | APPEND_RESERVED)
+    }
+
+    fn reserve_peer(&self, first: &Self) -> Result<()> {
+        if !first.posted() || self.read_phase.compare_exchange(
+            APPEND_STAGED, APPEND_RESERVED, Ordering::AcqRel, Ordering::Acquire,
+        ).is_err() { return Err(invalid()); }
+        Ok(())
     }
 
     fn posted(&self) -> bool { self.read_phase.load(Ordering::Acquire) == APPEND_POSTED }
 
     fn start_send(&self) -> bool {
-        self.read_phase.compare_exchange(APPEND_STAGED, APPEND_SENDING, Ordering::AcqRel, Ordering::Acquire).is_ok()
+        let phase = self.read_phase.load(Ordering::Acquire);
+        matches!(phase, APPEND_STAGED | APPEND_RESERVED)
+            && self.read_phase.compare_exchange(phase, APPEND_SENDING, Ordering::AcqRel, Ordering::Acquire).is_ok()
     }
 
     fn confirm_send(&self) { self.read_phase.store(APPEND_POSTED, Ordering::Release); }
@@ -297,6 +309,14 @@ impl HostAppend {
 }
 
 impl RawHostCheckpoint {
+    /// All checkpoint exclusions have been installed and the first prepare
+    /// is in flight. Reads still check each member's exact predecessor.
+    pub(crate) fn reserve_peers(group: &[Self]) -> Result<()> {
+        let Some((first, rest)) = group.split_first() else { return Err(invalid()); };
+        for peer in rest { peer.exclusion.reserve_peer(&first.exclusion)?; }
+        Ok(())
+    }
+
     pub(crate) fn birth(&self) -> u64 { self.receipt.sequence }
 
     pub(crate) fn post_handoff(&mut self, offer: Offer, path: &Path) -> Result<Pending> {
@@ -312,6 +332,9 @@ impl RawHostCheckpoint {
 
     pub(crate) fn post(&self, barrier: Barrier, offer: Offer, path: &Path) -> Result<Pending> {
         if self.prior_body.as_ref().is_some_and(|prior| !prior.bound()) { return Err(invalid()); }
+        // The later selector post reuses this member's prepare. Its
+        // first send alone consumes the staged or paired reservation.
+        if !self.exclusion.posted() && !self.exclusion.start_send() { return Err(invalid()); }
         let pending = self.append.post(barrier, offer, path)?;
         self.exclusion.confirm_send();
         Ok(pending)
@@ -323,6 +346,12 @@ impl Drop for RawHostCheckpoint {
 }
 
 impl RawHostPrefix {
+    pub(crate) fn reserve_peer(&self, first: &Self) -> Result<()> {
+        if !Arc::ptr_eq(&self.owner, &first.owner) || !self.owner.host_selecting()
+            || !self.owner.allows_mutation() { return Err(invalid()); }
+        self.exclusion.reserve_peer(&first.exclusion)
+    }
+
     pub(crate) fn post(&self, offer: Offer, path: &Path) -> Result<Pending> {
         let result = (|| {
             if !self.owner.host_selecting() || !self.owner.allows_mutation()
@@ -632,7 +661,7 @@ impl LocalObjectStore {
     }
 
     /// A posted leg requires its own terminal no-write witness. An unposted
-    /// mirror mate must still be in the original staged state, not sending.
+    /// mirror mate must still be reserved for this turn, not sending.
     pub(crate) fn verify_unwritten_host_prefix(&mut self, job: RawHostPrefix, terminal: Option<&Pending>)
         -> Result<UnwrittenHostPrefix>
     {
@@ -641,7 +670,7 @@ impl LocalObjectStore {
             Some(pending) if pending.terminal() && pending.refused_prefix() => {
                 job.owner.require_host(pending.issuing_host())?;
             }
-            None if job.exclusion.read_phase.load(Ordering::Acquire) == APPEND_STAGED => (),
+            None if job.exclusion.read_phase.load(Ordering::Acquire) == APPEND_RESERVED => (),
             _ => return Err(invalid()),
         }
         self.recheck_host_prefix(&job, terminal.is_some())?;
@@ -1216,8 +1245,25 @@ mod tests {
         });
         store.hosted_read_file.as_ref().unwrap().announce(&hold);
         assert!(gate.begin_host_selection());
-        // A second mirror member can have an announced but unposted hold.
+        // An announcement is not sufficient. Only a posted first leg
+        // covers the exact mate, never a draft, send or withdrawn hold.
         assert!(matches!(cached.hosted_pair(key, copy).unwrap(), HostedPair::Pending));
+        let first = AppendExclusion {
+            span: hold.span, receipt_selection: hold.receipt_selection, generation: hold.generation,
+            replay: hold.replay.clone(), births: hold.births.clone(), keys: AppendNames::with_capacity(0),
+            has_prior_body: false, read_phase: APPEND_STAGED.into(),
+        };
+        assert!(hold.reserve_peer(&first).is_err());
+        assert!(first.start_send());
+        assert!(hold.reserve_peer(&first).is_err());
+        first.confirm_send();
+        hold.reserve_peer(&first).unwrap();
+        assert!(!hold.posted());
+        assert!(!hold.readable_at(cached.expected.wrapping_add(1)));
+        assert!(matches!(cached.hosted_pair(key, copy).unwrap(), HostedPair::Current(found) if found == pair));
+        store.retired_raw_births.write().unwrap().insert(pair.1.sequence);
+        assert!(matches!(cached.hosted_pair(key, copy).unwrap(), HostedPair::Excluded));
+        store.retired_raw_births.write().unwrap().remove(&pair.1.sequence);
         assert!(hold.start_send());
         assert!(matches!(cached.hosted_pair(key, copy).unwrap(), HostedPair::Pending));
         hold.confirm_send();
@@ -1227,6 +1273,8 @@ mod tests {
         store.retired_raw_births.write().unwrap().remove(&pair.0.sequence);
         store.withdraw_hosted_append_read(&hold);
         assert!(!hold.readable_at(cached.expected));
+        assert!(hold.reserve_peer(&first).is_err());
+        assert!(!hold.start_send());
         assert!(!store.hosted_read_slots_available());
         assert!(matches!(cached.hosted_pair(key, copy).unwrap(), HostedPair::Pending));
         gate.finish_host_selection();

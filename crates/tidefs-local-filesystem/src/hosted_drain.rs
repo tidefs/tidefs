@@ -519,7 +519,7 @@ impl Drain {
                     if !self.stamp.matches(&owner, &self.files) { return Err(Errno::EIO); }
                     let ticket = self.files.ticket(&owner.store, self.stamp.dataset).ok_or(Errno::EIO)?;
                     owner.owner.file_drain_ticket = Some(crate::FileDrainAccess::Materialize(ticket));
-                    let returned = owner.store.pool_mut().collect_host_graph(&mut group.body);
+                    let returned = owner.store.collect_file_placements(&mut group.body);
                     // A prefix keeps its own port until this terminal.
                     // A disjoint install may already have returned it.
                     if !matches!(&returned, Ok(None)) { self.files.place(None); }
@@ -528,8 +528,8 @@ impl Drain {
                         Ok(None) if group.body.completion_readiness().is_none() => return Ok(HostedStep::Busy),
                         Ok(None) => return Ok(HostedStep::Pending(())),
                         Err(error) => {
-                            if owner.store.publication_requires_reopen() || group.body.volume_in_flight() {
-                                owner.abandon_hosted_checkpoint();
+                            if owner.store.publication_requires_reopen() {
+                                owner.arm_mutation_reopen_fence();
                             } else {
                                 self.pending.take();
                             }

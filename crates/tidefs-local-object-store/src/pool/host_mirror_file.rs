@@ -128,6 +128,7 @@ impl Pool {
             }
             self.next_placement_receipt_generation = next_generation;
             let pending = left.post(offer, path())?;
+            right.reserve_peer(&left)?;
             Ok(PendingHostBody {
                 owner: Arc::clone(&self.raw_store_mutation_allowed), host: host.clone(), _turn: turn,
                 private_volume: false,
