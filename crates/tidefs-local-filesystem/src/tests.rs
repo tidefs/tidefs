@@ -4018,7 +4018,7 @@ fn allocation_maps_follow_inode_lifetime_on_pool_backed_filesystem() {
     assert!(fs.filesystem.authenticated_content_allocation_cache.live_entries(&records[1]).is_none(),
             "removed closed inode still owns its allocation map");
 
-    fs.unlink_child_retaining_inode(ROOT_INODE_ID, b"held", "/held").unwrap();
+    fs.unlink_child_by_inode(ROOT_INODE_ID, b"held", "/held", true).unwrap();
     assert!(fs.filesystem.authenticated_content_allocation_cache.live_entries(&records[2]).is_some());
     assert_eq!(fs.read_file_range_by_inode(held, 0, payload.len()).unwrap(), payload);
     assert!(fs.finalize_orphan_inode(held).unwrap());
@@ -19840,7 +19840,7 @@ fn detached_filesystem_destroy_refuses_a_selected_orphan_without_its_marker() {
         let inode = fs.create_file("/orphan", 0o644).unwrap().inode_id;
         fs.write_file("/orphan", 0, b"unlinked but still committed")
             .unwrap();
-        fs.unlink_child_retaining_inode(ROOT_INODE_ID, b"orphan", "/orphan")
+        fs.unlink_child_by_inode(ROOT_INODE_ID, b"orphan", "/orphan", true)
             .unwrap();
         fs.fsync_all().unwrap();
         inode

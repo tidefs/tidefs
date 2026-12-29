@@ -148,7 +148,7 @@ impl PoolDatasetOwner {
         // A later first edit will see the new atime. If the speculative
         // overwrite came first, keep the access even if that write aborts.
         if let Some(base) = self.filesystem.mutation_delta.as_mut()
-            .and_then(|delta| delta.old_inodes.get_mut(&id)?.as_mut())
+            .and_then(|delta| delta.old_inodes.get_mut(&id)?.before.as_mut())
         {
             base.posix_time.atime_ns = atime_ns;
         }
@@ -697,7 +697,7 @@ impl PoolDatasetOwner {
             // Never scan the whole dirty set. Only a bounded roster born in
             // this undo base may remain open across a metadata reply. Live
             // content, base and grant must still name exactly those files.
-            let born = |id: &InodeId| matches!(delta.old_inodes.get(id), Some(None));
+            let born = |id: &InodeId| delta.old_inodes.get(id).is_some_and(|row| row.before.is_none());
             if group.commit_group_elapsed() >= std::time::Duration::from_secs(2)
                 || fs.write_buffers.len() >= OPS as usize || !self.buffered_keys_match()
                 || !fs.write_buffers.keys().all(born)

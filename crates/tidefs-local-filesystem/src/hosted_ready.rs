@@ -69,7 +69,9 @@ impl FilesystemDatasetEngine {
         let d = fs.mutation_delta.as_ref()?;
         let state = &fs.state;
         let buffered = &fs.write_buffers;
-        let old = d.old_inodes.get(&id)?.as_ref()?;
+        let history = d.old_inodes.get(&id)?;
+        if history.inserted_marker || history.queued_check { return None; }
+        let old = history.before.as_ref()?;
         let live = state.inodes.get(&id)?;
         if !state.dirty_inodes.contains(&id) || !state.dirty_content.contains(&id)
             || !state.dirty_extent_maps.contains(&id) || !fs.pending_permits.contains_key(&id)
@@ -191,7 +193,7 @@ impl DeferredFiles {
         let buffer = take(&mut fs.write_buffers);
         let mut other = Vec::with_capacity(buffer.len() - 1);
         let mut detach = |id| {
-            let old = d.old_inodes.remove(&id).flatten().expect("validated preimage");
+            let old = d.old_inodes.remove(&id).and_then(|row| row.before).expect("validated preimage");
             let pending = std::mem::replace(table.get_mut(&id).expect("validated edit"), old);
             state.dirty_inodes.remove(&id);
             state.dirty_content.remove(&id);
@@ -268,7 +270,7 @@ impl DeferredFiles {
             if on_successor { work.inherited = work.buffered; }
             let Some(row) = table.get_mut(&inode) else { return false; };
             let base = std::mem::replace(row, pending);
-            if delta.old_inodes.insert(inode, Some(base)).is_some() || !fs.dirty_set.attach_buffered(inode, work)
+            if delta.old_inodes.insert(inode, InodeHistory::existing(base)).is_some() || !fs.dirty_set.attach_buffered(inode, work)
                 || fs.pending_permits.insert(inode, permit).is_some() { return false; }
             state.dirty_inodes.insert(inode);
             state.dirty_content.insert(inode);

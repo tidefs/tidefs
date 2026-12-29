@@ -8,6 +8,45 @@ reduce the durability contract or change deployed Pools.
 
 ## Succession design and acceptance
 
+### Carry an inode's bindings through its last reference
+
+At `89d420cd13` removing an ordinary name discarded the selected metadata
+base. A final unlink, directory removal or last close also dropped the
+committed object keys and extent map immediately. A clean group abort
+could restore the name and inode but not those bindings. Replacement
+rename kept them, with two different implementations depending on who
+held the selection turn. A full rewrite on the next sync cannot restore
+the missing rollback state.
+
+The filesystem owns the lifetime decision. The adapter supplies the open
+handle facts. Another link keeps the inode. A held last link keeps a
+zero-link inode, its storage and the derivative marker until final
+release. Only actual removal withdraws the bindings. Move them once into
+the group that already owns the first inode and directory images. A
+rename savepoint can return just that removal without reversing an older
+edit. The live allocator still follows its own undo rule; a posted rename
+must not spend that space before selection. The Pool alone retires media.
+
+An issued number can be born and removed in the same group. Require an
+explicit withdrawal, no selected key, no live record or map and an unset
+predecessor bit. Advance the cursor without installing a row or setting a
+bit. A selected removal instead consumes the authenticated prior rows and
+clears exactly one bit. Retain the whole membership of a touched pack
+when checking it, even when several neighbors disappear. An absent key
+is not by itself evidence for either transition. A refused attempt keeps
+the candidate available to retry. Group abort puts back the moved bindings;
+an uncertain result fences the import. Recovery sees only selected rows.
+
+Reject a difference from the full writer in commitments, row order or
+writes, a lost map on refusal, a reused number, or stale data through a
+held handle. Exercise the mounted workload through deletion, sync, final
+close, refill, scrub and cold import. Include directory handles, surviving
+links, rollback and a changed predecessor. Compare the cost through full
+sync and reopening with the parent, stock and OpenZFS. This removes a
+population walk on eligible edits. Dirty packs, large directories, the
+bitmap and flat manifest commitments can still dominate memory and time.
+No replay, on-disk, worker, close or rename acknowledgement contract changes.
+
 ### Recover the serving view before lending member evidence
 
 A failed prepare can leave a complete later root and a new receipt
@@ -256,8 +295,8 @@ than inventing a second way to admit changes. This does not enable any
 new intent kind or change head selection or replay.
 
 Under the original selected root, require every newly allocated number
-in order, one live row each, no prior binding or allocation bit, and exact
-new counts. Insert the new runs after the old namespace and **before**
+in order, one live row or a proven withdrawal each, no prior binding or
+allocation bit, and exact new counts. Insert the new runs after the old namespace and **before**
 the first extent row. Recovery already checks this partition. Extend the
 bitmap and change only the proven bits. Expand an old pack as a unit;
 its unchanged members may not come from a new inode. An authenticated

@@ -151,7 +151,6 @@ struct Release {
     directory: Option<DirectoryTable>,
     content_dirty: bool,
     map_dirty: bool,
-    uncommitted_map: Option<tidefs_extent_map::ExtentMap>,
     accounting: SpaceAccounting,
     capacity: DatasetCapacitySnapshot,
     nominations: Vec<ReclaimQueueEntry>,
@@ -159,24 +158,13 @@ struct Release {
 }
 
 impl RenameUndo {
-    pub(super) fn withdraw(&mut self, owner: &mut PoolDatasetOwner, record: InodeRecord) {
+    pub(super) fn withdraw(&mut self, owner: &mut PoolDatasetOwner, record: InodeRecord) -> Result<()> {
         let id = record.inode_id;
+        owner.filesystem.withdraw_bindings(id)?;
         let accounting = owner.filesystem.state.space_accounting.clone();
         let capacity = owner.filesystem.dataset_capacity.snapshot_for_rollback();
-        let (mut nominations, mut tombstone) = if record.kind() == NodeKind::Dir {
-            (Vec::new(), None)
-        } else {
-            owner.account_final_inode_release(&record);
-            (owner.inode_release_nominations(&record, true),
-                Some(ReclaimObjectKey(*owner.object_keyspace().inode(id).as_bytes())))
-        };
+        let (nominations, tombstone) = owner.nominate_last_release(&record, true);
         let fs = &mut *owner.filesystem;
-        {
-            let mut queue = fs.reclaim_queue.lock().unwrap();
-            nominations.retain(|row| queue.get(&row.object_key).is_none() && queue.insert(*row));
-            tombstone = tombstone.filter(|key| queue.get(key).is_none()
-                && queue.insert(ReclaimQueueEntry::new(*key, -1, ReclaimQueueFamily::InodeTombstone)));
-        }
         let delta = fs.mutation_delta.as_mut().expect("tracked rename");
         delta.rename_release = Some(id);
         let state = &mut fs.state;
@@ -185,19 +173,10 @@ impl RenameUndo {
         let content_dirty = state.dirty_content.remove(&id);
         let map_dirty = state.dirty_extent_maps.remove(&id);
         state.dirty_inodes.remove(&id);
-        state.known_inode_ids.remove(&id);
-        let mut extent = state.extent_maps.lock().unwrap().remove(&id);
-        if let Some(inode) = state.committed_inode_keys.remove(&id) {
-            delta.removed_bindings.insert(id, RemovedMetadataBinding {
-                inode, directory: state.committed_directory_keys.remove(&id),
-                extent_birth: state.last_extent_map_write_tx.remove(&id), extent: extent.take(),
-            });
-        } else {
-            fs.metadata_base = None;
-        }
         self.release = Some(Release { record, directory, content_dirty, map_dirty,
-            uncommitted_map: extent, accounting, capacity, nominations, tombstone });
+            accounting, capacity, nominations, tombstone });
         fs.inode_cache.borrow_mut().invalidate(id);
+        Ok(())
     }
 }
 
@@ -212,13 +191,7 @@ impl Release {
         state.known_inode_ids.insert(id);
         if self.content_dirty { state.dirty_content.insert(id); }
         if self.map_dirty { state.dirty_extent_maps.insert(id); }
-        let extent = if let Some(binding) = delta.removed_bindings.remove(&id) {
-            state.committed_inode_keys.insert(id, binding.inode);
-            if let Some(key) = binding.directory { state.committed_directory_keys.insert(id, key); }
-            if let Some(birth) = binding.extent_birth { state.last_extent_map_write_tx.insert(id, birth); }
-            binding.extent
-        } else { self.uncommitted_map };
-        if let Some(map) = extent { state.extent_maps.lock().unwrap().insert(id, map); }
+        delta.removed_bindings.remove(&id)?.restore(state, id);
         fs.dataset_capacity.restore_from_snapshot(&self.capacity);
         state.space_accounting = self.accounting;
         let mut queue = fs.reclaim_queue.lock().unwrap();

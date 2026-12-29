@@ -17,7 +17,7 @@ use crate::root_authentication_wire::ROOT_AUTHENTICATION_SUPERBLOCK_DOMAIN;
 use crate::transaction_extent_map;
 use crate::types::TransactionManifestObjectRole::*;
 use crate::types::{InodeRecord, RootAuthenticationCode, TransactionManifestEntry};
-use crate::{FileSystemState, RemovedMetadataBinding, Result};
+use crate::{FileSystemState, InodeHistory, RemovedMetadataBinding, Result};
 
 /// A complete in-place edit captured by the mounted owner from an installed,
 /// clean predecessor. The caller must exclude other mutations through staging
@@ -29,7 +29,7 @@ use crate::{FileSystemState, RemovedMetadataBinding, Result};
 pub(crate) struct FilesystemCheckpointEdits<'a> {
     pub(crate) predecessor: RootAuthenticationCode,
     pub(crate) first_unissued: u64,
-    pub(crate) old_inodes: &'a BTreeMap<InodeId, Option<InodeRecord>>,
+    pub(crate) old_inodes: &'a BTreeMap<InodeId, InodeHistory>,
     pub(crate) old_extent_maps: &'a BTreeMap<InodeId, Option<ExtentMap>>,
     pub(crate) removed: &'a BTreeMap<InodeId, RemovedMetadataBinding>,
 }
@@ -73,8 +73,6 @@ impl FilesystemCheckpointEdits<'_> {
                 .any(|id| !self.old_inodes.contains_key(id))
             || state.dirty_extent_maps.iter().any(|id| !self.old_extent_maps.contains_key(id))
             || self.old_extent_maps.keys().any(|id| !self.old_inodes.contains_key(id))
-            || self.removed.keys().any(|id| !self.old_inodes.contains_key(id)
-                || state.inodes.contains_key(id) || self.old_extent_maps.contains_key(id))
         {
             return Ok(None);
         }
@@ -104,8 +102,9 @@ impl FilesystemCheckpointEdits<'_> {
         let mut retained_content = BTreeSet::new();
         let mut covered = BTreeSet::new();
         let mut last = 0;
-        for (&id, old) in self.old_inodes {
-            let Some(old) = old else {
+        for (&id, history) in self.old_inodes {
+            let Some(old) = &history.before else {
+                if self.removed.contains_key(&id) { continue; }
                 if last > namespace_end || covered.contains(&id) { return Err(invalid_run()); }
                 namespace.insert(id, namespace_end..namespace_end);
                 last = namespace_end;
@@ -115,7 +114,7 @@ impl FilesystemCheckpointEdits<'_> {
             if state.inodes.get(&id).is_some_and(|current| {
                 old.is_file_like() != current.is_file_like()
                     || old.carries_child_namespace() != current.carries_child_namespace()
-            }) || (state.inodes.get(&id).is_none() && !self.removed.contains_key(&id)) {
+            }) {
                 return Ok(None);
             }
             let Some(key) = self.inode_key(state, id) else {
@@ -140,7 +139,7 @@ impl FilesystemCheckpointEdits<'_> {
                 for (i, row) in members.into_iter().enumerate() {
                     let member = row.inode_id;
                     let before = self.old_inodes.get(&member)
-                        .map_or_else(|| state.inodes.get(&member), Option::as_ref);
+                        .map_or_else(|| state.inodes.get(&member), |row| row.before.as_ref());
                     if self.inode_key(state, member) != Some(key) || !covered.insert(member)
                         || !before.is_some_and(|before| before == &row)
                         || state.inodes.get(&member).is_some_and(|live| !live.is_file_like()
@@ -196,16 +195,12 @@ impl FilesystemCheckpointEdits<'_> {
         }
 
         let mut extents = BTreeMap::new();
-        let mut old_maps: BTreeMap<_, _> = self.old_extent_maps.iter()
-            .filter_map(|(&id, map)| map.as_ref().map(|old| (id, old))).collect();
-        for (&id, binding) in self.removed {
-            match (&binding.extent, binding.extent_birth) {
-                (Some(map), Some(_)) => { old_maps.insert(id, map); }
-                (None, None) => {}
-                _ => return Ok(None),
-            }
-        }
-        for (id, old) in old_maps {
+        // Visit the one ordered edit set. Projection and withdrawal are
+        // disjoint and both already own the authenticated map before-image.
+        for &id in self.old_inodes.keys() {
+            let old = self.removed.get(&id).and_then(|binding| binding.extent.as_ref())
+                .or_else(|| self.old_extent_maps.get(&id).and_then(Option::as_ref));
+            let Some(old) = old else { continue; };
             let birth = self.removed.get(&id).and_then(|binding| binding.extent_birth)
                 .or_else(|| state.last_extent_map_write_tx.get(&id).copied())
                 .filter(|&birth| birth != 0 && birth <= prior.manifest().transaction_id)
@@ -269,14 +264,17 @@ impl FilesystemCheckpointEdits<'_> {
         }
         let words = usize::try_from(births.end.div_ceil(64)).map_err(|_| invalid_run())?;
         old.inode_allocation_bitmap.resize(words, 0);
-        for (number, allocate) in self.removed.keys().map(|id| (id.get(), false))
-            .chain(births.map(|id| (id, true)))
-        {
-            let bit = number.checked_sub(1).ok_or_else(invalid_run)?;
+        // A hole still consumes its number. Check its old bit is clear but
+        // do not set it. Only a selected, withdrawn inode clears a bit.
+        for (&id, history) in self.old_inodes {
+            let before = &history.before;
+            let removed = self.removed.contains_key(&id);
+            if before.is_some() && !removed { continue; }
+            let bit = id.get().checked_sub(1).ok_or_else(invalid_run)?;
             let word = old.inode_allocation_bitmap.get_mut((bit / 64) as usize).ok_or_else(invalid_run)?;
             let mask = 1u64 << (bit % 64);
-            if (*word & mask != 0) == allocate { return Err(invalid_run()); }
-            *word ^= mask;
+            if (*word & mask != 0) != before.is_some() { return Err(invalid_run()); }
+            if removed { *word &= !mask; } else { *word |= mask; }
         }
         Ok(Some(CheckpointEditPlan {
             namespace,
@@ -291,16 +289,41 @@ impl FilesystemCheckpointEdits<'_> {
     // Never allocate or walk a range from an unverified cursor difference.
     fn check_issuance(&self, root: &RootCommitRecord, state: &FileSystemState) -> Result<Range<u64>> {
         let mut end = self.first_unissued;
-        let mut count = root.inode_count.checked_sub(self.removed.len() as u64).ok_or_else(invalid_run)?;
-        for (&id, before) in self.old_inodes {
-            if before.is_some() {
-                if id.get() >= self.first_unissued { return Err(invalid_run()); }
+        let mut count = root.inode_count;
+        if !self.removed.is_empty() {
+            let live_maps = state.extent_maps.lock().unwrap();
+            for (id, binding) in self.removed {
+                let before = &self.old_inodes.get(id).ok_or_else(invalid_run)?.before;
+                if state.inodes.contains_key(id) || state.known_inode_ids.contains(id)
+                    || state.directories.contains_key(id) || state.committed_inode_keys.contains_key(id)
+                    || state.committed_directory_keys.contains_key(id) || live_maps.contains_key(id)
+                    || state.last_extent_map_write_tx.contains_key(id) || self.old_extent_maps.contains_key(id)
+                    || binding.inode.is_some() != before.is_some()
+                    || binding.directory.is_some() != before.as_ref().is_some_and(|row| row.carries_child_namespace())
+                    || binding.extent.is_some() != binding.extent_birth.is_some()
+                    || (binding.extent.is_some() && !before.as_ref().is_some_and(InodeRecord::is_file_like))
+                {
+                    return Err(invalid_run());
+                }
+            }
+        }
+        for (&id, history) in self.old_inodes {
+            let before = &history.before;
+            let removed = self.removed.contains_key(&id);
+            if let Some(old) = before {
+                if id.get() >= self.first_unissued || old.inode_id != id || state.inodes.contains_key(&id) == removed {
+                    return Err(invalid_run());
+                }
+                if removed { count = count.checked_sub(1).ok_or_else(invalid_run)?; }
                 continue;
             }
+            if id.get() != end { return Err(invalid_run()); }
+            end = end.checked_add(1).ok_or_else(invalid_run)?;
+            if removed { continue; }
             let inode = state.inodes.get(&id).ok_or_else(invalid_run)?;
-            if id.get() != end || inode.inode_id != id || !state.known_inode_ids.contains(&id)
+            if inode.inode_id != id || !state.known_inode_ids.contains(&id)
                 || inode.generation.get() <= root.generation || inode.generation.get() > state.generation
-                || !state.dirty_inodes.contains(&id) || self.removed.contains_key(&id)
+                || !state.dirty_inodes.contains(&id)
                 || state.committed_inode_keys.contains_key(&id) || state.committed_directory_keys.contains_key(&id)
                 || state.last_extent_map_write_tx.contains_key(&id)
                 || self.old_extent_maps.get(&id).is_some_and(Option::is_some)
@@ -308,7 +331,6 @@ impl FilesystemCheckpointEdits<'_> {
             {
                 return Err(invalid_run());
             }
-            end = end.checked_add(1).ok_or_else(invalid_run)?;
             count = count.checked_add(1).ok_or_else(invalid_run)?;
         }
         if end != state.next_inode_id_raw() || count != state.inodes.len() as u64 {
@@ -318,7 +340,7 @@ impl FilesystemCheckpointEdits<'_> {
     }
 
     fn inode_key(&self, state: &FileSystemState, id: InodeId) -> Option<tidefs_local_object_store::ObjectKey> {
-        self.removed.get(&id).map(|binding| binding.inode)
+        self.removed.get(&id).and_then(|binding| binding.inode)
             .or_else(|| state.committed_inode_keys.get(&id).copied())
     }
 }

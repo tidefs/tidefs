@@ -190,11 +190,11 @@ fn closed_replacement(fs: &mut LocalFileSystem) -> (LocalRename, Vec<u8>) {
     (edit, bytes)
 }
 
-fn queue_rows(fs: &LocalFileSystem) -> std::collections::BTreeMap<ReclaimObjectKey, ReclaimQueueEntry> {
+pub(super) fn queue_rows(fs: &LocalFileSystem) -> std::collections::BTreeMap<ReclaimObjectKey, ReclaimQueueEntry> {
     fs.reclaim_queue.lock().unwrap().entries().into_iter().collect()
 }
 
-fn committed_map(fs: &LocalFileSystem, id: InodeId) -> Vec<u8> {
+pub(super) fn committed_map(fs: &LocalFileSystem, id: InodeId) -> Vec<u8> {
     let mut bytes = Vec::new();
     fs.state.extent_maps.lock().unwrap().get(&id).expect("victim extent map")
         .serialize(&mut bytes).unwrap();

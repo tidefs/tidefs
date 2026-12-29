@@ -75,7 +75,8 @@
 //! cannot authorize a physical free.
 //!
 //! The production reclaim chain:
-//! 1. `record_reclaim_delta()` records entries in the local B+tree queue
+//! 1. `record_reclaim_delta()` and `nominate_last_release()` record the
+//!    exact content and tombstone keys in the local B+tree queue
 //! 2. `tick_background_services()` Duty 2 drains the queue through
 //!    `Pool::delete()` for each entry
 //! 3. `Pool::delete()` durably publishes logical deletion before it removes
@@ -1370,9 +1371,9 @@ struct MutationDelta {
     // immediately after a handoff, before any new admissions. It need
     // not equal old_generation, the selected rollback image.
     successor_issued: Option<u64>,
-    // No entry: untouched. None: born in this group. Some: the first
-    // real record, even when it has no links and no metadata revision.
-    old_inodes: BTreeMap<InodeId, Option<InodeRecord>>,
+    // No entry: untouched. An absent before-image is a birth, never a
+    // real record with zero links and no metadata revision.
+    old_inodes: BTreeMap<InodeId, InodeHistory>,
     removed_bindings: BTreeMap<InodeId, RemovedMetadataBinding>,
     old_directories: BTreeMap<InodeId, DirectoryTable>,
     old_snapshots: snapshot_table::Snapshots,
@@ -1398,6 +1399,21 @@ struct MutationDelta {
     // It cannot seal content or change reclaim debt before that cut joins.
     old_reclaim: Option<ReclaimUndo>,
     intent_log_seq_at_begin: u64,
+}
+
+/// One first observation for rollback, projection and successor handoff.
+/// Marker membership and nominations from other turns must survive abort.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct InodeHistory {
+    before: Option<InodeRecord>,
+    inserted_marker: bool,
+    queued_check: bool,
+}
+
+impl InodeHistory {
+    fn existing(record: InodeRecord) -> Self {
+        Self { before: Some(record), ..Self::default() }
+    }
 }
 
 #[derive(Debug)]
@@ -1430,14 +1446,47 @@ impl FilesystemDatasetEngine {
     }
 }
 
-/// A last-link rename removes live indexes before publication. Keep the
-/// exact predecessor names through staging and restore them on rollback.
+/// Only a real withdrawal supplies this row. An inode issued and dropped
+/// in this group has no predecessor objects, but still consumes its ID.
 #[derive(Debug)]
 struct RemovedMetadataBinding {
-    inode: ObjectKey,
+    inode: Option<ObjectKey>,
     directory: Option<ObjectKey>,
     extent_birth: Option<u64>,
     extent: Option<tidefs_extent_map::ExtentMap>,
+}
+
+impl FilesystemDatasetEngine {
+    /// A removed inode cannot lend a key or a map to a live reader. The
+    /// transaction still needs the exact old runs for selection or undo.
+    fn withdraw_bindings(&mut self, id: InodeId) -> Result<()> {
+        let delta = self.mutation_delta.as_mut().ok_or(FileSystemError::CorruptState {
+            reason: "missing inode withdrawal transaction",
+        })?;
+        let std::collections::btree_map::Entry::Vacant(slot) = delta.removed_bindings.entry(id) else {
+            return Err(FileSystemError::CorruptState { reason: "duplicate inode withdrawal" });
+        };
+        let state = &mut self.state;
+        if !delta.old_inodes.contains_key(&id) || !state.known_inode_ids.remove(&id) {
+            return Err(FileSystemError::CorruptState { reason: "missing inode withdrawal history" });
+        }
+        slot.insert(RemovedMetadataBinding {
+            inode: state.committed_inode_keys.remove(&id),
+            directory: state.committed_directory_keys.remove(&id),
+            extent_birth: state.last_extent_map_write_tx.remove(&id),
+            extent: state.extent_maps.lock().unwrap().remove(&id),
+        });
+        Ok(())
+    }
+}
+
+impl RemovedMetadataBinding {
+    fn restore(self, state: &mut FileSystemState, id: InodeId) {
+        if let Some(key) = self.inode { state.committed_inode_keys.insert(id, key); }
+        if let Some(key) = self.directory { state.committed_directory_keys.insert(id, key); }
+        if let Some(birth) = self.extent_birth { state.last_extent_map_write_tx.insert(id, birth); }
+        if let Some(map) = self.extent { state.extent_maps.lock().unwrap().insert(id, map); }
+    }
 }
 
 fn dirty_patch_batch_allocation_bytes(
@@ -10642,22 +10691,8 @@ impl PoolDatasetOwner {
         Ok(self.commit_local_reclaim_queue(None, false, durability_required)?.unwrap_or(false))
     }
 
-    /// Record reclaim deltas for freed content objects into the shared
-    /// reclaim queue for deferred background processing.  Called by file
-    /// operations (unlink, truncate, rename-overwrite) when content is
-    /// destroyed or shrunk.
-    ///
-    /// The delta is O(1) at mutation time — just a B+tree insert.
-    /// The `tick_background_services()` Duty 2 drains the queue under per-tick budget.
-    ///
-    /// # Key authority (fixed #5959)
-    ///
-    /// Uses the strict Pool-readable content manifest to retain each chunk
-    /// reference's own data version. Receipt uncertainty queues only the exact
-    /// current manifest keys and deliberately retains unprovable chunk work.
-    ///
-    /// For full-inode deletion (nlink reaches 0), also inserts per-chunk
-    /// keys via `content_chunk_object_key_for_version()`.
+    /// A final release needs the exact versions from the verified content
+    /// manifest. If the receipt is uncertain, retain unprovable chunk work.
     fn inode_release_nominations(&self, record: &InodeRecord, include_chunks: bool) -> Vec<ReclaimQueueEntry> {
         let inode_id = record.inode_id;
         match inode_content_reclaim_entries(self.store.pool(), record, include_chunks, self.object_keyspace()) {
@@ -10685,28 +10720,25 @@ impl PoolDatasetOwner {
         }
     }
 
-    /// Record an inode tombstone in the reclaim queue when an inode's
-    /// link count reaches zero and it is fully removed.
-    ///
-    /// The inode tombstone (family [`ReclaimQueueFamily::InodeTombstone`]) signals
-    /// the reclaim processor to compact the dead inode's metadata records
-    /// (inode table slot, extent map, directory entries).  The content
-    /// extent freed is covered independently by [`record_reclaim_delta`].
-    ///
-    /// # Key authority (fixed #5959)
-    ///
-    /// Uses `inode_object_key()` for the tombstone to match the actual
-    /// inode-table object key, replacing the previous inode_id-prefix
-    /// derivation that did not match any store object.
-    fn record_inode_tombstone(&self, inode_id: InodeId) {
-        let inode_key = self.object_keyspace().inode(inode_id);
-        let object_key = ReclaimObjectKey(*inode_key.as_bytes());
-        let entry = ReclaimQueueEntry::new(
-            object_key,
-            -1, // tombstone delta is always -1 (one dead inode)
-            ReclaimQueueFamily::InodeTombstone,
-        );
-        self.filesystem.reclaim_queue.lock().unwrap().insert(entry);
+    /// Ordinary operations abort with their whole group. A posted rename
+    /// can instead undo just its own nominations, so retain the keys it
+    /// actually inserted and never overwrite an older pending row.
+    fn nominate_last_release(&mut self, record: &InodeRecord, savepoint: bool)
+        -> (Vec<ReclaimQueueEntry>, Option<ReclaimObjectKey>)
+    {
+        // Immediate directory removal has no content or inode tombstone.
+        // Last close also retires a zero-link directory's marker.
+        if record.kind() == NodeKind::Dir && record.nlink != 0 { return (Vec::new(), None); }
+        self.account_final_inode_release(record);
+        let mut rows = self.inode_release_nominations(record, true);
+        let tombstone = ReclaimObjectKey(*self.object_keyspace().inode(record.inode_id).as_bytes());
+        let mut queue = self.filesystem.reclaim_queue.lock().unwrap();
+        let mut nominate = |row: ReclaimQueueEntry| {
+            (!savepoint || queue.get(&row.object_key).is_none()) && queue.insert(row)
+        };
+        rows.retain(|row| nominate(*row));
+        let new = nominate(ReclaimQueueEntry::new(tombstone, -1, ReclaimQueueFamily::InodeTombstone));
+        (rows, new.then_some(tombstone))
     }
 
     fn hard_link_public_error(err: FileSystemError) -> FileSystemError {
@@ -10764,7 +10796,7 @@ impl PoolDatasetOwner {
         operation: &'static str,
         permit: &mut Option<LocalAdmissionPermit>,
     ) -> Result<()> {
-        if let Err(error) = self.begin_mutation(operation) {
+        if let Err(error) = self.begin_tracked_mutation(operation) {
             self.release_optional_metadata_admission_permit(permit.take())?;
             return Err(error);
         }
@@ -10860,11 +10892,7 @@ impl PoolDatasetOwner {
             dir_rev: 0,
             subtree_rev: 0,
         };
-        self.filesystem
-            .orphan_index
-            .lock()
-            .unwrap()
-            .insert(inode_id.get());
+        self.register_orphan(inode_id);
         self.release_metadata_admission_permit(orphan_md_permit.take().ok_or(
             FileSystemError::CorruptState {
                 reason: "missing unnamed-file orphan metadata admission permit",
@@ -10907,9 +10935,16 @@ impl PoolDatasetOwner {
         inserted
     }
 
+    fn register_orphan(&mut self, id: InodeId) {
+        let fs = &mut *self.filesystem;
+        let row = fs.mutation_delta.as_mut().and_then(|d| d.old_inodes.get_mut(&id))
+            .expect("orphan must have a before-image");
+        row.inserted_marker |= fs.orphan_index.lock().unwrap().insert(id.get());
+    }
+
     /// Queue retirement of a derivative orphan marker after canonical inode
     /// and namespace state no longer classify the inode as zero-link.
-    fn queue_orphan_marker_retirement(&self, inode_id: InodeId) -> Result<bool> {
+    fn queue_orphan_marker_retirement(&mut self, inode_id: InodeId) -> Result<bool> {
         self.ensure_mutation_allowed("queue orphan-marker retirement")?;
         let raw_inode_id = inode_id.get();
         if !self
@@ -10922,10 +10957,12 @@ impl PoolDatasetOwner {
             return Ok(false);
         }
 
-        let mut pending = self.filesystem.pending_orphan_deletions.lock().unwrap();
-        if pending.contains(&raw_inode_id) {
-            return Ok(false);
-        }
+        let fs = &mut *self.filesystem;
+        let mut pending = fs.pending_orphan_deletions.lock().unwrap();
+        if pending.contains(&raw_inode_id) { return Ok(false); }
+        let history = fs.mutation_delta.as_mut().and_then(|d| d.old_inodes.get_mut(&inode_id))
+            .ok_or(FileSystemError::CorruptState { reason: "missing marker retirement history" })?;
+        history.queued_check = true;
         pending.push(raw_inode_id);
         Ok(true)
     }
@@ -14681,7 +14718,8 @@ impl PoolDatasetOwner {
         }
 
         self.flush_write_buffer(inode_id)?;
-        let source_record = self.inode(inode_id)?.clone();
+        self.ensure_inode_loaded_for_write(inode_id)?;
+        let source_record = self.inode(inode_id)?;
         if !matches!(
             source_record.kind(),
             NodeKind::File | NodeKind::Symlink | NodeKind::Fifo | NodeKind::Socket
@@ -14716,7 +14754,7 @@ impl PoolDatasetOwner {
         self.mark_inode_metadata_dirty(inode_id);
         self.mark_dir_dirty(parent_id);
         self.mark_inode_metadata_dirty(parent_id);
-        let mut updated = source_record.clone();
+        let mut updated = source_record;
         updated.nlink = updated.nlink.saturating_add(1);
         updated.posix_time.ctime_ns = Self::next_metadata_ctime_ns(updated.posix_time.ctime_ns);
         updated.metadata_version = tick;
@@ -19088,34 +19126,16 @@ impl PoolDatasetOwner {
                 })?
                 .inode_id
         );
-        self.unlink_child_by_inode(pre.parent_id, &pre.name, path)
+        self.unlink_child_by_inode(pre.parent_id, &pre.name, path, false)
     }
 
-    pub(crate) fn unlink_child_by_inode(
-        &mut self,
-        parent_id: InodeId,
-        name: &[u8],
-        path_for_error: &str,
-    ) -> Result<()> {
-        self.unlink_child_by_inode_with_retention(parent_id, name, path_for_error, false)
-    }
-
-    /// Remove a namespace entry while retaining a last-link inode for live
-    /// file handles. The inode, content layout, xattrs, capacity charge, and
+    /// Remove a name. A further link keeps the inode. Open handles can
+    /// retain it even when the last name disappears. The inode, content layout, xattrs, capacity charge, and
     /// sparse extent state remain in the canonical mounted filesystem until
     /// [`finalize_orphan_inode`](Self::finalize_orphan_inode) runs on last
     /// close. A crash leaves the committed `nlink == 0` inode for mount-time
     /// orphan recovery.
-    pub(crate) fn unlink_child_retaining_inode(
-        &mut self,
-        parent_id: InodeId,
-        name: &[u8],
-        path_for_error: &str,
-    ) -> Result<()> {
-        self.unlink_child_by_inode_with_retention(parent_id, name, path_for_error, true)
-    }
-
-    fn unlink_child_by_inode_with_retention(
+    pub(crate) fn unlink_child_by_inode(
         &mut self,
         parent_id: InodeId,
         name: &[u8],
@@ -19129,13 +19149,14 @@ impl PoolDatasetOwner {
                 path: path_for_error.to_string(),
             })?;
         self.flush_file_write_buffer_for_entry(&entry)?;
-        let record = self.inode(entry.inode_id)?.clone();
+        let record = self.inode(entry.inode_id)?;
         if record.kind() == NodeKind::Dir {
             return Err(FileSystemError::IsDirectory {
                 path: path_for_error.to_string(),
             });
         }
 
+        self.ensure_inode_loaded_for_write(entry.inode_id)?;
         let was_multilinked = record.nlink > 1;
         let mut orphan_md_permit = if was_multilinked {
             None
@@ -19144,11 +19165,6 @@ impl PoolDatasetOwner {
         };
 
         self.begin_namespace_mutation("unlink namespace child", &mut orphan_md_permit)?;
-        // Final removal releases all extents. KEEP_SIZE reservations can live
-        // beyond EOF and are not represented by the inode size.
-        if !was_multilinked && !retain_last_link_inode {
-            self.account_final_inode_release(&record);
-        }
         // Re-verify parent exists after lock acquisition
         if !self.filesystem.state.inodes.contains_key(&parent_id) {
             let release_result =
@@ -19197,49 +19213,11 @@ impl PoolDatasetOwner {
                 .invalidate(moved_inode_id);
         } else {
             check_crash_hook(CrashInjectionPoint::OpUnlinkAfterNlinkZero);
-            // Record nlink=0 in state so record_reclaim_delta can iterate
-            // chunk keys for dedup refcount decrement (#6167).
-            if let Some(stored) =
-                Arc::make_mut(&mut self.filesystem.state.inodes).get_mut(&entry.inode_id)
-            {
-                stored.nlink = 0;
-                stored.posix_time.ctime_ns =
-                    Self::next_metadata_ctime_ns(stored.posix_time.ctime_ns);
-                stored.metadata_version = tick;
-                Self::advance_subtree_revision(stored);
-            }
-            self.filesystem
-                .inode_cache
-                .borrow_mut()
-                .invalidate(entry.inode_id);
             if retain_last_link_inode {
-                // The selected root may still carry this zero-link inode.
-                // Closed-file deletion removes the inode and durably queues
-                // its reclaim work; it does not leave an orphan to recover.
-                self.filesystem
-                    .orphan_index
-                    .lock()
-                    .unwrap()
-                    .insert(entry.inode_id.get());
+                self.retain_detached_inode(entry.inode_id, tick, false);
             }
             self.release_optional_metadata_admission_permit(orphan_md_permit.take())?;
-            if retain_last_link_inode {
-                return self.commit_mutation(());
-            }
-            self.record_reclaim_delta(entry.inode_id, record.size);
-            self.record_inode_tombstone(entry.inode_id);
-            // Clear extended attributes before removing the inode record.
-            // Although the entire InodeRecord (which owns xattrs) is removed,
-            // this ensures consistent cleanup and satisfies the xattr teardown
-            // contract required by the VFS engine bridge.
-            if let Some(stored) =
-                Arc::make_mut(&mut self.filesystem.state.inodes).get_mut(&entry.inode_id)
-            {
-                stored.xattrs.clear();
-            }
-            self.page_cache_evict_inode_unchecked(entry.inode_id);
-            Arc::make_mut(&mut self.filesystem.state.inodes).remove(&entry.inode_id);
-            self.forget_removed_inode_state(entry.inode_id);
+            if !retain_last_link_inode { self.withdraw_inode(&record)?; }
         }
         self.commit_mutation(())
     }
@@ -19289,6 +19267,7 @@ impl PoolDatasetOwner {
         if record.nlink != 0 {
             return Ok(false);
         }
+        self.ensure_inode_loaded_for_write(inode_id)?;
         self.flush_write_buffer(inode_id)?;
         // Materialization may replace the version whose payload we retire.
         let record = self.inode(inode_id)?;
@@ -19305,21 +19284,10 @@ impl PoolDatasetOwner {
             }
         }
 
-        self.begin_mutation("finalize mounted orphan inode")?;
+        self.begin_tracked_mutation("finalize mounted orphan inode")?;
         self.mark_inode_metadata_dirty(inode_id);
-        if record.kind() == NodeKind::Dir {
-            self.mark_dir_dirty(inode_id);
-            Arc::make_mut(&mut self.filesystem.state.directories).remove(&inode_id);
-        }
-        self.account_final_inode_release(&record);
-        self.record_reclaim_delta(inode_id, record.size);
-        self.record_inode_tombstone(inode_id);
-        if let Some(stored) = Arc::make_mut(&mut self.filesystem.state.inodes).get_mut(&inode_id) {
-            stored.xattrs.clear();
-        }
-        self.page_cache_evict_inode_unchecked(inode_id);
-        Arc::make_mut(&mut self.filesystem.state.inodes).remove(&inode_id);
-        self.forget_removed_inode_state(inode_id);
+        if record.kind() == NodeKind::Dir { self.mark_dir_dirty(inode_id); }
+        self.withdraw_inode(&record)?;
         // Clearing the inode's previous dirty entries must not hide this
         // deletion from do_commit. Last close has no parent-name mutation.
         self.filesystem.state.dirty_inodes.insert(inode_id);
@@ -19347,7 +19315,7 @@ impl PoolDatasetOwner {
             .ok_or_else(|| FileSystemError::NotFound {
                 path: path_for_error.to_string(),
             })?;
-        let record = self.inode(entry.inode_id)?.clone();
+        let record = self.inode(entry.inode_id)?;
         if record.kind() != NodeKind::Dir {
             return Err(FileSystemError::NotDirectory {
                 path: path_for_error.to_string(),
@@ -19366,9 +19334,7 @@ impl PoolDatasetOwner {
         }
 
         let retain = held_inode == Some(entry.inode_id);
-        if retain {
-            self.ensure_inode_loaded_for_write(entry.inode_id)?;
-        }
+        self.ensure_inode_loaded_for_write(entry.inode_id)?;
         // Record rmdir intent before mutation for crash recovery.
         let _ = self.filesystem.intent_log_buffer.as_ref().map(|buf| {
             let _frame = buf.append(
@@ -19381,8 +19347,7 @@ impl PoolDatasetOwner {
             );
         });
 
-        self.begin_mutation("remove directory child")?; // was: let previous_state = self.filesystem.state.clone()
-                                                        // Re-verify parent exists after lock acquisition
+        self.begin_tracked_mutation("remove directory child")?;
         if !self.filesystem.state.inodes.contains_key(&parent_id) {
             self.rollback_mutation_delta();
             return Err(FileSystemError::NotFound {
@@ -19403,26 +19368,16 @@ impl PoolDatasetOwner {
         }
         self.update_parent_metadata_for_subdir_remove(parent_id, tick);
         if retain {
-            self.retain_detached_directory(entry.inode_id, tick, false);
-            return self.commit_mutation(());
+            self.retain_detached_inode(entry.inode_id, tick, false);
+        } else {
+            self.withdraw_inode(&record)?;
         }
-        Arc::make_mut(&mut self.filesystem.state.directories).remove(&entry.inode_id);
-        // Clear extended attributes before removing the inode record.
-        // Although the entire InodeRecord (which owns xattrs) is removed,
-        // this ensures consistent cleanup and satisfies the xattr teardown
-        // contract required by the VFS engine bridge.
-        if let Some(stored) =
-            Arc::make_mut(&mut self.filesystem.state.inodes).get_mut(&entry.inode_id)
-        {
-            stored.xattrs.clear();
-        }
-        Arc::make_mut(&mut self.filesystem.state.inodes).remove(&entry.inode_id);
-        self.forget_removed_inode_state(entry.inode_id);
         self.commit_mutation(())
     }
 
-    // Keep the empty directory and inode until the last RELEASEDIR.
-    fn retain_detached_directory(&mut self, inode: InodeId, tick: u64, selecting: bool) {
+    // The displaced file or empty directory and its storage still belong
+    // to its handles. A posted rename owns a private proposal until selected.
+    fn retain_detached_inode(&mut self, inode: InodeId, tick: u64, selecting: bool) {
         if let Some(record) = Arc::make_mut(&mut self.filesystem.state.inodes).get_mut(&inode) {
             record.nlink = 0;
             record.posix_time.ctime_ns = Self::next_metadata_ctime_ns(record.posix_time.ctime_ns);
@@ -19430,14 +19385,10 @@ impl PoolDatasetOwner {
             Self::advance_subtree_revision(record);
         }
         self.filesystem.inode_cache.borrow_mut().invalidate(inode);
-        self.retain_rename_orphan(inode, selecting);
-    }
-
-    fn retain_rename_orphan(&mut self, inode: InodeId, selecting: bool) {
         if selecting {
             self.filesystem.mutation_delta.as_mut().expect("tracked rename").rename_orphan = Some(inode);
         } else {
-            self.filesystem.orphan_index.lock().unwrap().insert(inode.get());
+            self.register_orphan(inode);
         }
     }
 
@@ -19686,6 +19637,7 @@ impl PoolDatasetOwner {
         {
             return Err(FileSystemError::RenameBindingChanged);
         }
+        if let Some(target) = &new_entry { self.ensure_inode_loaded_for_write(target.inode_id)?; }
         let tick = self.bump_generation();
         check_crash_hook(CrashInjectionPoint::OpRenameAfterResolve);
 
@@ -19763,27 +19715,9 @@ impl PoolDatasetOwner {
                 self.remove_directory_entry(new_parent_id, &new_name, tick)?;
 
                 if target_record.kind() == NodeKind::Dir {
-                    // Overwriting a directory: remove dir map, adjust
-                    // parent nlink.
                     self.update_parent_metadata_for_subdir_remove(new_parent_id, tick);
-                    if retained_overwrite_inode == Some(target.inode_id) {
-                        self.retain_detached_directory(target.inode_id, tick, checked);
-                    } else if checked {
-                        #[cfg(target_os = "linux")]
-                        undo.ok_or(FileSystemError::RenameBindingChanged)?.withdraw(self, target_record);
-                    } else {
-                        // Clear xattrs before removing the overwritten directory inode.
-                        if let Some(stored) = Arc::make_mut(&mut self.filesystem.state.inodes)
-                            .get_mut(&target.inode_id)
-                        {
-                            stored.xattrs.clear();
-                        }
-                        Arc::make_mut(&mut self.filesystem.state.directories)
-                            .remove(&target.inode_id);
-                        Arc::make_mut(&mut self.filesystem.state.inodes).remove(&target.inode_id);
-                        self.forget_rename_target(target.inode_id);
-                    }
-                } else if target_record.nlink > 1 {
+                }
+                if target_record.kind() != NodeKind::Dir && target_record.nlink > 1 {
                     // Still has other links — decrement nlink.
                     let mut updated = target_record;
                     updated.nlink -= 1;
@@ -19796,46 +19730,12 @@ impl PoolDatasetOwner {
                         .borrow_mut()
                         .invalidate(moved_inode_id);
                 } else if retained_overwrite_inode == Some(target.inode_id) {
-                    // The destination name is gone, but a live VFS handle
-                    // still owns this last-link file. Keep its inode and
-                    // content in the committed root until final handle close.
-                    if let Some(stored) =
-                        Arc::make_mut(&mut self.filesystem.state.inodes).get_mut(&target.inode_id)
-                    {
-                        stored.nlink = 0;
-                        stored.posix_time.ctime_ns =
-                            Self::next_metadata_ctime_ns(stored.posix_time.ctime_ns);
-                        stored.metadata_version = tick;
-                        Self::advance_subtree_revision(stored);
-                    }
-                    self.filesystem
-                        .inode_cache
-                        .borrow_mut()
-                        .invalidate(target.inode_id);
-                    self.retain_rename_orphan(target.inode_id, checked);
+                    self.retain_detached_inode(target.inode_id, tick, checked);
                 } else if checked {
                     #[cfg(target_os = "linux")]
-                    undo.ok_or(FileSystemError::RenameBindingChanged)?.withdraw(self, target_record);
+                    undo.ok_or(FileSystemError::RenameBindingChanged)?.withdraw(self, target_record)?;
                 } else {
-                    // Last link with no live handle — remove the inode entirely.
-                    self.account_final_inode_release(&target_record);
-                    // Record nlink=0 in state so record_reclaim_delta can iterate
-                    // chunk keys for dedup refcount decrement (#6167).
-                    if let Some(stored) =
-                        Arc::make_mut(&mut self.filesystem.state.inodes).get_mut(&target.inode_id)
-                    {
-                        stored.nlink = 0;
-                    }
-                    self.record_reclaim_delta(target.inode_id, target_record.size);
-                    self.record_inode_tombstone(target.inode_id);
-                    // Clear xattrs before removing the overwritten file inode.
-                    if let Some(stored) =
-                        Arc::make_mut(&mut self.filesystem.state.inodes).get_mut(&target.inode_id)
-                    {
-                        stored.xattrs.clear();
-                    }
-                    Arc::make_mut(&mut self.filesystem.state.inodes).remove(&target.inode_id);
-                    self.forget_rename_target(target.inode_id);
+                    self.withdraw_inode(&target_record)?;
                 }
             }
 
@@ -22378,7 +22278,13 @@ impl PoolDatasetOwner {
         if let Some(id) = self.filesystem.mutation_delta.as_ref().and_then(|d| d.rename_orphan) {
             self.filesystem.orphan_index.lock().unwrap().insert(id.get());
         }
-        let release = self.filesystem.mutation_delta.as_ref().and_then(|d| d.rename_release);
+        let fs = &mut *self.filesystem;
+        let release = fs.mutation_delta.as_ref().and_then(|d| d.rename_release);
+        // A removed directory's stream is needed to rewind a refusal.
+        // Only a selected withdrawal may retire it permanently.
+        if let Some(delta) = &fs.mutation_delta {
+            for id in delta.removed_bindings.keys() { fs.state.change_streams.remove(id); }
+        }
         self.discard_mutation_delta();
         if let Some(inode) = release { self.forget_live_inode_state(inode); }
         self.filesystem.pending_snapshot_root_rewrites.clear();
@@ -23089,7 +22995,7 @@ impl PoolDatasetOwner {
                 // Only allocate_inode_id can establish a birth. A missing
                 // unallocated row is not a new inode or a checkpoint proof.
                 if let Some(old) = fs.state.inodes.get(&inode_id) {
-                    slot.insert(Some(old.clone()));
+                    slot.insert(InodeHistory::existing(old.clone()));
                 } else {
                     fs.metadata_base = None;
                 }
@@ -23201,33 +23107,22 @@ impl PoolDatasetOwner {
         self.release_pending_permits()
     }
 
-    fn forget_removed_inode_state(&mut self, inode_id: InodeId) {
-        self.filesystem.metadata_base = None;
-        self.forget_live_inode_state(inode_id);
-    }
-
-    fn forget_rename_target(&mut self, id: InodeId) {
-        let state = &mut self.filesystem.state;
-        if let Some(delta) = self.filesystem.mutation_delta.as_mut() {
-            if let Some(&inode) = state.committed_inode_keys.get(&id) {
-                let extent = state.extent_maps.lock().unwrap().remove(&id);
-                let binding = RemovedMetadataBinding {
-                    inode,
-                    directory: state.committed_directory_keys.get(&id).copied(),
-                    extent_birth: state.last_extent_map_write_tx.get(&id).copied(),
-                    extent,
-                };
-                if !delta.old_inodes.contains_key(&id) || delta.removed_bindings.contains_key(&id) {
-                    self.filesystem.metadata_base = None;
-                }
-                delta.removed_bindings.entry(id).or_insert(binding);
-            } else {
-                self.filesystem.metadata_base = None;
-            }
-        } else {
-            self.filesystem.metadata_base = None;
+    // A held victim has not reached this point. Only the posted rename
+    // savepoint defers release of its allocator and writeback obligations.
+    fn withdraw_inode(&mut self, record: &InodeRecord) -> Result<()> {
+        let id = record.inode_id;
+        if let Err(error) = self.filesystem.withdraw_bindings(id) {
+            self.arm_mutation_reopen_fence();
+            return Err(error);
         }
+        if record.kind() == NodeKind::Dir {
+            Arc::make_mut(&mut self.filesystem.state.directories).remove(&id);
+        }
+        self.nominate_last_release(record, false);
+        // The inode owns its xattrs. There is no separate attribute table.
+        Arc::make_mut(&mut self.filesystem.state.inodes).remove(&id);
         self.forget_live_inode_state(id);
+        Ok(())
     }
 
     fn forget_live_inode_state(&mut self, inode_id: InodeId) {
@@ -23235,7 +23130,11 @@ impl PoolDatasetOwner {
             .authenticated_content_allocation_cache
             .forget_live_inode(inode_id);
         self.filesystem.buffered_space.remove(&inode_id);
-        self.snapshot_write_buffers_for_rollback();
+        // A namespace operation has already flushed the departing file.
+        // Never clone unrelated buffered payloads to undo a no-op removal.
+        if self.filesystem.write_buffers.contains_key(&inode_id) {
+            self.snapshot_write_buffers_for_rollback();
+        }
         let freed = self
             .write_buffers
             .remove(&inode_id)
@@ -23248,24 +23147,13 @@ impl PoolDatasetOwner {
         self.filesystem.state.dirty_content.remove(&inode_id);
         self.filesystem.state.dirty_inodes.remove(&inode_id);
         self.filesystem.state.dirty_extent_maps.remove(&inode_id);
-        self.filesystem.state.committed_inode_keys.remove(&inode_id);
-        self.filesystem
-            .state
-            .committed_directory_keys
-            .remove(&inode_id);
-        self.filesystem
-            .state
-            .last_extent_map_write_tx
-            .remove(&inode_id);
-        self.filesystem.edit_extents(inode_id)
-            .remove_inode(inode_id.get());
-        self.filesystem
-            .state
-            .extent_maps
-            .lock()
-            .unwrap()
-            .remove(&inode_id);
-        self.filesystem.state.known_inode_ids.remove(&inode_id);
+        let fs = &mut *self.filesystem;
+        if let Some(delta) = &mut fs.mutation_delta {
+            delta.old_extent_allocator.withdraw_inode(&mut fs.extent_allocator, inode_id.get());
+        } else {
+            // A posted withdrawal is already selected. No undo may survive.
+            Arc::make_mut(&mut fs.extent_allocator).remove_inode(inode_id.get());
+        }
         #[cfg(feature = "policy-observation")]
         self.filesystem
             .obligation_ledger
@@ -23593,9 +23481,18 @@ impl PoolDatasetOwner {
                 *group = clean;
             }
             // Restore inode/directory/snapshot metadata.
-            for (id, before) in delta.old_inodes {
+            for (id, history) in delta.old_inodes {
+                if history.inserted_marker {
+                    self.filesystem.orphan_index.lock().unwrap().remove(id.get());
+                }
+                if history.queued_check {
+                    // The background walker can append independently. We
+                    // added only if absent; remove only our first occurrence.
+                    let mut pending = self.filesystem.pending_orphan_deletions.lock().unwrap();
+                    if let Some(at) = pending.iter().position(|&n| n == id.get()) { pending.swap_remove(at); }
+                }
                 let state = &mut self.filesystem.state;
-                if let Some(inode) = before {
+                if let Some(inode) = history.before {
                     if inode.carries_child_namespace() {
                         state.rewind_directory_changes(id, inode.dir_rev);
                     }
@@ -23619,17 +23516,7 @@ impl PoolDatasetOwner {
                 }
             }
             for (id, binding) in delta.removed_bindings {
-                let state = &mut self.filesystem.state;
-                state.committed_inode_keys.insert(id, binding.inode);
-                if let Some(key) = binding.directory {
-                    state.committed_directory_keys.insert(id, key);
-                }
-                if let Some(birth) = binding.extent_birth {
-                    state.last_extent_map_write_tx.insert(id, birth);
-                }
-                if let Some(map) = binding.extent {
-                    state.extent_maps.lock().unwrap().insert(id, map);
-                }
+                binding.restore(&mut self.filesystem.state, id);
             }
             self.filesystem.state.snapshots = delta.old_snapshots;
             self.filesystem.lifecycle = delta.old_lifecycle;
@@ -24631,7 +24518,7 @@ impl PoolDatasetOwner {
         // The allocator also inserts the known ID. An intent or data
         // write may fail before the live record is inserted.
         if let Some(delta) = &mut fs.mutation_delta {
-            delta.old_inodes.entry(id).or_insert(None);
+            delta.old_inodes.entry(id).or_default();
         }
         id
     }
@@ -25873,7 +25760,7 @@ mod orphan_index_integration_tests {
         for i in 0..100u64 {
             let path = format!("/file_{i}");
             fs.create_file(&path, 0o644).expect("create_file");
-            fs.unlink_child_retaining_inode(ROOT_INODE_ID, &path.as_bytes()[1..], &path)
+            fs.unlink_child_by_inode(ROOT_INODE_ID, &path.as_bytes()[1..], &path, true)
                 .expect("unlink with an open reference");
         }
         assert_eq!(fs.orphan_index.lock().unwrap().len(), 100);
@@ -29626,7 +29513,7 @@ mod orphan_index_integration_tests {
         fs.create_dir("/parent/empty", 0o755).expect("create dir");
         let parent = fs.stat("/parent").expect("stat parent").inode_id;
 
-        fs.unlink_child_by_inode(parent, b"file", "not-an-absolute-file-path")
+        fs.unlink_child_by_inode(parent, b"file", "not-an-absolute-file-path", false)
             .expect("unlink by parent inode");
         fs.remove_dir_child_by_inode(parent, b"empty", "not-an-absolute-dir-path", None)
             .expect("rmdir by parent inode");
@@ -29737,7 +29624,7 @@ mod orphan_index_integration_tests {
         {
             let mut fs = LocalFileSystem::open(&root).expect("open");
             let inode_rec = fs.create_file("/doomed", 0o644).expect("create_file");
-            fs.unlink_child_retaining_inode(ROOT_INODE_ID, b"doomed", "/doomed")
+            fs.unlink_child_by_inode(ROOT_INODE_ID, b"doomed", "/doomed", true)
                 .expect("unlink with an open reference");
             assert!(!fs.orphan_index.lock().unwrap().is_empty());
             assert!(
@@ -29773,7 +29660,7 @@ mod orphan_index_integration_tests {
             for i in 1..=5u64 {
                 let path = format!("/file_{i}");
                 fs.create_file(&path, 0o644).expect("create_file");
-                fs.unlink_child_retaining_inode(ROOT_INODE_ID, &path.as_bytes()[1..], &path)
+                fs.unlink_child_by_inode(ROOT_INODE_ID, &path.as_bytes()[1..], &path, true)
                     .expect("unlink with an open reference");
             }
             assert_eq!(fs.orphan_index.lock().unwrap().len(), 5);
@@ -29802,7 +29689,7 @@ mod orphan_index_integration_tests {
             for i in 1..=count {
                 let path = format!("/orphan_{i}");
                 fs.create_file(&path, 0o644).expect("create_file");
-                fs.unlink_child_retaining_inode(ROOT_INODE_ID, &path.as_bytes()[1..], &path)
+                fs.unlink_child_by_inode(ROOT_INODE_ID, &path.as_bytes()[1..], &path, true)
                     .expect("unlink with an open reference");
             }
             assert_eq!(fs.orphan_index.lock().unwrap().len(), count as usize);

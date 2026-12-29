@@ -228,3 +228,102 @@ Print Assumptions BirthHistory.refusal_and_retry.
 Print Assumptions BirthHistory.exact_suffix.
 Print Assumptions BirthHistory.suffix_bits.
 Print Assumptions BirthHistory.namespace_before_maps.
+
+(* Removing a name and withdrawing an inode are distinct. A new number
+   issued and withdrawn between two selections is a hole, not a row
+   carried from a predecessor. The selected binding includes the exact
+   inode and any directory and map, not a transaction-wide version. *)
+Module LastReference.
+Definition withdraw (links : nat) (held : bool) := Nat.eqb links 0 && negb held.
+Theorem withdrawal_needs_both links held :
+  withdraw links held = true <-> links = 0 /\ held = false.
+Proof. unfold withdraw. now rewrite andb_true_iff, Nat.eqb_eq, negb_true_iff. Qed.
+
+Inductive Edit := Keep | Erase | Issue | Hole.
+Definition classify (prior live removed : bool) : option Edit :=
+  match prior, live, removed with
+  | true, true, false => Some Keep
+  | true, false, true => Some Erase
+  | false, true, false => Some Issue
+  | false, false, true => Some Hole
+  | _, _, _ => None
+  end.
+Definition expects (e : Edit) := match e with Keep | Erase => true | _ => false end.
+Definition occupied (e : Edit) := match e with Keep | Issue => true | _ => false end.
+Definition advance (next : nat) (e : Edit) := if expects e then next else S next.
+Theorem exact_membership p l r e :
+  classify p l r = Some e -> expects e = p /\ occupied e = l /\ negb l = r.
+Proof. destruct p,l,r; cbn; intro H; inversion H; auto. Qed.
+Theorem no_silent_hole p : classify p false false = None.
+Proof. destruct p; reflexivity. Qed.
+Theorem withdrawn_birth next :
+  classify false false true = Some Hole /\ occupied Hole = false /\ advance next Hole = S next.
+Proof. auto. Qed.
+
+Section Custody.
+Context {Binding : Type}.
+Definition split (released : bool) (old : option Binding) :=
+  if released then (None, old) else (old, None).
+Definition rejoin (s : option Binding * option Binding) :=
+  match fst s with None => snd s | Some b => Some b end.
+Definition complete (outcome : selection) (s : option Binding * option Binding) :=
+  match outcome with
+  | NotSelected => Some (rejoin s)
+  | Selected => Some (fst s)
+  | Uncertain => None
+  end.
+Theorem one_custodian released old :
+  fst (split released old) = None \/ snd (split released old) = None.
+Proof. destruct released; auto. Qed.
+Theorem group_abort released old : complete NotSelected (split released old) = Some old.
+Proof. destruct released, old; reflexivity. Qed.
+Theorem selection_or_loss old :
+  complete Selected (split true old) = Some None /\ complete Uncertain (split true old) = None.
+Proof. auto. Qed.
+End Custody.
+End LastReference.
+Print Assumptions LastReference.withdrawal_needs_both.
+Print Assumptions LastReference.exact_membership.
+Print Assumptions LastReference.no_silent_hole.
+Print Assumptions LastReference.withdrawn_birth.
+Print Assumptions LastReference.one_custodian.
+Print Assumptions LastReference.group_abort.
+Print Assumptions LastReference.selection_or_loss.
+
+(* The walker and the owner can both nominate marker checks. A group can
+   cancel only its own addition, never the older worker's pending item. *)
+Module OrphanChange.
+Definition add (present : bool) := (true, negb present).
+Definition rollback (entry : bool * bool) := fst entry && negb (snd entry).
+Theorem cancel_exact before : rollback (add before) = before.
+Proof. destruct before; reflexivity. Qed.
+Theorem failed_last_close pending :
+  rollback (add true) = true /\ rollback (add pending) = pending.
+Proof. split; apply cancel_exact. Qed.
+Theorem successful_close_only_if_unheld linked held :
+  LastReference.withdraw linked held = true -> linked = 0 /\ held = false.
+Proof. apply LastReference.withdrawal_needs_both. Qed.
+End OrphanChange.
+Print Assumptions OrphanChange.cancel_exact.
+Print Assumptions OrphanChange.failed_last_close.
+
+(* Validate every issued ID even if no object survives for it. Never use
+   the number of survivors as a cursor, nor reissue a consumed hole. *)
+Module IssuedHoles.
+Theorem suffix_with_holes old ids first last (live : nat -> bool) :
+  BirthHistory.consume old first ids = Some last ->
+  last = first + length ids /\
+  forall i, In i ids ->
+    BirthHistory.allocated old (filter live ids) i = live i.
+Proof.
+  intro H. destruct (BirthHistory.exact_suffix old ids first last H) as [_ [End Clear]].
+  split; [exact End|]. intros i Issued.
+  rewrite Forall_forall in Clear. specialize (Clear i Issued).
+  destruct (BirthHistory.suffix_bits old (filter live ids) i) as [Yes No].
+  destruct (live i) eqn:E.
+  - apply Yes. apply filter_In. auto.
+  - rewrite No; [exact Clear|]. intro Member. apply filter_In in Member.
+    destruct Member as [_ Live]. congruence.
+Qed.
+End IssuedHoles.
+Print Assumptions IssuedHoles.suffix_with_holes.

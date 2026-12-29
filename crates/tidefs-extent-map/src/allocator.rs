@@ -79,7 +79,7 @@ pub struct ExtentAllocator {
 }
 
 /// Single-use undo for one unpublished allocator transaction. The owner
-/// must route each single-inode mutation through [`Self::edit_inode`],
+/// must route single-inode edits through [`Self::edit_inode`] or [`Self::withdraw_inode`],
 /// and call [`Self::retain_whole`] before any wider mutation or replacement.
 /// Never use this for a selected allocator or an independent allocator.
 #[must_use]
@@ -111,20 +111,39 @@ impl ExtentAllocatorUndo {
     /// precede even a fallible edit: a split can have changed its first
     /// entries before refusing a later one.
     pub fn edit_inode<'a>(&mut self, live: &'a mut Arc<ExtentAllocator>, inode: u64) -> &'a mut ExtentAllocator {
-        if self.whole.is_none() {
-            if Arc::get_mut(live).is_none() {
-                // A detached reader owns the old image. The write already
-                // needs COW; retain that image instead of copying a map too.
-                self.retain_whole(live);
-            } else if let Some((first, _)) = &self.first {
-                if *first != inode {
-                    self.others.entry(inode).or_insert_with(|| live.maps.get(&inode).cloned());
-                }
-            } else {
-                self.first = Some((inode, live.maps.get(&inode).cloned()));
-            }
-        }
+        self.capture(live, inode, |table| table.maps.get(&inode).cloned());
         Arc::make_mut(live)
+    }
+
+    /// Transfer the old map on first withdrawal. An older edit or detached
+    /// reader may already own the rollback image, in which case only the
+    /// live copy may be retired. Never duplicate a map just to drop it.
+    pub fn withdraw_inode(&mut self, live: &mut Arc<ExtentAllocator>, inode: u64) {
+        if !self.capture(live, inode, |table| table.maps.remove(&inode)) {
+            Arc::make_mut(live).remove_inode(inode);
+        }
+    }
+
+    fn capture(&mut self, live: &mut Arc<ExtentAllocator>, inode: u64,
+        take: impl FnOnce(&mut ExtentAllocator) -> Option<PolymorphicExtentMap>,
+    ) -> bool {
+        if self.whole.is_some() { return false; }
+        let Some(table) = Arc::get_mut(live) else {
+            // Editing already needs COW. Keep the reader's view and the
+            // earlier sparse undo, rather than copying the same map twice.
+            self.retain_whole(live);
+            return false;
+        };
+        if let Some((first, _)) = &self.first {
+            if *first == inode { return false; }
+            let std::collections::btree_map::Entry::Vacant(slot) = self.others.entry(inode) else {
+                return false;
+            };
+            slot.insert(take(table));
+        } else {
+            self.first = Some((inode, take(table)));
+        }
+        true
     }
 
     /// Preserve the image immediately before an operation with an unknown
@@ -768,7 +787,8 @@ mod tests {
         let mut undo = ExtentAllocatorUndo::begin(&live);
         undo.edit_inode(&mut live, 1).allocate_extent(1, 0, 4096, None).unwrap();
         assert!(undo.whole.is_none() && undo.others.is_empty());
-        assert!(undo.edit_inode(&mut live, 1).remove_inode(1));
+        undo.withdraw_inode(&mut live, 1);
+        assert!(!live.has_extents(1));
         undo.edit_inode(&mut live, 3).allocate_extent(3, 0, 512, None).unwrap();
         assert!(undo.edit_inode(&mut live, 3).allocate_extent(3, u64::MAX, 1, None).is_err());
         assert_eq!(undo.others.len(), 1);
@@ -779,6 +799,26 @@ mod tests {
         assert_eq!((live.next_extent_id, live.next_locator), counters);
         let next = Arc::make_mut(&mut live).allocate_extent(3, 0, 512, None).unwrap();
         assert_eq!(next, [(ExtentId(counters.0), LocatorId(counters.1))]);
+    }
+
+    #[test]
+    fn transaction_undo_returns_withdrawn_maps_across_a_borrowed_view() {
+        let mut live = Arc::new(ExtentAllocator::new());
+        for id in 1..=3 {
+            Arc::make_mut(&mut live).allocate_unwritten_extent(id, 8192, 4096, None, id).unwrap();
+        }
+        let selected = [1, 2, 3].map(|id| live.lookup_extents(id, 0, u64::MAX));
+        let mut undo = ExtentAllocatorUndo::begin(&live);
+        undo.withdraw_inode(&mut live, 1);
+        undo.withdraw_inode(&mut live, 2);
+        undo.withdraw_inode(&mut live, 2);
+        let reader = Arc::clone(&live);
+        undo.withdraw_inode(&mut live, 3);
+        assert_eq!(live.total_extents(), 0);
+        undo.rollback(&mut live);
+        assert_eq!([1, 2, 3].map(|id| live.lookup_extents(id, 0, u64::MAX)), selected);
+        assert_eq!(reader.total_extents(), 1);
+        assert_eq!(reader.lookup_extents(3, 0, u64::MAX), selected[2]);
     }
 
     #[test]

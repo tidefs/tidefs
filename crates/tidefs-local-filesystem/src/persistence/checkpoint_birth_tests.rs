@@ -36,8 +36,27 @@ fn edits<'a>(fs: &'a LocalFileSystem, attempt: &'a MountedCommitAttempt, checkpo
         fs.filesystem.mutation_delta.as_ref(), CheckpointPurpose::Ordinary)
     {
         TransactionIdentity::InPlaceRingSuccessor(_, edits) => edits,
-        _ => panic!("lost the selected predecessor during creation, timestamping or writeback"),
+        _ => panic!("lost the selected predecessor before checkpoint preparation"),
     }
+}
+
+fn compare_writers(fs: &mut LocalFileSystem, attempt: &MountedCommitAttempt,
+    checkpoint: &mut PreparedMountedCheckpoint, prior: &AuthenticatedPredecessor, root: &RootCommitRecord,
+) {
+    let auth = fs.filesystem.root_authentication_key;
+    std::mem::swap(&mut fs.filesystem.state.space_accounting, &mut checkpoint.accounting);
+    let tx = checkpoint.transaction_id;
+    let stage = |identity| stage_state_with_pool_at_transaction(fs.store.pool(), &fs.state, identity, auth,
+        Some(prior), None, true, Some(root)).unwrap();
+    let (scoped, writes) = stage(TransactionIdentity::InPlaceRingSuccessor(tx, edits(fs, attempt, checkpoint)));
+    let (full, all) = stage(TransactionIdentity::VacantRingSuccessor(tx));
+    assert_eq!(scoped.manifest_rows, full.manifest_rows);
+    assert_eq!(scoped.signed, full.signed);
+    assert_eq!(writes, all);
+    assert_eq!(scoped.writes.inodes, full.writes.inodes);
+    assert_eq!(scoped.writes.extent_maps, full.writes.extent_maps);
+    assert_eq!(scoped.writes.directories, full.writes.directories);
+    std::mem::swap(&mut fs.filesystem.state.space_accounting, &mut checkpoint.accounting);
 }
 
 #[test]
@@ -97,19 +116,7 @@ fn vfs_birth_through_refusal_and_retry_matches_full_checkpoint_exactly() {
     assert!(!expected.contains(&survivor));
     assert_eq!(plan.namespace.keys().copied().collect::<BTreeSet<_>>(), expected);
 
-    std::mem::swap(&mut fs.filesystem.state.space_accounting, &mut checkpoint.accounting);
-    let tx = checkpoint.transaction_id;
-    let stage = |identity| stage_state_with_pool_at_transaction(fs.store.pool(), &fs.state, identity, auth,
-        Some(&prior), None, true, Some(&root)).unwrap();
-    let (scoped, writes) = stage(TransactionIdentity::InPlaceRingSuccessor(tx, edits(&fs, &attempt, checkpoint)));
-    let (full, all) = stage(TransactionIdentity::VacantRingSuccessor(tx));
-    assert_eq!(scoped.manifest_rows, full.manifest_rows);
-    assert_eq!(scoped.signed, full.signed);
-    assert_eq!(writes, all);
-    assert_eq!(scoped.writes.inodes, full.writes.inodes);
-    assert_eq!(scoped.writes.extent_maps, full.writes.extent_maps);
-    assert_eq!(scoped.writes.directories, full.writes.directories);
-    std::mem::swap(&mut fs.filesystem.state.space_accounting, &mut checkpoint.accounting);
+    compare_writers(&mut fs, &attempt, checkpoint, &prior, &root);
     fs.settle_mounted_commit(attempt, Err(FileSystemError::DirtyAdmissionDeferred)).unwrap_err();
     assert!(!fs.mutation_requires_reopen());
     assert_eq!(old, fs.selected_committed_root_summary().unwrap());
@@ -153,9 +160,10 @@ fn birth_authority_mismatches_refuse_instead_of_falling_back() {
     let mut stale = edits(&fs, &attempt, &checkpoint);
     stale.first_unissued += 1;
     assert!(stale.plan(fs.store.pool(), &fs.state, &prior, &root, fs.object_keyspace()).is_err());
-    assert_eq!(fs.mutation_delta.as_mut().unwrap().old_inodes.remove(&first), Some(None));
+    let issued = fs.mutation_delta.as_mut().unwrap().old_inodes.remove(&first).unwrap();
+    assert!(issued.before.is_none());
     assert!(matches!(plan(&fs), Err(FileSystemError::CorruptState { .. })));
-    fs.mutation_delta.as_mut().unwrap().old_inodes.insert(first, None);
+    fs.mutation_delta.as_mut().unwrap().old_inodes.insert(first, issued);
     fs.settle_mounted_commit(attempt, Err(FileSystemError::DirtyAdmissionDeferred)).unwrap_err();
     fs.rollback_mutation_delta();
 }
@@ -197,4 +205,233 @@ fn birth_rollback_removes_unbound_numbers_nested_names_and_change_streams() {
     fs.rollback_mutation_delta();
     assert_eq!(fs.state.inodes[&id], zero);
     fs.recovery_policy = RecoveryPolicy::ReadOnly;
+}
+
+fn assert_scoped_removal(fs: &mut LocalFileSystem, expected: &[InodeId], maps: &[InodeId]) {
+    let (prior, _, root) = load_authenticated_runtime_manifest(&fs.store, fs.state.dataset_id(),
+        fs.filesystem.root_authentication_key).unwrap();
+    let mut attempt = fs.begin_mounted_commit();
+    let mut prepared = fs.prepare_mounted_commit(&mut attempt, false).unwrap();
+    let checkpoint = prepared.checkpoint.as_mut().expect("final release requires a cut");
+    let plan = edits(fs, &attempt, checkpoint)
+        .plan(fs.store.pool(), &fs.state, &prior, &root, fs.object_keyspace()).unwrap()
+        .expect("a covered removal must not visit every live inode");
+    assert_eq!(plan.namespace.keys().copied().collect::<BTreeSet<_>>(), expected.iter().copied().collect());
+    assert_eq!(plan.extents.keys().copied().collect::<BTreeSet<_>>(), maps.iter().copied().collect());
+    for number in 1..fs.next_inode_id().get() {
+        let idx = (number - 1) as usize;
+        let word = plan.inode_allocation_bitmap[idx / 64];
+        assert_eq!(word & (1 << (idx % 64)) != 0, fs.state.inodes.contains_key(&InodeId::new(number)));
+    }
+    compare_writers(fs, &attempt, checkpoint, &prior, &root);
+    fs.settle_mounted_commit(attempt, Err(FileSystemError::DirtyAdmissionDeferred)).unwrap_err();
+    assert!(!fs.mutation_requires_reopen());
+    assert_eq!(fs.selected_committed_root_summary().unwrap(), root.summary());
+}
+
+#[test]
+fn final_removal_keeps_only_changed_runs_across_pack_holes_and_map_withdrawal() {
+    let (dir, mut fs) = seeded();
+    fs.set_max_uncommitted_mutations(256).unwrap();
+    let left = fs.stat("/left").unwrap().inode_id;
+    let source = fs.stat("/left/source").unwrap().inode_id;
+    let sibling = fs.stat("/right/victim").unwrap().inode_id;
+    fs.write_file("/left/source", 0, &[0x35; 4096]).unwrap();
+    fs.write_file("/right/victim", 0, &[0x9b; 4096]).unwrap();
+    let empty = fs.create_dir("/left/empty", 0o700).unwrap().inode_id;
+    let mut pack = vec![];
+    for n in 0..5 { pack.push(fs.create_file(format!("/left/p{n}"), 0o600).unwrap().inode_id); }
+    while fs.next_inode_id().get() < 64 {
+        fs.create_file(format!("/right/x{}", fs.next_inode_id().get()), 0o600).unwrap();
+    }
+    fs.sync_all().unwrap();
+    let key = fs.state.committed_inode_keys[&pack[0]];
+    assert!(pack.iter().all(|id| fs.state.committed_inode_keys[id] == key));
+    let mut expected = vec![ROOT_INODE_ID, left, source, empty];
+    expected.extend(fs.state.committed_inode_keys.iter().filter_map(|(&id, &k)| (k == key).then_some(id)));
+    let untouched = fs.state.committed_inode_keys[&sibling];
+    let old_birth = fs.state.last_extent_map_write_tx[&sibling];
+    fs.write_file("/left/source", 0, &[0x46; 4096]).unwrap();
+    fs.unlink("/left/source").unwrap();
+    fs.unlink("/left/p1").unwrap();
+    fs.unlink("/left/p2").unwrap();
+    fs.remove_dir("/left/empty").unwrap();
+    let hole = create(&mut fs, "gone");
+    fs.unlink("/gone").unwrap();
+    let born = create(&mut fs, "survivor");
+    expected.push(born);
+    let transient = fs.create_dir("/brief", 0o700).unwrap().inode_id;
+    fs.remove_dir("/brief").unwrap();
+    assert_eq!((hole.get(), born.get(), transient.get()), (64, 65, 66));
+    assert_scoped_removal(&mut fs, &expected, &[source]);
+    let next = fs.next_inode_id();
+    fs.sync_all().unwrap();
+    assert_eq!(fs.state.committed_inode_keys[&sibling], untouched);
+    assert_eq!(fs.state.last_extent_map_write_tx[&sibling], old_birth);
+    fs.recovery_policy = RecoveryPolicy::ReadOnly;
+    drop(fs);
+    let cold = open(dir.path(), RecoveryPolicy::ReadOnly);
+    assert_eq!(cold.next_inode_id(), next);
+    assert_eq!(cold.stat("/survivor").unwrap().inode_id, born);
+    for id in [source, empty, pack[1], pack[2], hole, transient] {
+        assert!(!cold.inode_id_is_allocated(id));
+        assert!(!cold.state.committed_inode_keys.contains_key(&id));
+        assert!(!cold.state.committed_directory_keys.contains_key(&id));
+        assert!(!cold.state.extent_maps.lock().unwrap().contains_key(&id));
+    }
+    for n in [0, 3, 4] { assert_eq!(cold.stat(format!("/left/p{n}")).unwrap().inode_id, pack[n]); }
+    assert_eq!(cold.read_file("/right/victim").unwrap(), vec![0x9b; 4096]);
+}
+
+#[test]
+fn removal_does_not_visit_unrelated_names_and_keeps_a_held_last_link_until_release() {
+    for count in [1, 10, 100] {
+        let (dir, mut fs) = seeded();
+        fs.set_max_uncommitted_mutations(256).unwrap();
+        let left = fs.stat("/left").unwrap().inode_id;
+        let source = fs.stat("/left/source").unwrap().inode_id;
+        fs.write_file("/left/source", 0, &[0x5c; 4096]).unwrap();
+        fs.link_file("/left/source", "/left/alias").unwrap();
+        for n in 0..count { fs.create_file(format!("/right/noise{n}"), 0o600).unwrap(); }
+        fs.sync_all().unwrap();
+        let birth = fs.state.last_extent_map_write_tx[&source];
+        fs.unlink_child_by_inode(left, b"alias", "/left/alias", true).unwrap();
+        assert_eq!(fs.stat("/left/source").unwrap().nlink, 1);
+        assert!(fs.orphan_index.lock().unwrap().is_empty());
+        fs.unlink_child_by_inode(left, b"source", "/left/source", true).unwrap();
+        assert_eq!(fs.state.inodes[&source].nlink, 0);
+        assert_eq!(fs.state.last_extent_map_write_tx[&source], birth);
+        assert_scoped_removal(&mut fs, &[left, source], &[]);
+        fs.sync_all().unwrap();
+        assert!(fs.orphan_index.lock().unwrap().contains(source.get()));
+        assert!(fs.finalize_orphan_inode(source).unwrap());
+        assert_scoped_removal(&mut fs, &[source], &[source]);
+        fs.sync_all().unwrap();
+        assert!(fs.orphan_index.lock().unwrap().is_empty());
+        fs.recovery_policy = RecoveryPolicy::ReadOnly;
+        drop(fs);
+        let cold = open(dir.path(), RecoveryPolicy::ReadOnly);
+        assert!(cold.stat("/left/source").is_err() && cold.stat("/left/alias").is_err());
+        assert!(!cold.inode_id_is_allocated(source));
+        assert!(cold.stat(format!("/right/noise{}", count - 1)).is_ok());
+    }
+}
+
+#[test]
+fn removed_binding_must_match_the_selected_row_map_and_membership() {
+    let (_dir, mut fs) = seeded();
+    fs.write_file("/left/source", 0, &[0x35; 4096]).unwrap();
+    fs.sync_all().unwrap();
+    let id = fs.stat("/left/source").unwrap().inode_id;
+    let (prior, _, root) = load_authenticated_runtime_manifest(&fs.store, fs.state.dataset_id(),
+        fs.filesystem.root_authentication_key).unwrap();
+    fs.unlink("/left/source").unwrap();
+    let mut attempt = fs.begin_mounted_commit();
+    let checkpoint = fs.prepare_mounted_commit(&mut attempt, false).unwrap().checkpoint.unwrap();
+    let plan = |fs: &LocalFileSystem| edits(fs, &attempt, &checkpoint)
+        .plan(fs.store.pool(), &fs.state, &prior, &root, fs.object_keyspace());
+    assert!(plan(&fs).unwrap().is_some());
+    let wrong = fs.state.committed_inode_keys[&ROOT_INODE_ID];
+    let mut old = fs.mutation_delta.as_mut().unwrap().removed_bindings.remove(&id).unwrap();
+    assert!(plan(&fs).is_err());
+    let key = old.inode.replace(wrong).unwrap();
+    fs.mutation_delta.as_mut().unwrap().removed_bindings.insert(id, old);
+    assert!(plan(&fs).is_err());
+    let old = fs.mutation_delta.as_mut().unwrap().removed_bindings.get_mut(&id).unwrap();
+    old.inode = Some(key);
+    let birth = old.extent_birth.take().unwrap();
+    assert!(plan(&fs).is_err());
+    fs.mutation_delta.as_mut().unwrap().removed_bindings.get_mut(&id).unwrap().extent_birth = Some(birth);
+    fs.state.known_inode_ids.insert(id);
+    assert!(plan(&fs).is_err());
+    fs.state.known_inode_ids.remove(&id);
+    assert!(plan(&fs).unwrap().is_some());
+    fs.settle_mounted_commit(attempt, Err(FileSystemError::DirtyAdmissionDeferred)).unwrap_err();
+    fs.rollback_mutation_delta();
+    assert_eq!(fs.state.committed_inode_keys[&id], key);
+    assert_eq!(fs.state.last_extent_map_write_tx[&id], birth);
+    assert_eq!(fs.read_file("/left/source").unwrap(), vec![0x35; 4096]);
+}
+
+#[test]
+fn refused_removal_restores_names_content_bindings_and_the_older_queue() {
+    let (dir, mut fs) = seeded();
+    let source = fs.stat("/left/source").unwrap().inode_id;
+    let directory = fs.create_dir("/left/empty", 0o700).unwrap().inode_id;
+    fs.set_xattr("/left/source", b"user.kept", b"yes", 0).unwrap();
+    fs.write_file("/left/source", 0, &[0x35; 4096]).unwrap();
+    fs.sync_all().unwrap();
+    let selected = fs.selected_committed_root_summary().unwrap();
+    let old_inode = fs.state.committed_inode_keys[&source];
+    let old_dir = fs.state.committed_directory_keys[&directory];
+    let old_map = fs.state.last_extent_map_write_tx[&source];
+    let extents = fs.lookup_extents(source.get(), 0, u64::MAX);
+    let map = crate::hosted_rename_tests::committed_map(&fs, source);
+    let queue = crate::hosted_rename_tests::queue_rows(&fs);
+    fs.begin_transaction().unwrap();
+    fs.remove_dir("/left/empty").unwrap();
+    fs.unlink("/left/source").unwrap();
+    assert!(!fs.state.committed_directory_keys.contains_key(&directory));
+    assert!(!fs.state.extent_maps.lock().unwrap().contains_key(&source));
+    let mut claim = fs.store.payload_claim();
+    let free = fs.store.physical_capacity().unwrap().available_bytes;
+    assert!(free > 0);
+    claim.replace(&fs.store, free, free).unwrap();
+    let error = fs.commit_transaction().unwrap_err();
+    assert!(matches!(error,
+        FileSystemError::Store(StoreError::NoSpace)
+        | FileSystemError::PoolRuntime(tidefs_pool_runtime::PoolRuntimeError::Store(StoreError::NoSpace))
+        | FileSystemError::PoolRuntime(tidefs_pool_runtime::PoolRuntimeError::PhysicalNoSpace { .. })
+    ), "unexpected refusal: {error:?}");
+    drop(claim);
+    assert!(!fs.mutation_requires_reopen());
+    assert_eq!(fs.selected_committed_root_summary().unwrap(), selected);
+    assert_eq!(fs.state.committed_inode_keys[&source], old_inode);
+    assert_eq!(fs.state.committed_directory_keys[&directory], old_dir);
+    assert_eq!(fs.state.last_extent_map_write_tx[&source], old_map);
+    assert_eq!(fs.lookup_extents(source.get(), 0, u64::MAX), extents);
+    assert_eq!(crate::hosted_rename_tests::committed_map(&fs, source), map);
+    assert_eq!(crate::hosted_rename_tests::queue_rows(&fs), queue);
+    assert_eq!(fs.stat("/left/empty").unwrap().inode_id, directory);
+    assert_eq!(fs.get_xattr("/left/source", b"user.kept").unwrap().unwrap(), b"yes");
+    assert_eq!(fs.read_file("/left/source").unwrap(), vec![0x35; 4096]);
+    fs.create_file("/right/retry", 0o600).unwrap();
+    fs.sync_all().unwrap();
+    fs.recovery_policy = RecoveryPolicy::ReadOnly;
+    drop(fs);
+    let cold = open(dir.path(), RecoveryPolicy::ReadOnly);
+    assert_eq!(cold.stat("/left/empty").unwrap().inode_id, directory);
+    assert_eq!(cold.read_file("/left/source").unwrap(), vec![0x35; 4096]);
+    assert_eq!(cold.get_xattr("/left/source", b"user.kept").unwrap().unwrap(), b"yes");
+    assert!(cold.stat("/right/retry").is_ok());
+}
+
+#[test]
+fn abort_only_retracts_the_groups_own_orphan_observations() {
+    let (_dir, mut fs) = seeded();
+    let left = fs.stat("/left").unwrap().inode_id;
+    let source = fs.stat("/left/source").unwrap().inode_id;
+    let right = fs.stat("/right").unwrap().inode_id;
+    let victim = fs.stat("/right/victim").unwrap().inode_id;
+    fs.unlink_child_by_inode(left, b"source", "/left/source", true).unwrap();
+    fs.sync_all().unwrap();
+    fs.pending_orphan_deletions.lock().unwrap().push(source.get());
+    fs.begin_transaction().unwrap();
+    fs.unlink_child_by_inode(right, b"victim", "/right/victim", true).unwrap();
+    fs.finalize_orphan_inode(victim).unwrap();
+    fs.finalize_orphan_inode(source).unwrap();
+    let unnamed = fs.create_unlinked_regular_file(ROOT_INODE_ID, 0o600, 0, 0, BTreeMap::new()).unwrap();
+    fs.link_file_by_inode(unnamed.inode_id, left, b"tmp", "/left/tmp").unwrap();
+    // The background service can append more checks after our queue edit.
+    fs.pending_orphan_deletions.lock().unwrap().push(source.get());
+    fs.rollback_transaction().unwrap();
+    assert_eq!(fs.orphan_index.lock().unwrap().collect_inode_ids(), vec![source.get()]);
+    assert_eq!(*fs.pending_orphan_deletions.lock().unwrap(), vec![source.get(); 2]);
+    assert!(!fs.inode_id_is_allocated(unnamed.inode_id));
+    assert!(fs.stat("/left/tmp").is_err());
+    assert_eq!(fs.state.inodes[&source].nlink, 0);
+    assert_eq!(fs.stat("/right/victim").unwrap().inode_id, victim);
+    assert!(fs.finalize_orphan_inode(source).unwrap());
+    fs.sync_all().unwrap();
+    assert!(fs.orphan_index.lock().unwrap().is_empty());
 }

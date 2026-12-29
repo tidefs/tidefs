@@ -474,11 +474,7 @@ impl VfsLocalFileSystem {
             .register(inode, open_flags, enforce_access_mode)
             .map_err(|e| e.to_errno())?;
         #[cfg(target_os = "linux")]
-        if !self.read_only {
-            // A new handle on this carrier supersedes a prior last-handle
-            // observation; its own RELEASE will hand the obligation back.
-            self.fs.departing_orphans.lock().unwrap().remove(&inode);
-        }
+        self.resume_handle(inode);
         #[cfg(target_os = "linux")]
         if self.fs.host_io().is_some() && open_flags_allow_read(open_flags) {
             if let Ok(live) = self.validate_file_handle(&fh) {
@@ -486,6 +482,25 @@ impl VfsLocalFileSystem {
             }
         }
         Ok(fh)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn resume_handle(&self, inode: InodeId) {
+        // A new handle supersedes a prior last-handle observation. Its
+        // own RELEASE or RELEASEDIR will hand the obligation back.
+        if !self.read_only { self.fs.departing_orphans.lock().unwrap().remove(&inode); }
+    }
+
+    fn finish_last_handle(&self, inode: InodeId) -> Result<(), Errno> {
+        let mut owner = self.fs.borrow_mut();
+        if owner.get_inode_by_id(inode).is_some_and(|record| record.nlink == 0) {
+            if let Err(error) = owner.finalize_orphan_inode(inode) {
+                #[cfg(target_os = "linux")]
+                self.fs.departing_orphans.lock().unwrap().insert(inode);
+                return Err(map_errno(&error));
+            }
+        }
+        Ok(())
     }
 
     fn retire_session_handle(&self, fh: &EngineFileHandle) -> Result<InodeId, Errno> {
@@ -8368,24 +8383,9 @@ impl VfsEngine for VfsLocalFileSystem {
             .file_handle_table
             .borrow()
             .contains_inode(record.inode_id);
-        if has_open_handles {
-            if record.nlink <= 1 {
-                self.fs
-                    .borrow_mut()
-                    .unlink_child_retaining_inode(parent_record.inode_id, name, &child_path)
-                    .map_err(|e| map_errno(&e))?;
-            } else {
-                self.fs
-                    .borrow_mut()
-                    .unlink_child_by_inode(parent_record.inode_id, name, &child_path)
-                    .map_err(|e| map_errno(&e))?;
-            }
-        } else {
-            self.fs
-                .borrow_mut()
-                .unlink_child_by_inode(parent_record.inode_id, name, &child_path)
-                .map_err(|e| map_errno(&e))?;
-        }
+        self.fs.borrow_mut().unlink_child_by_inode(
+            parent_record.inode_id, name, &child_path, has_open_handles,
+        ).map_err(|e| map_errno(&e))?;
         self.remove_cached_path_if_matches(record.inode_id, &child_path);
         Ok(())
     }
@@ -8713,15 +8713,7 @@ impl VfsEngine for VfsLocalFileSystem {
         }
         drop(handles);
 
-        let mut owner = self.fs.borrow_mut();
-        if owner.get_inode_by_id(released).is_some_and(|record| record.nlink == 0) {
-            if let Err(error) = owner.finalize_orphan_inode(released) {
-                #[cfg(target_os = "linux")]
-                self.fs.departing_orphans.lock().unwrap().insert(released);
-                return Err(map_errno(&error));
-            }
-        }
-        Ok(())
+        self.finish_last_handle(released)
     }
 
     fn read(
@@ -9256,6 +9248,8 @@ impl VfsEngine for VfsLocalFileSystem {
         self.active_dir_handles
             .borrow_mut()
             .insert(dh_id, real_inode);
+        #[cfg(target_os = "linux")]
+        self.resume_handle(real_inode);
         Ok(dh)
     }
 
@@ -9267,17 +9261,7 @@ impl VfsEngine for VfsLocalFileSystem {
                 let has_other_handles = active.values().any(|active_inode| *active_inode == inode);
                 drop(active);
                 if !self.read_only && !has_other_handles {
-                    let should_finalize = self
-                        .fs
-                        .borrow()
-                        .get_inode_by_id(inode)
-                        .is_some_and(|record| record.nlink == 0);
-                    if should_finalize {
-                        self.fs
-                            .borrow_mut()
-                            .finalize_orphan_inode(inode)
-                            .map_err(|error| map_errno(&error))?;
-                    }
+                    self.finish_last_handle(inode)?;
                 }
                 Ok(())
             }
@@ -22841,6 +22825,37 @@ mod tests {
         engine.releasedir(&second).unwrap();
         assert!(!engine.fs.borrow().inode_id_is_allocated(dir.inode_id));
         assert_eq!(engine.opendir(dir.inode_id, &ctx()).unwrap_err(), Errno::ENOENT);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn refused_last_releasedir_is_retried_on_departure_unless_reopened() {
+        for reopen in [false, true] {
+            let (engine, _td) = temp_fs();
+            engine.fs.borrow_mut().stop_background_scheduler();
+            engine.fs.borrow_mut().set_auto_commit(true).unwrap();
+            let root = engine.get_root_inode(&ctx()).unwrap();
+            let id = engine.mkdir(root, b"held", 0o755, &ctx()).unwrap().inode_id;
+            let handle = engine.opendir(id, &ctx()).unwrap();
+            engine.rmdir(root, b"held", &ctx()).unwrap();
+            let key = engine.fs.borrow().state.committed_directory_keys[&id];
+            crate::persistence::inject_next_sync_failure_after_boundary(
+                crate::types::FilesystemCommitBoundary::TransactionObjectsWritten,
+            );
+            assert_eq!(engine.releasedir(&handle), Err(Errno::EIO));
+            assert_eq!(engine.releasedir(&handle), Err(Errno::EBADF));
+            assert!(engine.fs.departing_orphans.lock().unwrap().contains(&id));
+            assert_eq!(engine.fs.borrow().state.committed_directory_keys[&id], key);
+            assert_eq!(engine.getattr(id, None, &ctx()).unwrap().posix.nlink, 0);
+            if reopen {
+                let again = engine.opendir(id, &ctx()).unwrap();
+                assert!(!engine.fs.departing_orphans.lock().unwrap().contains(&id));
+                engine.releasedir(&again).unwrap();
+            }
+            engine.fs.close_joined_pool(std::time::Duration::from_secs(1), false).unwrap();
+            assert!(!engine.fs.borrow().inode_id_is_allocated(id));
+            assert!(engine.fs.departing_orphans.lock().unwrap().is_empty());
+        }
     }
 
     #[test]
