@@ -52298,6 +52298,15 @@ buffered write admission, manifest construction, intent selection and
 recovery, named and mixed credit, and placement and reuse with their
 current owners.
 
+**Taken — snajpagent, preserve the filesystem change set across creation.**
+Use the same inode history for admission, rollback and the mounted
+checkpoint's choice of changed inodes, directories and extent maps.
+Creating a regular file, writing it and setting its times should not force
+the filesystem to visit every unrelated live inode at sync. Check packed
+neighbors, a refused group, stale bindings and exact cold recovery. Leave
+the manifest index and both transcript encoders, native replay, directory
+representation, placement and the close contract unchanged.
+
 After the intent selector cutover, `4dda25e34d` on VM 104 passed the
 second-pass `O_TRUNC` without replacing the inode. The rest of the mixed
 Writeback gate failed: first fill 253,231,104 bytes (required 257,687,552),
