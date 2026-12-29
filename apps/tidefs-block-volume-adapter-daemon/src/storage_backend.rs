@@ -86,38 +86,37 @@ impl From<BlockVolumeGeometryRecord> for BlockDeviceGeometry {
 
 /// Keep the delivery charge with the bytes, including if a caller moves
 /// the payload out of the result before performing the user copy.
-pub struct BackendReadPayload {
-    bytes: Vec<u8>,
+pub struct BackendReadPayload(ReadStorage);
+
+enum ReadStorage {
+    Local(Vec<u8>),
     #[cfg(target_os = "linux")]
-    _delivery: Option<Arc<tidefs_local_object_store::host_io::ReadScratch>>,
+    Hosted(tidefs_pool_runtime::HostedVolumeData),
 }
 
 impl BackendReadPayload {
-    /// A locally attached guest without a host registration transfers its
-    /// owned buffer to the socket transport. Hosted reads must retain the
-    /// complete payload through delivery and cannot use this conversion.
     pub fn into_unhosted_bytes(self) -> Result<Vec<u8>, Self> {
-        #[cfg(target_os = "linux")]
-        if self._delivery.is_some() {
-            return Err(self);
+        match self.0 {
+            ReadStorage::Local(bytes) => Ok(bytes),
+            #[cfg(target_os = "linux")]
+            ReadStorage::Hosted(_) => Err(self),
         }
-        Ok(self.bytes)
     }
 }
 
 impl From<Vec<u8>> for BackendReadPayload {
-    fn from(bytes: Vec<u8>) -> Self {
-        Self {
-            bytes,
-            #[cfg(target_os = "linux")]
-            _delivery: None,
-        }
-    }
+    fn from(bytes: Vec<u8>) -> Self { Self(ReadStorage::Local(bytes)) }
 }
 
 impl std::ops::Deref for BackendReadPayload {
     type Target = [u8];
-    fn deref(&self) -> &[u8] { &self.bytes }
+    fn deref(&self) -> &[u8] {
+        match &self.0 {
+            ReadStorage::Local(bytes) => bytes,
+            #[cfg(target_os = "linux")]
+            ReadStorage::Hosted(data) => data.bytes(),
+        }
+    }
 }
 
 impl std::fmt::Debug for BackendReadPayload {
@@ -871,12 +870,6 @@ impl PoolVolumeOwner {
         }
     }
 
-    fn standalone_read_admission(&self, guard: &PoolRuntime)
-        -> Option<Arc<tidefs_pool_runtime::StandaloneCheckpointAdmission>>
-    {
-        matches!(self, Self::Standalone(_)).then(|| guard.standalone_checkpoint_admission())
-    }
-
     // Neither carrier holds its Pool owner across a provider wait. Every
     // rejoin, including the second pin, takes the original admission path.
     fn with_volume_input<T>(&self, private: bool, until: Instant,
@@ -1357,13 +1350,17 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
         if self.clustered_authority.is_none() {
             #[cfg(target_os = "linux")]
             if let Some(host) = self.owner.host_io() {
-                let (bytes, delivery) = hosted_volume_read(&self.owner, host, volume, start_block, block_count)?;
+                let read = volume.read_hosted_export(&self.owner, host, start_block, block_count,
+                    Instant::now() + Duration::from_secs(30));
+                self.owner.check_volume_host_live()?;
+                let data = read.map_err(hosted_read_terminal)?;
                 return Ok(BackendReadResult {
                     completion_class: BlockVolumeCompletionClass::Completed,
-                    payload: Some(BackendReadPayload { bytes, _delivery: delivery }),
+                    payload: Some(BackendReadPayload(ReadStorage::Hosted(data))),
                 });
             }
-            if let Some(payload) = private_volume_read(&self.owner, volume, start_block, block_count)? {
+            if let Some(payload) = volume.read_private_export_blocks(start_block, block_count,
+                matches!(&self.owner, PoolVolumeOwner::Standalone(_))).map_err(map_pool_runtime_error)? {
                 return Ok(BackendReadResult {
                     completion_class: BlockVolumeCompletionClass::Completed,
                     payload: Some(payload.into()),
@@ -2310,31 +2307,27 @@ fn flush_standalone_volume<'a>(
 }
 
 #[cfg(target_os = "linux")]
-fn with_hosted_read_runtime<T>(owner: &PoolVolumeOwner, deadline: Instant,
-    read: impl FnOnce(&PoolRuntime) -> Result<T, BackendError>,
-) -> Result<T, BackendError> {
-    loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() { return Err(hosted_read_timeout()); }
-        owner.check_volume_host_live()?;
-        match owner {
-            PoolVolumeOwner::Standalone(runtime) => match runtime.try_lock() {
+impl tidefs_pool_runtime::VolumeReadOwner for PoolVolumeOwner {
+    fn standalone(&self) -> bool { matches!(self, Self::Standalone(_)) }
+
+    fn try_read_owner<T>(&self, read: impl FnOnce(&PoolRuntime) -> tidefs_pool_runtime::Result<T>)
+        -> tidefs_pool_runtime::Result<Option<T>>
+    {
+        use tidefs_pool_runtime::PoolRuntimeError::PublicationRequiresReopen;
+        match self {
+            Self::Standalone(runtime) => match runtime.try_lock() {
                 Ok(mut guard) => {
-                    runtime.check_host_under_owner(&mut guard)?;
-                    if Instant::now() >= deadline { return Err(hosted_read_timeout()); }
-                    return read(&guard);
+                    runtime.check_host_under_owner(&mut guard).map_err(|_| PublicationRequiresReopen)?;
+                    read(&guard).map(Some)
                 }
-                Err(std::sync::TryLockError::WouldBlock) => (),
-                Err(std::sync::TryLockError::Poisoned(_)) => return Err(poisoned_pool_owner()),
+                Err(std::sync::TryLockError::WouldBlock) => Ok(None),
+                Err(std::sync::TryLockError::Poisoned(_)) => Err(PublicationRequiresReopen),
             },
-            PoolVolumeOwner::Mounted(shared) => {
-                if let Some(guard) = shared.try_borrow_volume().map_err(map_filesystem_error)? {
-                    if Instant::now() >= deadline { return Err(hosted_read_timeout()); }
-                    return read(guard.pool_runtime());
-                }
-            }
+            Self::Mounted(shared) => match shared.try_borrow_volume().map_err(|_| PublicationRequiresReopen)? {
+                Some(guard) => read(guard.pool_runtime()).map(Some),
+                None => Ok(None),
+            },
         }
-        std::thread::sleep(left.min(Duration::from_millis(1)));
     }
 }
 
@@ -2353,123 +2346,6 @@ fn hosted_read_terminal(error: tidefs_pool_runtime::PoolRuntimeError) -> Backend
 #[cfg(target_os = "linux")]
 fn hosted_read_timeout() -> BackendError {
     BackendError::Io(std::io::Error::from_raw_os_error(libc::ETIMEDOUT))
-}
-
-fn private_volume_read(owner: &PoolVolumeOwner, volume: &PoolVolume, start: u64, count: u64)
-    -> Result<Option<Vec<u8>>, BackendError>
-{
-    // The local export owns the dirty bytes and the mapless view. Neither
-    // source needs a current Pool turn or a member job to supply the bytes.
-    match volume.read_pending_export_blocks(start, count, matches!(owner, PoolVolumeOwner::Standalone(_)))
-        .map_err(map_pool_runtime_error)? {
-        Some(bytes) => Ok(Some(bytes)),
-        None => volume.read_mapless_export_blocks(start, count).map_err(map_pool_runtime_error),
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn reserve_volume_delivery(owner: &PoolVolumeOwner, host: &tidefs_local_object_store::host_io::HostIo,
-    len: usize, deadline: Instant) -> Result<Option<tidefs_local_object_store::host_io::ReadScratch>, BackendError>
-{
-    if len == 0 { return Ok(None); }
-    loop {
-        owner.check_volume_host_live()?;
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() { return Err(hosted_read_timeout()); }
-        if let Some(debit) = host.reserve_read_scratch(len as u64) { return Ok(Some(debit)); }
-        std::thread::sleep(left.min(Duration::from_millis(1)));
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn hosted_volume_read(
-    owner: &PoolVolumeOwner,
-    host: &tidefs_local_object_store::host_io::HostIo,
-    volume: &PoolVolume,
-    start: u64,
-    count: u64,
-) -> Result<(Vec<u8>, Option<Arc<tidefs_local_object_store::host_io::ReadScratch>>), BackendError> {
-    use tidefs_pool_runtime::{HostedReadPreflight::*, HostedVolumeSelection};
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let yield_unposted = || std::thread::sleep(deadline.saturating_duration_since(Instant::now()).min(Duration::from_millis(1)));
-    let guarded = || loop {
-        let result = with_hosted_read_runtime(owner, deadline, |runtime| {
-            volume.check_hosted_view(runtime).map_err(hosted_read_terminal)?;
-            if runtime.standalone_checkpoint_closed() || runtime.volume_turn_held() { return Ok(None); }
-            volume.read_blocks(runtime, start, count).map(Some).map_err(hosted_read_terminal)
-        })?;
-        if let Some(bytes) = result { return Ok(bytes); }
-        yield_unposted();
-    };
-    // Reject invalid ranges before waiting for bytes. A private read uses
-    // only its output charge; on a miss the Runtime quotes the full read.
-    let geometry = volume.geometry();
-    if start.checked_add(count).is_none_or(|end| end > geometry.block_count()) {
-        return Err(BackendError::OutOfBounds);
-    }
-    let block_size = geometry.block_size_bytes as usize;
-    let range_bytes = |blocks| usize::try_from(blocks).ok().and_then(|n| n.checked_mul(block_size))
-        .ok_or(BackendError::OutOfBounds);
-    range_bytes(start)?;
-    let len = range_bytes(count)?;
-    let debit = reserve_volume_delivery(owner, host, len, deadline)?;
-    if let Some(bytes) = private_volume_read(owner, volume, start, count)? {
-        owner.check_volume_host_live()?;
-        if Instant::now() >= deadline { return Err(hosted_read_timeout()); }
-        return Ok((bytes, debit.map(Arc::new)));
-    }
-    drop(debit);
-
-    let completed = 'request: loop {
-        let (map, admission) = with_hosted_read_runtime(owner, deadline, |runtime| {
-            let map = volume.prepare_hosted_map(runtime, host, start, count, deadline).map_err(hosted_read_terminal)?;
-            Ok((map, owner.standalone_read_admission(runtime)))
-        })?;
-        let map = match map {
-            Ready(map) => map,
-            BusyUnposted | StaleView => { yield_unposted(); continue; }
-            Unsupported => {
-                let debit = reserve_volume_delivery(owner, host, len, deadline)?;
-                break guarded().map(|bytes| (bytes, debit.map(Arc::new)));
-            }
-        };
-        let released = || {
-            if let Some(admission) = &admission { admission.read_stage_finished(); }
-        };
-        let map = map.read_hosted();
-        released();
-        let map = map.map_err(hosted_read_terminal)?;
-        owner.check_volume_host_live()?;
-        let payload = loop {
-            match with_hosted_read_runtime(owner, deadline, |runtime| {
-                map.prepare_hosted_payload(runtime).map_err(hosted_read_terminal)
-            })? {
-                Ready(HostedVolumeSelection::Hole(len)) => break 'request Ok((vec![0; len], Some(map.delivery_debit()))),
-                Ready(HostedVolumeSelection::Complete(bytes)) => break 'request Ok((bytes, Some(map.delivery_debit()))),
-                Ready(HostedVolumeSelection::Detached(payload)) => break payload,
-                BusyUnposted => yield_unposted(),
-                StaleView => { yield_unposted(); continue 'request; }
-                Unsupported => break 'request guarded().map(|bytes| (bytes, Some(map.delivery_debit()))),
-            }
-        };
-        let reply = payload.read();
-        released();
-        let mut reply = reply.map_err(hosted_read_terminal)?;
-        owner.check_volume_host_live()?;
-        loop {
-            match with_hosted_read_runtime(owner, deadline, |runtime| reply.finish(runtime).map_err(hosted_read_terminal))? {
-                Ready(bytes) => break 'request Ok((bytes, Some(map.delivery_debit()))),
-                BusyUnposted => yield_unposted(),
-                StaleView => { yield_unposted(); continue 'request; }
-                Unsupported => break 'request Err(BackendError::Io(std::io::Error::from_raw_os_error(libc::EIO))),
-            }
-        }
-    };
-    completed.and_then(|(bytes, debit)| {
-        owner.check_volume_host_live()?;
-        if Instant::now() >= deadline { return Err(hosted_read_timeout()); }
-        Ok((bytes, debit))
-    })
 }
 
 #[cfg(target_os = "linux")]

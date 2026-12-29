@@ -7,7 +7,7 @@ use std::task::Poll;
 use std::time::Instant;
 #[cfg(test)]
 use std::time::Duration;
-use tidefs_local_object_store::{host_io::{HostIo, ReadScratch}, pool::{HostedVolumeNodeBounds, HostedVolumeReads, RawProtectionIdentity}};
+use tidefs_local_object_store::{host_io::{HostIo, ProjectedRead, ReadScratch}, pool::{HostedVolumeNodeBounds, HostedVolumeReads, RawProtectionIdentity}};
 
 const NODE_BOUNDS: HostedVolumeNodeBounds = HostedVolumeNodeBounds {
     branch: volume_map_wire::map_len(256),
@@ -32,7 +32,7 @@ fn volume_read_workspace(len: usize) -> u64 {
 }
 
 #[must_use]
-pub enum HostedReadPreflight<T> {
+enum HostedReadPreflight<T> {
     Ready(T),
     BusyUnposted,
     StaleView,
@@ -152,7 +152,7 @@ impl PoolVolume {
     /// The exclusive export borrow fixes the admitted leaf bases and
     /// dirty data across both member turns. Only missing leaves need a
     /// map pin. A failed pin on a supported request is not a cache miss.
-    pub fn prepare_hosted_map<'a>(&'a self, runtime: &PoolRuntime, host: &'a HostIo,
+    fn prepare_hosted_map<'a>(&'a self, runtime: &PoolRuntime, host: &'a HostIo,
         start: u64, count: u64, deadline: Instant) -> Result<HostedReadPreflight<HostedVolumeMap<'a>>>
     {
         self.check_hosted_view(runtime)?;
@@ -190,21 +190,21 @@ impl PoolVolume {
         };
         Ok(HostedReadPreflight::Ready(HostedVolumeMap {
             view: HostedVolumeView { volume: self, host, chunk, within, len, path: None, mirror, deadline,
-                debit: Arc::new(debit), selected: Cell::new(false) },
+                debit, selected: Cell::new(false) },
             chunks, read,
         }))
     }
 }
 
 #[must_use]
-pub struct HostedVolumeMap<'a> {
+struct HostedVolumeMap<'a> {
     view: HostedVolumeView<'a>,
     chunks: [Option<u64>; 2],
     read: Option<PinnedVolumeLeafPaths>,
 }
 
 #[must_use]
-pub struct HostedVolumeView<'a> {
+struct HostedVolumeView<'a> {
     volume: &'a PoolVolume,
     host: &'a HostIo,
     chunk: u64,
@@ -213,7 +213,7 @@ pub struct HostedVolumeView<'a> {
     mirror: bool,
     path: Option<ResolvedVolumePath>,
     deadline: Instant,
-    debit: Arc<ReadScratch>,
+    debit: ReadScratch,
     selected: Cell<bool>,
 }
 
@@ -260,9 +260,9 @@ impl<'a> HostedVolumeMap<'a> {
 }
 
 impl<'a> HostedVolumeView<'a> {
-    /// Keep the original byte debit until the backend hands the accepted
-    /// reply to the carrier. More clones do not buy another flight.
-    pub fn delivery_debit(&self) -> Arc<ReadScratch> { Arc::clone(&self.debit) }
+    fn deliver(self, bytes: Vec<u8>) -> HostedVolumeData {
+        HostedVolumeData(Delivery::Member { bytes, _space: self.debit })
+    }
 
     fn leaves(&self) -> [volume_ranges::LeafView<'_>; 2] {
         let base = match &self.path {
@@ -281,7 +281,7 @@ impl<'a> HostedVolumeView<'a> {
     /// Never resolve an overwritten, discarded or hole block by fetching
     /// the old payload. The remaining slices keep their exact source
     /// offset, allocation length, placement and digest.
-    pub fn prepare_hosted_payload(&self, runtime: &PoolRuntime) -> Result<HostedReadPreflight<HostedVolumeSelection<'_>>> {
+    fn prepare_hosted_payload(&self, runtime: &PoolRuntime) -> Result<HostedReadPreflight<HostedVolumeSelection<'_>>> {
         // A pre-effect Busy can be rechecked, but only one result may
         // consume this map's prepaid envelope.
         if self.selected.get() { return Err(refused()); }
@@ -298,17 +298,16 @@ impl<'a> HostedVolumeView<'a> {
             Poll::Pending => return Ok(HostedReadPreflight::BusyUnposted),
             Poll::Ready(false) => return Ok(HostedReadPreflight::StaleView),
         }
-        let prefix = self.len.min(VOLUME_CHUNK_SIZE - self.within);
         let payload_plan = {
             let mut spans = volume_ranges::clean_read_spans(self.leaves(), self.within, self.len).peekable();
             if spans.peek().is_none() {
+                // A request with neither a map nor a payload dependency
+                // belongs to private_export, never to this completion.
+                if self.path.is_none() { return Err(refused()); }
                 self.selected.set(true);
-                if !self.volume.dirty_ranges.contains_key(&self.chunk)
-                    && (prefix == self.len || !self.volume.dirty_ranges.contains_key(&(self.chunk + 1)))
-                { return Ok(HostedReadPreflight::Ready(HostedVolumeSelection::Hole(self.len))); }
-                let mut bytes = vec![0; self.len];
-                self.supply(&mut bytes);
-                return Ok(HostedReadPreflight::Ready(HostedVolumeSelection::Complete(bytes)));
+                // The selected map is the READ for this request. Supply
+                // edits and holes outside the owner, without a second post.
+                return Ok(HostedReadPreflight::Ready(HostedVolumeSelection::Covered));
             }
             // Decide representation before the first payload post. The
             // checked guarded plan, never a worker error, owns compatibility.
@@ -393,21 +392,21 @@ fn volume_leaf_spans<N>(path: &ResolvedVolumeLeaves<N>) -> [Option<&[volume_rang
 }
 
 #[must_use]
-pub enum HostedVolumeSelection<'a> {
-    Hole(usize),
+enum HostedVolumeSelection<'a> {
+    Covered,
     Complete(Vec<u8>),
     Detached(HostedVolumePayload<'a>),
 }
 
 #[must_use]
-pub struct HostedVolumePayload<'a> {
+struct HostedVolumePayload<'a> {
     map: &'a HostedVolumeView<'a>,
     reads: HostedVolumeReads,
     output: VolumeReadOutput,
 }
 
 #[must_use]
-pub struct HostedVolumeReply<'a> {
+struct HostedVolumeReply<'a> {
     map: &'a HostedVolumeView<'a>,
     births: Vec<(RawProtectionIdentity, [Option<[u8; 32]>; 2])>,
     bytes: Vec<u8>,
@@ -426,7 +425,7 @@ impl<'a> HostedVolumePayload<'a> {
 }
 
 impl HostedVolumeReply<'_> {
-    pub fn finish(&mut self, runtime: &PoolRuntime) -> Result<HostedReadPreflight<Vec<u8>>> {
+    fn finish(&mut self, runtime: &PoolRuntime) -> Result<HostedReadPreflight<Vec<u8>>> {
         self.map.volume.check_hosted_view(runtime)?;
         if Instant::now() >= self.map.deadline { return Err(timeout()); }
         if self.bytes.len() != self.map.len { return Err(refused()); }
@@ -446,6 +445,162 @@ fn deliver_volume_reply(state: Poll<bool>, bytes: &mut Vec<u8>) -> HostedReadPre
         Poll::Pending => HostedReadPreflight::BusyUnposted,
         Poll::Ready(false) => HostedReadPreflight::StaleView,
         Poll::Ready(true) => HostedReadPreflight::Ready(std::mem::take(bytes)),
+    }
+}
+
+/// The transport supplies access to its *existing* owner, not a second
+/// scheduler or a choice of reader. Never retain a guard across a wait.
+pub trait VolumeReadOwner {
+    fn standalone(&self) -> bool;
+    fn try_read_owner<T>(&self, read: impl FnOnce(&PoolRuntime) -> Result<T>) -> Result<Option<T>>;
+}
+
+/// A hosted payload has no conversion to an uncharged transport buffer.
+pub struct HostedVolumeData(Delivery);
+
+enum Delivery {
+    Empty,
+    Resident(ProjectedRead),
+    Member { bytes: Vec<u8>, _space: ReadScratch },
+}
+
+impl HostedVolumeData {
+    pub fn bytes(&self) -> &[u8] {
+        match &self.0 {
+            Delivery::Empty => &[],
+            Delivery::Resident(image) => image.bytes(),
+            Delivery::Member { bytes, .. } => bytes,
+        }
+    }
+}
+
+fn projection_error(source: std::io::Error) -> PoolRuntimeError {
+    PoolRuntimeError::Store(StoreError::Io {
+        operation: "hosted volume projection", path: PathBuf::new(), source,
+    })
+}
+
+/// One deadline, one registration, one exclusively borrowed export. A
+/// stale observation restarts selection; a busy rejoin keeps its result.
+struct ReadRequest<'a, O> {
+    host: &'a HostIo,
+    owner: &'a O,
+    volume: &'a PoolVolume,
+    start: u64,
+    count: u64,
+    deadline: Instant,
+}
+
+impl PoolVolume {
+    pub fn read_hosted_export(&self, owner: &impl VolumeReadOwner, host: &HostIo,
+        start: u64, count: u64, deadline: Instant) -> Result<HostedVolumeData>
+    {
+        let request = ReadRequest { host, owner, volume: self, start, count, deadline };
+        let (offset, len) = self.read_bounds(start, count)?;
+        request.live()?;
+        let result = if let Some(edits) = self.private_export(offset, len, VOLUME_CHUNK_SIZE) {
+            // No competing writer can mutate this export while borrowed.
+            // Capture directly in the sealed reply; never fetch the base.
+            HostedVolumeData(Delivery::Resident(host.read_pieces_until(len, deadline, edits.pieces())
+                .map_err(projection_error)?))
+        } else {
+            request.resolve(len)?
+        };
+        request.live()?;
+        if result.bytes().len() != len { return Err(refused()); }
+        Ok(result)
+    }
+}
+
+impl<O: VolumeReadOwner> ReadRequest<'_, O> {
+    fn live(&self) -> Result<()> {
+        if self.host.lost() { return Err(PoolRuntimeError::PublicationRequiresReopen); }
+        if Instant::now() >= self.deadline { return Err(timeout()); }
+        Ok(())
+    }
+
+    fn wait(&self) -> Result<()> {
+        self.host.wait_event(None, self.deadline).map_err(projection_error)
+    }
+
+    fn under_owner<T>(&self, mut read: impl FnMut(&PoolRuntime) -> Result<T>) -> Result<T> {
+        loop {
+            self.live()?;
+            if let Some(value) = self.owner.try_read_owner(|runtime| {
+                self.live()?;
+                read(runtime)
+            })? { return Ok(value); }
+            self.wait()?;
+        }
+    }
+
+    fn guarded(&self, len: usize) -> Result<HostedVolumeData> {
+        let space = loop {
+            self.live()?;
+            if len == 0 { break None; }
+            if let Some(space) = self.host.reserve_read_scratch(len as u64) { break Some(space); }
+            self.wait()?;
+        };
+        loop {
+            let read = self.under_owner(|runtime| {
+                self.volume.check_hosted_view(runtime)?;
+                runtime.pool().require_host(self.host)?;
+                if runtime.standalone_checkpoint_closed() || runtime.volume_turn_held() { return Ok(None); }
+                self.volume.read_blocks(runtime, self.start, self.count).map(Some)
+            })?;
+            if let Some(bytes) = read {
+                return Ok(HostedVolumeData(match space {
+                    Some(space) => Delivery::Member { bytes, _space: space },
+                    None if bytes.is_empty() => Delivery::Empty,
+                    None => return Err(refused()),
+                }));
+            }
+            self.wait()?;
+        }
+    }
+
+    fn resolve(&self, len: usize) -> Result<HostedVolumeData> {
+        use HostedReadPreflight::*;
+        'request: loop {
+            let (map, signal) = self.under_owner(|runtime| {
+                let map = self.volume.prepare_hosted_map(runtime, self.host, self.start, self.count, self.deadline)?;
+                let signal = self.owner.standalone().then(|| runtime.standalone_checkpoint_admission());
+                Ok((map, signal))
+            })?;
+            let map = match map {
+                Ready(map) => map,
+                BusyUnposted | StaleView => { self.wait()?; continue; }
+                Unsupported => return self.guarded(len),
+            };
+            let released = || { if let Some(admission) = &signal { admission.read_stage_finished(); } };
+            let observed = map.read_hosted();
+            released();
+            let map = observed?;
+            let payload = loop {
+                match self.under_owner(|runtime| map.prepare_hosted_payload(runtime))? {
+                    Ready(HostedVolumeSelection::Covered) => {
+                        let edits = self.volume.export_edits(map.chunk, map.within, map.len);
+                        return Ok(map.deliver(edits.assemble()));
+                    }
+                    Ready(HostedVolumeSelection::Complete(bytes)) => return Ok(map.deliver(bytes)),
+                    Ready(HostedVolumeSelection::Detached(body)) => break body,
+                    BusyUnposted => self.wait()?,
+                    StaleView => { self.wait()?; continue 'request; }
+                    Unsupported => return Err(refused()),
+                }
+            };
+            let result = payload.read();
+            released();
+            let mut reply = result?;
+            loop {
+                match self.under_owner(|runtime| reply.finish(runtime))? {
+                    Ready(bytes) => return Ok(map.deliver(bytes)),
+                    BusyUnposted => self.wait()?,
+                    StaleView => { self.wait()?; continue 'request; }
+                    Unsupported => return Err(refused()),
+                }
+            }
+        }
     }
 }
 
@@ -539,6 +694,34 @@ mod delivery_tests {
         let mut volume = runtime.open_volume_export("funded-read").unwrap();
         let data = [0x73; volume_ranges::BLOCK];
         volume.write_blocks(&runtime, 0, &data).unwrap();
+        // A complete private interval must work even when no new owner
+        // turn can be acquired. It still needs a real READ and its debit.
+        struct Unavailable;
+        impl VolumeReadOwner for Unavailable {
+            fn standalone(&self) -> bool { false }
+            fn try_read_owner<T>(&self, _: impl FnOnce(&PoolRuntime) -> Result<T>) -> Result<Option<T>> {
+                panic!("a private read tried to borrow the Pool owner")
+            }
+        }
+        let blocks = u64::from(volume_ranges::BLOCKS);
+        volume.write_blocks(&runtime, blocks, &data).unwrap();
+        let read = |deadline| volume.read_hosted_export(&Unavailable, &host, 1, blocks, deadline);
+        let before = host.read_terminals();
+        let credit = host.reserve_read_result().unwrap();
+        let slot = host.reserve_read_result().unwrap();
+        assert!(read(Instant::now() + Duration::from_millis(10)).is_err());
+        assert_eq!(host.read_terminals(), before);
+        drop(slot);
+        let private = read(Instant::now() + Duration::from_secs(5)).unwrap();
+        assert_eq!(private.bytes().len(), VOLUME_CHUNK_SIZE);
+        let (holes, last) = private.bytes().split_at(VOLUME_CHUNK_SIZE - data.len());
+        assert!(holes.iter().all(|byte| *byte == 0));
+        assert_eq!(last, &data);
+        assert_eq!(host.read_terminals(), (before.0, before.1 + 1));
+        assert!(host.reserve_read_result().is_none());
+        assert!(host.reserve_read_scratch((20 << 20) - (VOLUME_CHUNK_SIZE as u64 / 2) + 1).is_none());
+        drop((private, credit));
+        assert!(host.reserve_read_scratch(20 << 20).is_some());
         volume.flush(&mut runtime).unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         // Fill the shared ledger. This must refuse even a map pin, not
@@ -559,11 +742,10 @@ mod delivery_tests {
         assert!(matches!(prepare(), HostedReadPreflight::BusyUnposted));
         let HostedReadPreflight::Ready(bytes) = reply.finish(&runtime).unwrap() else { panic!("current result"); };
         assert_eq!(bytes, data);
-        let delivery = map.delivery_debit();
         drop(reply);
-        drop(map);
+        let delivery = map.deliver(bytes);
+        assert_eq!(delivery.bytes(), &data);
         assert!(matches!(prepare(), HostedReadPreflight::BusyUnposted));
-        drop(bytes);
         drop(delivery);
         assert!(matches!(prepare(), HostedReadPreflight::Ready(_)));
         drop(pressure);

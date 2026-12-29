@@ -375,6 +375,47 @@ or receipt may accumulate behind a low-bandwidth device. Recheck all
 physical births and the volume view before handing out the result; a
 late failure discards the entire partial assembly.
 
+### One delivery contract for reads without a missing member range
+
+A cold plain file with one leaf already takes one member turn. Do not
+send that result to the provider again. The duplication was at the other
+boundary: the FUSE session scheduled cached and dirty images itself,
+the filesystem scheduled resident records, and the block adapter could
+build a private reply from staged bytes or zeros. In particular a FUSE
+reply waiting for atime could need a return slot *after* taking a READ
+port. A blocked application must not prevent collection on that port.
+
+Let the filesystem or volume resolve the view. With no missing range,
+give the shared READ service either an exact interval of an immutable
+source or ordered pieces in the final sparse result. Prepay the return
+before lending the port. The former keeps the source and compares the
+exact returned interval; the latter protects every populated byte against
+change or truncation before transfer. The worker finishes the zero tail
+and fixes the size. It cannot supply an alternative mapping. Release the
+port at collection, keeping the return paid until the last reply use.
+Cancellation can discard an unposted request or drain a posted one. It
+cannot post a new request or turn a failed transfer into a local read.
+
+Keep the 512 KiB window and member bounds. Allow a single sparse assembly
+up to the 1 MiB carrier limit, with the excess charged to the import's
+existing scratch budget. Negotiate this private contract before lending
+any endpoints. No extra slots, storage format change or second buffer to
+join two legs. Volume requests that already read the map need no token
+job for a hole. They must still use the same admitted view and birth checks.
+
+When a verified file record already has a resident descriptor and memory
+credit, a clean fill can index its **file interval**, not a second copy of
+the payload. Keep the original backing charged through invalidation and
+the last reply. Limit the index by the backing it can keep alive, not the
+size of a small slice. Never persist a return credit as a cache entry.
+The fill ticket and the view check are separate from read completion.
+
+Reject a hit that exposes framing, survives invalidation as a new lookup,
+issues a member read, or evades the shared capacity limit. Hold actual
+READ work with one and multiple ports, including buffered block reads,
+and test loss and recovery. A slower first read remains a failure of the
+workload even if fewer backing files are created.
+
 ### Recover, reserve and retire through one physical index
 
 A selected retaining base reserves a birth tranche and recovery budget.
@@ -766,7 +807,8 @@ binary. A service PID is an observation, never a lifetime or fencing token.
 A registration reserves connected slots, not threads. READ, WRITE input
 and placement each get one to eight ports per Pool. The barrier and each
 maintenance lane get one per Pool. Each host lane admits at most 128
-ports. The normal image limit is 512 KiB. A large file layout or plain
+ports. The normal image limit is 512 KiB. An assembly can carry 1 MiB
+in one backing with prepaid excess scratch. A large file layout or plain
 chunk can borrow one wider slot per import (at most 1 MiB plus 8 KiB for
 framing and receipt). This does not raise request or WRITE limits. Extra
 workers compete for Pool and node capacity without pinning CPUs.

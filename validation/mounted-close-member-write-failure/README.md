@@ -449,7 +449,7 @@ is a failure. The cut is not a last-close cleanup test.
 
 #### Replace an open target, then fail before the orphan receipt
 
-Use the same TIO4 `tidefsctl` binary for the owner and private provider.
+Use the same TIO5 `tidefsctl` binary for the owner and private provider.
 The fixture requires `b3sum` and the dynamic Linux member I/O symbols
 used by the interposer.
 

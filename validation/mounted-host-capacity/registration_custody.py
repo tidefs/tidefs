@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-"""TIO4 registration custody fixture; disposable Linux guest with no active TideFS."""
+"""TIO5 registration custody fixture; disposable Linux guest with no active TideFS."""
 
 import argparse
 import array
@@ -81,7 +81,7 @@ def register(process, width, admitted, stack):
     with connect() as conn:
         require(peer(conn) == process.pid, 'wrong registration provider')
         mask = [0xf0 | width, 40, 48, 8, 16, 178, 6, 1, 10, 6, 2, 66]
-        conn.sendall(b'TIO4' + bytes(mask))
+        conn.sendall(b'TIO5' + bytes(mask))
         lanes = [lane for lane in range(7) for _ in range(width if lane in (0, 1, 2) else 1)]
         bank = []
         for lane in lanes:
@@ -181,7 +181,7 @@ def main():
     try:
         for width in (5, 6):
             exercise(cli, width)
-            print(f'TIO4 width {width}: refusal and both last-description orders held')
+            print(f'TIO5 width {width}: refusal and both last-description orders held')
     finally:
         shutil.rmtree(DIRECTORY)
 

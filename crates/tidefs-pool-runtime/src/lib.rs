@@ -68,7 +68,7 @@ mod volume_ranges;
 #[cfg(target_os = "linux")]
 mod volume_host;
 #[cfg(target_os = "linux")]
-pub use volume_host::{HostedReadPreflight, HostedVolumeMap, HostedVolumePayload, HostedVolumeReply, HostedVolumeSelection, HostedVolumeView};
+pub use volume_host::{HostedVolumeData, VolumeReadOwner};
 #[cfg(target_os = "linux")]
 mod volume_install;
 #[cfg(target_os = "linux")]
@@ -8156,58 +8156,34 @@ impl PoolVolume {
         Ok(LocalExportBlockRead::Complete(bytes))
     }
 
-    /// The caller holds this local export exclusively. With no committed
-    /// map, staged blocks and zeros supply the whole read without member I/O.
-    pub fn read_mapless_export_blocks(
-        &self,
-        start_block: u64,
-        block_count: u64,
-    ) -> Result<Option<Vec<u8>>> {
-        if self.export_pin.is_none() || self.root.map_root.is_some() {
-            return Ok(None);
-        }
-        let (offset, len) = self.read_bounds(start_block, block_count)?;
-        if len == 0 || len > VOLUME_CHUNK_SIZE {
-            return Ok(None);
-        }
-        let mut bytes = vec![0; len];
-        if !self.dirty_ranges.is_empty() {
-            self.supply_volume_edits((offset / VOLUME_CHUNK_SIZE) as u64, offset % VOLUME_CHUNK_SIZE, &mut bytes);
-        }
-        Ok(Some(bytes))
-    }
-
-    /// Read a bounded range in up to two dirty leaves. The captured base
-    /// distinguishes holes from committed data that still needs a read.
-    pub fn read_pending_export_blocks(
-        &self,
-        start_block: u64,
-        block_count: u64,
-        standalone: bool,
-    ) -> Result<Option<Vec<u8>>> {
-        use volume_ranges::LeafView;
-        let limit = if standalone { VOLUME_CHUNK_SIZE } else { 128 * 1024 };
-        let (offset, len) = self.read_bounds(start_block, block_count)?;
-        if self.export_pin.is_none() || len == 0 || len > limit {
-            return Ok(None);
-        }
+    /// Use the same coverage decision for hosted and local reads. An
+    /// absent map proves zeroes, not the absence of accepted writes.
+    fn private_export(&self, offset: usize, len: usize, limit: usize) -> Option<volume_ranges::ExportEdits<'_>> {
+        if self.export_pin.is_none() || len == 0 || len > VOLUME_CHUNK_SIZE { return None; }
         let chunk = (offset / VOLUME_CHUNK_SIZE) as u64;
         let within = offset % VOLUME_CHUNK_SIZE;
-        let first_len = len.min(VOLUME_CHUNK_SIZE - within);
-        let available = |id, within, len| {
-            let leaf = LeafView::new(&[], Some(self.dirty_ranges.get(&id)?));
-            leaf.clean(within, len).next().is_none().then_some(leaf)
-        };
-        let Some(first) = available(chunk, within, first_len) else { return Ok(None); };
-        let second = if first_len != len {
-            let Some(view) = available(chunk + 1, 0, len - first_len) else { return Ok(None); };
-            Some(view)
-        } else { None };
-        let mut bytes = vec![0; len];
-        let (left, right) = bytes.split_at_mut(first_len);
-        first.supply(within, left);
-        if let Some(view) = second { view.supply(0, right); }
-        Ok(Some(bytes))
+        let edits = self.export_edits(chunk, within, len);
+        if self.root.map_root.is_some() {
+            if len > limit || !self.dirty_ranges.contains_key(&chunk)
+                || (within + len > VOLUME_CHUNK_SIZE && !self.dirty_ranges.contains_key(&(chunk + 1)))
+            { return None; }
+        }
+        if volume_ranges::clean_read_spans(edits.leaves, within, len).next().is_some() { return None; }
+        Some(edits)
+    }
+
+    fn export_edits(&self, chunk: u64, within: usize, len: usize) -> volume_ranges::ExportEdits<'_> {
+        volume_ranges::ExportEdits { within, len, leaves: std::array::from_fn(|i| {
+            volume_ranges::LeafView::new(&[], self.dirty_ranges.get(&(chunk + i as u64)))
+        }) }
+    }
+
+    pub fn read_private_export_blocks(&self, start_block: u64, block_count: u64, standalone: bool)
+        -> Result<Option<Vec<u8>>>
+    {
+        let (offset, len) = self.read_bounds(start_block, block_count)?;
+        let limit = if standalone { VOLUME_CHUNK_SIZE } else { 128 * 1024 };
+        Ok(self.private_export(offset, len, limit).map(volume_ranges::ExportEdits::assemble))
     }
 
     /// Prepare a bounded export read. Dirty leaves use the same uncovered
@@ -9796,12 +9772,7 @@ impl PoolVolume {
     }
 
     fn supply_volume_edits(&self, chunk: u64, within: usize, output: &mut [u8]) {
-        let prefix = output.len().min(VOLUME_CHUNK_SIZE - within);
-        let (left, right) = output.split_at_mut(prefix);
-        volume_ranges::LeafView::new(&[], self.dirty_ranges.get(&chunk)).supply(within, left);
-        if !right.is_empty() {
-            volume_ranges::LeafView::new(&[], self.dirty_ranges.get(&(chunk + 1))).supply(0, right);
-        }
+        self.export_edits(chunk, within, output.len()).supply(output);
     }
 
     fn read_chunk_range(
@@ -16755,22 +16726,22 @@ mod tests {
         let mut pool = runtime(dir.path());
         create_volume(&mut pool, "vol", 5);
         let plain = pool.open_volume("vol").unwrap();
-        assert!(plain.read_mapless_export_blocks(1, 1).unwrap().is_none());
+        assert!(plain.read_private_export_blocks(1, 1, false).unwrap().is_none());
         drop(plain);
         let mut volume = pool.open_volume_export("vol").unwrap();
         let blocks = u64::from(BLOCKS);
-        assert_eq!(volume.read_mapless_export_blocks(3, blocks).unwrap().unwrap(), vec![0; VOLUME_CHUNK_SIZE]);
-        assert!(volume.read_mapless_export_blocks(3, blocks + 1).unwrap().is_none());
-        assert!(volume.read_mapless_export_blocks(u64::MAX, 1).is_err());
+        assert_eq!(volume.read_private_export_blocks(3, blocks, false).unwrap().unwrap(), vec![0; VOLUME_CHUNK_SIZE]);
+        assert!(volume.read_private_export_blocks(3, blocks + 1, false).unwrap().is_none());
+        assert!(volume.read_private_export_blocks(u64::MAX, 1, false).is_err());
         let boundary = (VOLUME_CHUNK_SIZE / BLOCK) as u64;
         volume.write_blocks(&pool, boundary - 1, &[2; BLOCK]).unwrap();
         volume.write_blocks(&pool, boundary + 2, &[3; BLOCK]).unwrap();
-        assert_eq!(volume.read_mapless_export_blocks(boundary - 1, 4).unwrap().unwrap(),
+        assert_eq!(volume.read_private_export_blocks(boundary - 1, 4, false).unwrap().unwrap(),
                    [[2; BLOCK], [0; BLOCK], [0; BLOCK], [3; BLOCK]].concat());
-        assert_eq!(volume.read_mapless_export_blocks(boundary - 1, blocks).unwrap().unwrap(),
+        assert_eq!(volume.read_private_export_blocks(boundary - 1, blocks, false).unwrap().unwrap(),
                    volume.read_blocks(&pool, boundary - 1, blocks).unwrap());
         volume.flush(&mut pool).unwrap();
-        assert!(volume.read_mapless_export_blocks(boundary - 1, 4).unwrap().is_none());
+        assert!(volume.read_private_export_blocks(boundary - 1, 4, false).unwrap().is_none());
     }
 
     #[test]
@@ -16784,14 +16755,14 @@ mod tests {
         volume.flush(&mut pool).unwrap();
         volume.write_blocks(&pool, 3, &[2; BLOCK]).unwrap();
         volume.zero_blocks(&pool, 4, 1).unwrap();
-        assert_eq!(volume.read_pending_export_blocks(3, 2, false).unwrap().unwrap(),
+        assert_eq!(volume.read_private_export_blocks(3, 2, false).unwrap().unwrap(),
                    volume.read_blocks(&pool, 3, 2).unwrap());
-        assert_eq!(volume.read_pending_export_blocks(4, 1, false).unwrap().unwrap(), vec![0; BLOCK]);
-        assert!(volume.read_pending_export_blocks(3, 3, false).unwrap().is_none());
-        assert!(volume.read_pending_export_blocks(3, (PAYLOAD_BLOCKS + 1) as u64, false).unwrap().is_none());
-        assert!(volume.read_pending_export_blocks(u64::MAX, 1, false).is_err());
+        assert_eq!(volume.read_private_export_blocks(4, 1, false).unwrap().unwrap(), vec![0; BLOCK]);
+        assert!(volume.read_private_export_blocks(3, 3, false).unwrap().is_none());
+        assert!(volume.read_private_export_blocks(3, (PAYLOAD_BLOCKS + 1) as u64, false).unwrap().is_none());
+        assert!(volume.read_private_export_blocks(u64::MAX, 1, false).is_err());
         volume.flush(&mut pool).unwrap();
-        assert!(volume.read_pending_export_blocks(3, 2, false).unwrap().is_none());
+        assert!(volume.read_private_export_blocks(3, 2, false).unwrap().is_none());
     }
 
     #[test]
@@ -16806,21 +16777,21 @@ mod tests {
         volume.flush(&mut pool).unwrap();
 
         volume.zero_blocks(&pool, boundary, 1).unwrap();
-        assert!(volume.read_pending_export_blocks(boundary - 1, 2, false).unwrap().is_none());
+        assert!(volume.read_private_export_blocks(boundary - 1, 2, false).unwrap().is_none());
         volume.write_blocks(&pool, boundary - 1, &[2; BLOCK]).unwrap();
-        assert_eq!(volume.read_pending_export_blocks(boundary - 1, 2, false).unwrap().unwrap(),
+        assert_eq!(volume.read_private_export_blocks(boundary - 1, 2, false).unwrap().unwrap(),
                    [[2; BLOCK], [0; BLOCK]].concat());
-        assert!(volume.read_pending_export_blocks(boundary - 2, 3, false).unwrap().is_none());
-        assert!(volume.read_pending_export_blocks(boundary - 1, 3, false).unwrap().is_none());
+        assert!(volume.read_private_export_blocks(boundary - 2, 3, false).unwrap().is_none());
+        assert!(volume.read_private_export_blocks(boundary - 1, 3, false).unwrap().is_none());
 
         let blocks = 32;
         let first = boundary - 16;
         volume.write_blocks(&pool, first, &vec![7; BLOCK * 16]).unwrap();
         volume.write_blocks(&pool, boundary, &vec![8; BLOCK * 17]).unwrap();
         volume.zero_blocks(&pool, boundary, 1).unwrap();
-        assert_eq!(volume.read_pending_export_blocks(first, blocks, false).unwrap().unwrap(),
+        assert_eq!(volume.read_private_export_blocks(first, blocks, false).unwrap().unwrap(),
                    volume.read_blocks(&pool, first, blocks).unwrap());
-        assert!(volume.read_pending_export_blocks(first, blocks + 1, false).unwrap().is_none());
+        assert!(volume.read_private_export_blocks(first, blocks + 1, false).unwrap().is_none());
     }
 
     #[test]
@@ -16840,12 +16811,12 @@ mod tests {
         volume.write_blocks(&pool, start, &[3; BLOCK]).unwrap();
         volume.zero_blocks(&pool, start + 1, 1).unwrap();
         volume.write_blocks(&pool, end - 2, &[4; BLOCK]).unwrap();
-        assert!(volume.read_pending_export_blocks(start, count, true).unwrap().is_none());
+        assert!(volume.read_private_export_blocks(start, count, true).unwrap().is_none());
         volume.write_blocks(&pool, end - 1, &[5; BLOCK]).unwrap();
-        assert_eq!(volume.read_pending_export_blocks(start, count, true).unwrap().unwrap(),
+        assert_eq!(volume.read_private_export_blocks(start, count, true).unwrap().unwrap(),
                    volume.read_blocks(&pool, start, count).unwrap());
-        assert!(volume.read_pending_export_blocks(start, count + 1, true).unwrap().is_none());
-        assert!(volume.read_pending_export_blocks(start, count, false).unwrap().is_none());
+        assert!(volume.read_private_export_blocks(start, count + 1, true).unwrap().is_none());
+        assert!(volume.read_private_export_blocks(start, count, false).unwrap().is_none());
     }
 
     #[test]
@@ -16860,15 +16831,15 @@ mod tests {
         volume.flush(&mut pool).unwrap();
         volume.zero_blocks(&pool, boundary - 2, 1).unwrap();
         volume.write_blocks(&pool, boundary - 1, &[3; BLOCK]).unwrap();
-        assert!(volume.read_pending_export_blocks(boundary - 2, 4, true).unwrap().is_none());
+        assert!(volume.read_private_export_blocks(boundary - 2, 4, true).unwrap().is_none());
         volume.write_blocks(&pool, boundary + 2, &[4; BLOCK]).unwrap();
         let first = boundary - 2;
-        let bytes = volume.read_pending_export_blocks(first, 5, true).unwrap().unwrap();
+        let bytes = volume.read_private_export_blocks(first, 5, true).unwrap().unwrap();
         assert_eq!(bytes, [[0; BLOCK], [3; BLOCK], [0; BLOCK], [0; BLOCK], [4; BLOCK]].concat());
         assert_eq!(bytes, volume.read_blocks(&pool, first, 5).unwrap());
-        assert_eq!(volume.read_pending_export_blocks(first, 5, false).unwrap(), Some(bytes));
+        assert_eq!(volume.read_private_export_blocks(first, 5, false).unwrap(), Some(bytes));
         for standalone in [false, true] {
-            assert!(volume.read_pending_export_blocks(first - 1, 6, standalone).unwrap().is_none());
+            assert!(volume.read_private_export_blocks(first - 1, 6, standalone).unwrap().is_none());
         }
     }
 

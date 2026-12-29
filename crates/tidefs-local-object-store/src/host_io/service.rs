@@ -840,6 +840,9 @@ fn perform(op: Op, ranges: [(u64, usize); 2], rights: [Option<OwnedFd>; 4],
             || seals.intersects(SealFlags::SEAL | SealFlags::GROW)
             || member.metadata()?.len() > len as u64
         { return Err(invalid("unprotected sparse reply")); }
+        // Account the serviced interval once, including sparse output.
+        // It competes in the same READ queue as a verified window.
+        work.attempt(len);
         member.set_len(len as u64)?;
         return Image::seal(&member);
     }
@@ -1476,7 +1479,7 @@ mod wide_read_tests {
     }
 
     #[test]
-    fn wide_read_does_not_change_other_wire_bounds_or_lanes() {
+    fn larger_assembly_and_wide_read_are_distinct_read_only_grants() {
         assert_eq!(contract(1).unwrap()[9 + Lane::Read as usize], 178);
         assert_eq!(contract(1).unwrap()[9 + Lane::Write as usize], 6);
         assert!(!Lane::WriteInput.allows(Op::Read));
@@ -1484,7 +1487,12 @@ mod wide_read_tests {
         let at = (2 * MAX_WIDE_READ_IMAGE) as u64;
         let wide = [(0, MAX_WIDE_READ_IMAGE - 1), (at, 1)];
         assert_eq!(operation_length(Lane::Read, Op::WideRead, wide).unwrap(), MAX_WIDE_READ_IMAGE);
-        for op in [Op::Read, Op::Window, Op::Assemble, Op::Prepare, Op::Install] {
+        assert!(operation_length(Lane::Read, Op::Assemble, wide).is_err());
+        let largest = [(0, 2 * MAX_IMAGE), (0, 0)];
+        assert_eq!(operation_length(Lane::Read, Op::Assemble, largest).unwrap(), 2 * MAX_IMAGE);
+        assert!(operation_length(Lane::Write, Op::Assemble, largest).is_err());
+        assert!(operation_length(Lane::Read, Op::Assemble, [(0, 2 * MAX_IMAGE + 1), (0, 0)]).is_err());
+        for op in [Op::Read, Op::Window, Op::Prepare, Op::Install] {
             assert!(operation_length(Lane::Read, op, wide).is_err());
             assert!(operation_length(Lane::Read, op, [(0, MAX_IMAGE + 1), (0, 0)]).is_err());
         }
@@ -1503,6 +1511,47 @@ mod wide_read_tests {
         for bad in [[(0, MAX_RELOCATION + 1), (0, 0)], [(0, MAX_IMAGE), (4096, 1)]] {
             assert!(operation_length(Lane::Rebalance, Op::Read, bad).is_err());
         }
+    }
+
+    #[test]
+    fn one_sparse_reply_owns_its_whole_grant_until_consumer_release() {
+        use std::convert::Infallible;
+        let (host, peer) = endpoint();
+        let len = 2 * MAX_IMAGE;
+        let first = host.reserve_read_result().unwrap();
+        let pressure = host.reserve_read_scratch((20 << 20) - MAX_IMAGE as u64 + 1).unwrap();
+        let pieces = [(1, &b"A"[..]), (MAX_IMAGE + 2, &b"BC"[..])];
+        assert!(host.project_pieces::<Infallible>(len, pieces).unwrap().is_none());
+        assert_eq!(host.read_terminals(), (0, 0));
+        drop(pressure);
+        assert!(host.project_pieces::<Infallible>(len, [pieces[1], pieces[0]]).is_err());
+        assert!(host.project_pieces::<Infallible>(len, [(len - 1, pieces[1].1)]).is_err());
+        let mut job = host.project_pieces::<Infallible>(len, pieces).unwrap().unwrap();
+        assert!(host.reserve_read_result().is_none());
+        assert!(host.reserve(Lane::Read).unwrap().is_none());
+        assert!(job.poll().unwrap().is_none());
+        let done = execute(Lane::Read, peer.as_fd(), 1).unwrap();
+        assert!(done.replied);
+        assert_eq!(done.work.bytes, len as u64);
+        let image = job.poll().unwrap().unwrap();
+        assert!(host.reserve(Lane::Read).unwrap().is_some());
+        assert!(host.reserve_read_result().is_none());
+        assert!(host.reserve_read_scratch((20 << 20) - MAX_IMAGE as u64 + 1).is_none());
+        let mut expected = vec![0; len];
+        for (start, bytes) in pieces { expected[start..start + bytes.len()].copy_from_slice(bytes); }
+        assert_eq!(image.bytes(), &expected);
+        drop(image);
+        let held = host.reserve_read_scratch(20 << 20).unwrap();
+        let job = host.project_pieces::<Infallible>(4096, []).unwrap().unwrap();
+        assert!(execute(Lane::Read, peer.as_fd(), 2).unwrap().replied);
+        job.expire();
+        assert_eq!(host.read_terminals(), (0, 2));
+        assert!(!host.lost());
+        let job = host.project_pieces::<Infallible>(4096, []).unwrap().unwrap();
+        job.expire();
+        assert!(host.lost());
+        assert!(host.project_pieces::<Infallible>(4096, []).is_err());
+        drop((held, first));
     }
 
     #[test]
@@ -1544,14 +1593,24 @@ mod wide_read_tests {
         drop(mate);
         assert!(host.reserve_wide_read(&returning).is_none());
         assert!(host.reserve(Lane::Read).unwrap().unwrap().window(&primary, 1, MAX_IMAGE + 1).is_err());
-        let mut window = host.reserve(Lane::Read).unwrap().unwrap()
-            .window_with_wide(&primary, MAX_IMAGE, 32, Some(&wide)).unwrap();
-        drop(primary);
-        drop(wide);
+        struct Slice(Image, WideReadSpace);
+        impl ReadBacking for Slice {
+            fn window(&self) -> io::Result<ReadWindow<'_>> {
+                let _credit = &self.1;
+                ReadWindow::entire(&self.0).restrict(MAX_IMAGE..MAX_IMAGE + 32)
+            }
+        }
+        let mut window = host.project(Slice(primary, wide)).unwrap().unwrap();
+        assert!(host.reserve_read_result().is_none(), "must prepay the result before lending the source");
         assert!(host.reserve_wide_read(&returning).is_none(), "the window still owns the original backing");
-        let projected = collect(&mut window, 3, 32);
-        assert_eq!(&*projected, &[0x69; 32]);
-        drop(window);
+        assert!(execute(Lane::Read, peer.as_fd(), 3).unwrap().replied);
+        let projected = window.poll().unwrap().unwrap();
+        assert_eq!(projected.bytes(), &[0x69; 32]);
+        assert!(host.reserve(Lane::Read).unwrap().is_some(), "delivery occupied the port");
+        assert!(host.reserve_read_result().is_none());
+        assert!(window.poll().is_err());
+        drop(projected);
+        assert!(host.reserve_read_result().is_some());
         assert!(host.reserve_wide_read(&returning).is_some());
         assert_eq!(host.read_terminals(), (2, 1));
     }

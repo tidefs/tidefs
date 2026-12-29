@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/ptrace.h>
 #include <linux/ptrace.h>
 #include <sys/signalfd.h>
@@ -76,8 +77,9 @@ static int match(const struct ptrace_syscall_info *s) {
         return -1;
     }
     if (targets[0].seen) return -1;
-    // Only the private provider's memfds. Match the exact input or
-    // hot payload prefix, never an arbitrary sealed frame.
+    // Only the private provider's memfds. The write input starts at
+    // zero; the read must borrow the original framed resident, not a
+    // new file containing just the previously delivered 4 KiB.
     char link[128];
     ssize_t n = readlink(path, link, sizeof(link) - 1);
     if (n < 0) return -1;
@@ -87,10 +89,28 @@ static int match(const struct ptrace_syscall_info *s) {
     if (fd < 0) return -1;
     int seals = fcntl(fd, F_GET_SEALS);
     unsigned char bytes[sizeof(marker)];
-    int matched = seals >= 0 && (seals & (F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW)) ==
-                                       (F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW)
-                  && pread(fd, bytes, sizeof(bytes), 0) == (ssize_t)sizeof(bytes)
-                  && !memcmp(marker, bytes, sizeof(bytes));
+    int required = F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW;
+    int matched = 0;
+    if (seals >= 0 && (seals & required) == required) {
+        if (mode == 'h') {
+            struct stat st;
+            if (s->entry.args[4] == 4096 && !fstat(fd, &st) && st.st_size > 4096 && st.st_size <= 0x102000) {
+                size_t len = (size_t)st.st_size;
+                const unsigned char *frame = mmap(NULL, len, PROT_READ, MAP_PRIVATE, fd, 0);
+                if (frame == MAP_FAILED) die("map sealed fixture");
+                const unsigned char *at = memmem(frame, len, marker, sizeof(marker));
+                // The caller independently checks all returned bytes. Do
+                // not mistake another frame, or a marker at zero, for this
+                // file's retained extent.
+                matched = at && at > frame && (size_t)(at - frame) <= len - 4096 &&
+                    !memmem(at + 1, len - (size_t)(at + 1 - frame), marker, sizeof(marker));
+                if (munmap((void *)frame, len)) die("unmap sealed fixture");
+            }
+        } else {
+            matched = pread(fd, bytes, sizeof(bytes), 0) == (ssize_t)sizeof(bytes)
+                && !memcmp(marker, bytes, sizeof(bytes));
+        }
+    }
     close(fd);
     return matched ? 0 : -1;
 }

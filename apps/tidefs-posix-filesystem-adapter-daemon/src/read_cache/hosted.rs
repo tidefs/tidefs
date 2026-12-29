@@ -5,7 +5,8 @@
 use super::*;
 use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use tidefs_local_object_store::host_io::{Image, MAX_IMAGE};
+use tidefs_local_object_store::host_io::{HostIo, Image, MAX_IMAGE, ReadBacking, ReadWindow};
+use tidefs_local_filesystem::{HostedReadData, ResidentInterval};
 
 // A process may import many datasets. Leave at least seven eighths of the
 // soft limit for members, service sockets, replies, and other foreground I/O.
@@ -58,40 +59,67 @@ fn page_size() -> Option<usize> {
 struct Payment {
     outstanding: Arc<AtomicUsize>,
     budget: Option<ReadCacheBudget>,
-    bytes: usize,
+    // A row covers one bounded image or one fixed-size index. The index
+    // limit counts even the part already paid on the same governor.
+    bytes: u32,
+    new_bytes: u32,
 }
 
 impl Payment {
     fn reserve(ledger: &Arc<AtomicUsize>, budget: Option<&ReadCacheBudget>, bytes: usize,
-               limit: usize) -> Option<Self> {
+               limit: usize, prepaid: usize) -> Option<Self> {
         // A single producer under the cache mutex. Drops can only decrease
         // outstanding. A detached generation cannot feed a new admission.
         if ledger.load(Ordering::Acquire).checked_add(bytes)? > limit { return None; }
+        let new_bytes = u32::try_from(bytes.checked_sub(prepaid)?).ok()?;
+        let total = u32::try_from(bytes).ok()?;
         let budget = if let Some(ReadCacheBudget(governor, dataset)) = budget {
-            governor.admit_for_partition(*dataset, BudgetCategory::DataCache, bytes as u64).ok()?;
+            governor.admit_for_partition(*dataset, BudgetCategory::DataCache, u64::from(new_bytes)).ok()?;
             Some(ReadCacheBudget(governor.clone(), *dataset))
         } else {
             None
         };
         ledger.fetch_add(bytes, Ordering::AcqRel);
-        Some(Self { outstanding: Arc::clone(ledger), budget, bytes })
+        Some(Self { outstanding: Arc::clone(ledger), budget, bytes: total, new_bytes })
     }
 }
 
 impl Drop for Payment {
     fn drop(&mut self) {
         if let Some(ReadCacheBudget(governor, dataset)) = &self.budget {
-            governor.release_for_partition(*dataset, BudgetCategory::DataCache, self.bytes as u64);
+            governor.release_for_partition(*dataset, BudgetCategory::DataCache, u64::from(self.new_bytes));
         }
-        self.outstanding.fetch_sub(self.bytes, Ordering::Release);
+        self.outstanding.fetch_sub(self.bytes as usize, Ordering::Release);
     }
 }
 
 // Field order matters: close and unmap before returning either credit.
 struct Storage {
-    image: Image,
-    _descriptor: Descriptor,
+    backing: Backing,
     _payment: Payment,
+}
+
+enum Backing {
+    Owned(Image, Descriptor),
+    Shared(ResidentInterval),
+}
+
+impl Storage {
+    fn bytes(&self) -> &[u8] {
+        match &self.backing {
+            Backing::Owned(image, _) => image,
+            Backing::Shared(interval) => interval.bytes(),
+        }
+    }
+}
+
+impl ReadBacking for Storage {
+    fn window(&self) -> std::io::Result<ReadWindow<'_>> {
+        match &self.backing {
+            Backing::Owned(image, _) => Ok(ReadWindow::entire(image)),
+            Backing::Shared(interval) => interval.window(),
+        }
+    }
 }
 
 /// The adapter must keep this loan through the last submitted host use.
@@ -104,10 +132,14 @@ pub(crate) struct HostedRead {
 }
 
 impl HostedRead {
-    pub(crate) fn image(&self) -> &Image { &self.backing.image }
+    pub(crate) fn start(self, host: &HostIo, binding: (u64, u64))
+        -> Result<tidefs_local_filesystem::HostedRead, tidefs_types_vfs_core::Errno>
+    {
+        tidefs_local_filesystem::HostedRead::from_cache(host, binding, self.backing, self.range)
+    }
     pub(crate) fn range(&self) -> Range<usize> { self.range.clone() }
     pub(super) fn is_window(&self) -> bool { self.window }
-    pub(crate) fn bytes(&self) -> &[u8] { &self.image()[self.range()] }
+    pub(crate) fn bytes(&self) -> &[u8] { &self.backing.bytes()[self.range()] }
 }
 
 impl AsRef<[u8]> for HostedRead {
@@ -127,7 +159,7 @@ impl Row {
         let base = u64::from(self.page.unwrap_or(0)) * WINDOW_UNIT;
         let start = usize::try_from(offset.checked_sub(base)?).ok()?;
         let mut end = start.checked_add(size as usize)?;
-        let len = self.backing.image.len();
+        let len = self.backing.bytes().len();
         if self.page.is_none() && through_eof { end = end.min(len); }
         (start < end && end <= len && end - start <= MAX_IMAGE).then_some(start..end)
     }
@@ -160,7 +192,7 @@ impl Hosted {
     pub(super) fn charged(&self) -> usize { self.live.load(Ordering::Acquire) }
 
     pub(super) fn table_bytes(&self) -> usize {
-        self.tables.as_ref().map_or(0, |p| p.bytes)
+        self.tables.as_ref().map_or(0, |p| p.bytes as usize)
     }
 
     fn fund_index(&mut self, bound: usize, limit: usize, budget: Option<&ReadCacheBudget>) -> Option<()> {
@@ -171,7 +203,7 @@ impl Hosted {
         order.try_reserve_exact(bound).ok()?;
         let bytes = rows.allocation_size().checked_add(order.capacity() * size_of::<u64>())?
             .checked_add(size_of::<Self>() + size_of::<AtomicUsize>() + 2 * size_of::<usize>())?;
-        let payment = Payment::reserve(&self.live, budget, bytes, limit)?;
+        let payment = Payment::reserve(&self.live, budget, bytes, limit, 0)?;
         self.rows = rows;
         self.order = order;
         self.tables = Some(payment);
@@ -181,12 +213,12 @@ impl Hosted {
     pub(super) fn remove(&mut self, ino: u64) -> Option<usize> {
         let row = self.rows.remove(&ino)?;
         self.order.retain(|&id| id != ino);
-        Some(row.backing.image.len())
+        Some(row.backing.bytes().len())
     }
 
     pub(super) fn clear(&mut self) -> (u64, u64) {
         let count = self.rows.len() as u64;
-        let bytes = self.rows.values().map(|row| row.backing.image.len() as u64).sum();
+        let bytes = self.rows.values().map(|row| row.backing.bytes().len() as u64).sum();
         self.rows = Index::default();
         self.order = VecDeque::new();
         self.tables = None;
@@ -200,7 +232,7 @@ impl Hosted {
     pub(super) fn residency(&self, out: &mut ReadCacheResidency) {
         out.table_bytes += self.table_bytes() as u64;
         for row in self.rows.values() {
-            let len = row.backing.image.len() as u64;
+            let len = row.backing.bytes().len() as u64;
             if row.page.is_none() {
                 out.whole_files += 1;
                 out.whole_file_bytes += len;
@@ -226,18 +258,24 @@ impl Hosted {
             if std::mem::take(&mut row.recent) || Arc::strong_count(&row.backing) > 1 {
                 self.order.push_back(ino);
             } else {
-                return self.rows.remove(&ino).map(|row| row.backing.image.len());
+                return self.rows.remove(&ino).map(|row| row.backing.bytes().len());
             }
         }
         None
     }
 
-    pub(super) fn retain(&mut self, ino: u64, page: Option<u32>, data: &[u8], generation: u64,
+    pub(super) fn retain(&mut self, ino: u64, page: Option<u32>, data: &[u8], result: Option<&HostedReadData>, generation: u64,
               bound: usize, limit: usize, budget: Option<&ReadCacheBudget>) -> Option<()> {
         let bound = bound.min(MAX_DESCRIPTORS);
         if bound == 0 || data.is_empty() || data.len() > MAX_IMAGE { return None; }
         let align = page_size()?;
-        let cost = data.len().checked_next_multiple_of(align)?
+        let shared = result.and_then(|result| {
+            let ReadCacheBudget(ledger, dataset) = budget?;
+            if !std::ptr::eq(result.bytes(), data) { return None; }
+            result.resident_for(ledger, *dataset)
+        });
+        let prepaid = shared.as_ref().map_or(0, ResidentInterval::backing_bytes);
+        let cost = prepaid.max(data.len()).checked_next_multiple_of(align)?
             .checked_add(size_of::<Storage>() + 2 * size_of::<usize>())?;
         if cost > limit { return None; }
         self.fund_index(bound, limit, budget)?;
@@ -250,20 +288,22 @@ impl Hosted {
         while self.rows.len() >= bound || self.charged() > limit - cost {
             self.retire()?;
         }
-        let descriptor = match Descriptor::acquire() {
-            Some(descriptor) => descriptor,
-            None => {
-                // A process cap can be below this cache's local bound.
-                // Trade at most one local, unpinned resident for the new fd.
-                self.retire()?;
-                Descriptor::acquire()?
-            }
+        let (backing, payment) = if let Some(view) = shared {
+            // Retain the original charge. Pay just the index, rounding
+            // and loan overhead here, not a second resident payload.
+            let payment = Payment::reserve(&self.live, budget, cost, limit, prepaid)?;
+            (Backing::Shared(view), payment)
+        } else {
+            // Assembly, guarded reads and returning-only records cannot
+            // donate their transient credits to a cache.
+            let descriptor = match Descriptor::acquire() {
+                Some(descriptor) => descriptor,
+                None => { self.retire()?; Descriptor::acquire()? }
+            };
+            let payment = Payment::reserve(&self.live, budget, cost, limit, 0)?;
+            (Backing::Owned(Image::copy_from(data).ok()?, descriptor), payment)
         };
-        let payment = Payment::reserve(&self.live, budget, cost, limit)?;
-        // This replaces the authoritative-slice -> heap copy, not a second
-        // copy on admission or a conversion on first use. Never retain both.
-        let image = Image::copy_from(data).ok()?;
-        let backing = Arc::new(Storage { image, _descriptor: descriptor, _payment: payment });
+        let backing = Arc::new(Storage { backing, _payment: payment });
         self.rows.insert(ino, Row { generation, page, backing, recent: false });
         self.order.push_back(ino);
         Some(())

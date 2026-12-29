@@ -31,6 +31,17 @@ def status(args):
     return host
 
 
+def require_projection(args, fd, expected):
+    # No root lookup, member read or local zero-filled completion may
+    # substitute for service of this complete private interval.
+    before = status(args)['lanes']['read']
+    assert descriptor_read(fd, len(expected), 0) == expected
+    after = status(args)['lanes']['read']
+    assert after['member_terminal'] == before['member_terminal'], (before, after)
+    assert after['window_terminal'] == before['window_terminal'] + 1, (before, after)
+    print('private volume READ', before, after)
+
+
 def expect_read_eio(fd):
     try:
         descriptor_read(fd, BLOCK, 0)
@@ -85,9 +96,11 @@ def main():
     fd = os.open(args.disk, os.O_DIRECT | (os.O_RDWR if args.stage == 'seed' else os.O_RDONLY))
     try:
         if args.stage == 'seed':
+            require_projection(args, fd, bytes(2 * BLOCK))
             with mmap.mmap(-1, BLOCK) as page:
                 page[:] = DATA
                 assert os.pwritev(fd, [page], 0) == BLOCK
+            require_projection(args, fd, DATA + bytes(BLOCK))
             os.fsync(fd)
         elif args.stage == 'read':
             before = status(args)['lanes']['read']

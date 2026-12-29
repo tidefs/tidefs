@@ -931,11 +931,11 @@ class Trial:
         first.do('sync', 8)
         return {'a': ('control', 'younger'), 'b': (), 'c': ()}
 
-    def require_tio4(self):
+    def require_tio5(self):
         # The client and provider must match before the first slot, not
         # after an old peer has already attempted the replacement write.
-        contract = b'TIO4' + bytes([0xf1, 40, 48, 8, 16, 178, 6, 1, 10, 6, 2, 66])
-        for index, mask, lane in ((4, 0xe1, 'unfunded returns'), (4, 0xc1, 'first-copy-only Rebalance'), (4, 0x81, 'file-only handoff'), (9, 50, 'pre-WideRead READ'), (12, 8, 'barrier without dependency loans'), (13, 2, 'Scrub'), (15, 6, 'Rebalance'), (13, 134, 'WideRead on Scrub')):
+        contract = b'TIO5' + bytes([0xf1, 40, 48, 8, 16, 178, 6, 1, 10, 6, 2, 66])
+        for index, mask, lane in ((3, ord('4'), 'small assembly only'), (4, 0xe1, 'unfunded returns'), (4, 0xc1, 'first-copy-only Rebalance'), (4, 0x81, 'file-only handoff'), (9, 50, 'pre-WideRead READ'), (12, 8, 'barrier without dependency loans'), (13, 2, 'Scrub'), (15, 6, 'Rebalance'), (13, 134, 'WideRead on Scrub')):
             obsolete = bytearray(contract)
             obsolete[index] = mask
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
@@ -949,7 +949,7 @@ class Trial:
             conn.settimeout(3)
             conn.connect(str(ADDRESS))
             peer, _, _ = struct.unpack('=iII', conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-            require(peer == self.provider.pid, 'wrong TIO4 registration peer')
+            require(peer == self.provider.pid, 'wrong TIO5 registration peer')
             conn.sendall(contract)
             for lane in range(7):
                 reply, ancillary, flags, _ = conn.recvmsg(1, socket.CMSG_SPACE(16))
@@ -959,13 +959,13 @@ class Trial:
                 for fd in rights:
                     os.close(fd)
                 require(reply == bytes([lane]) and len(rights) == (3 if lane == 6 else 1) and not flags & socket.MSG_CTRUNC,
-                        'TIO4 provider did not grant the expected lanes')
-        self.record('TIO4', provider=self.provider.pid)
+                        'TIO5 provider did not grant the expected lanes')
+        self.record('TIO5', provider=self.provider.pid)
 
     def exercise_sibling_fsync(self):
         # B is always the earlier root write. A is the outstanding
         # disjoint install on another inode or on the attached dataset.
-        self.require_tio4()
+        self.require_tio5()
         member = self.members['a']
         root = Handle(self, 'a', 'older', 'dup-writer')
         child = (Handle(self, 'a', 'younger', 'dup-writer') if self.same_install
@@ -1311,7 +1311,7 @@ class Trial:
         return {'a': ('older',), 'c': ()}
 
     def exercise_writeback_native(self):
-        self.require_tio4()
+        self.require_tio5()
         member = self.members['a']
         partial = Handle(self, 'a', 'older', 'write-only')
         mapped = Handle(self, 'a', 'younger', 'mapped-sync')
@@ -1447,7 +1447,7 @@ class Trial:
         return {'a': ('older:patched', 'younger'), 'c': ()}
 
     def exercise_ro_sibling(self):
-        self.require_tio4()
+        self.require_tio5()
         self.permit_ro_syncfs_delivery()
         member = self.members['a']
         root = Handle(self, 'a', 'older', 'dup-writer')

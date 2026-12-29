@@ -309,7 +309,7 @@ mod hosted_rename_tests;
 #[cfg(target_os = "linux")]
 pub use hosted_sync::{FileBoundary, FileRequirement, HostedAccess, HostedMetadata, HostedStep, HostedSync};
 #[cfg(target_os = "linux")]
-pub use hosted_reads::{HostedOverlay, HostedRead, HostedReadData, HostedReadPoll, HostedReadPost};
+pub use hosted_reads::{HostedRead, HostedReadData, HostedReadPoll, HostedReadPost, ResidentInterval};
 pub mod crash_hooks;
 #[cfg(test)]
 mod crash_recovery;

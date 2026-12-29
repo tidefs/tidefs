@@ -6,6 +6,13 @@ occupy every path to both Pools. The failure cases also check who can safely
 reuse a member after an owner or provider dies. This directory contains test
 source, not results or a throughput claim.
 
+`read-hot` first requires one member transfer per cold one-leaf file.
+At refault the test stops a READ worker lending the sealed frame that
+contains the 4 KiB fixture at a **nonzero** offset. It rejects a new
+4 KiB memfd copied from the original return. The client must see the
+exact selected bytes, without framing, through a cache hit with no
+new member read. Run with both one and two READ workers.
+
 ## Invocation
 
 **Only on a disposable Linux QA VM, as root.** Use a trusted, dynamically
@@ -300,7 +307,7 @@ not a test of progress past work waiting for input admission.
 ## Root fsync across a sibling filesystem's install
 
 Run `--only sibling-fsync-cut-1` and `--only sibling-fsync-rejoin-1`
-separately. Both require the TIO4 provider, a singleton raw file member,
+separately. Both require the TIO5 provider, a singleton raw file member,
 and the local sync policy without the `data-policy` feature. There is only
 one Pool owner. **B** is its root mount (`mnt-a`); **A** is the attached
 child (`mnt-a-child`). The fixtures use the same local inode number in
@@ -350,7 +357,7 @@ equivalent.
 
 Run `--only ro-sibling-held-1`. The writable root and the read-only
 named filesystem have separate kernel FUSE mounts but share one Pool
-owner and TIO4 host registration. The trial stops the real root Barrier
+owner and TIO5 host registration. The trial stops the real root Barrier
 worker at three points: the ordinary close append, the checkpoint's
 prepare `fdatasync`, and the final selector `fsync`. At each stop a
 cold read from the child must finish on that registration's member READ

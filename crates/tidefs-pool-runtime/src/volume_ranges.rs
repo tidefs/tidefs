@@ -132,18 +132,50 @@ impl<'a> LeafView<'a> {
         })
     }
 
-    /// The output was zeroed and only the clean slices could have been
-    /// populated. An unmapped edit therefore needs no payload or copy.
-    pub fn supply(self, within: usize, output: &mut [u8]) {
-        let Some(leaf) = self.dirty else { return; };
+    /// Ordered intervals in the requested slice. Discards need no copy:
+    /// the complement of edits and verified spans is zero by construction.
+    fn pieces(self, within: usize, len: usize) -> impl Iterator<Item = (usize, &'a [u8])> + Clone + 'a {
         let start = (within / BLOCK) as u16;
-        let end = start + (output.len() / BLOCK) as u16;
-        for (&block, edit) in leaf.edits.range(start..end) {
-            if let Some(bytes) = edit {
-                let at = usize::from(block - start) * BLOCK;
-                output[at..at + BLOCK].copy_from_slice(bytes);
-            }
+        let end = start + (len / BLOCK) as u16;
+        self.dirty.into_iter().flat_map(move |leaf| {
+            leaf.edits.range(start..end).filter_map(move |(&block, edit)| {
+                edit.as_deref().map(|bytes| (usize::from(block - start) * BLOCK, bytes))
+            })
+        })
+    }
+
+    pub fn supply(self, within: usize, output: &mut [u8]) {
+        for (at, bytes) in self.pieces(within, output.len()) {
+            output[at..at + BLOCK].copy_from_slice(bytes);
         }
+    }
+}
+
+/// The exclusive export borrow fixes both dirty sets and their admitted
+/// bases. A private result needs neither a fresh map nor a Pool owner turn.
+#[derive(Clone, Copy)]
+pub(super) struct ExportEdits<'a> {
+    pub leaves: [LeafView<'a>; 2],
+    pub within: usize,
+    pub len: usize,
+}
+
+impl<'a> ExportEdits<'a> {
+    pub fn pieces(self) -> impl Iterator<Item = (usize, &'a [u8])> + Clone + 'a {
+        let first = self.len.min(super::VOLUME_CHUNK_SIZE - self.within);
+        let [left, right] = self.leaves;
+        left.pieces(self.within, first).chain(right.pieces(0, self.len - first)
+            .map(move |(at, bytes)| (first + at, bytes)))
+    }
+
+    pub fn supply(self, output: &mut [u8]) {
+        for (at, bytes) in self.pieces() { output[at..at + BLOCK].copy_from_slice(bytes); }
+    }
+
+    pub fn assemble(self) -> Vec<u8> {
+        let mut bytes = vec![0; self.len];
+        self.supply(&mut bytes);
+        bytes
     }
 }
 

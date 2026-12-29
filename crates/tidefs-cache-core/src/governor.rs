@@ -903,6 +903,9 @@ struct GovernorInner {
 }
 
 impl Governor {
+    /// A shared resident is paid only once, and only on the same ledger.
+    pub fn same_ledger(&self, other: &Self) -> bool { Arc::ptr_eq(&self.inner, &other.inner) }
+
     /// Categories in index order matching [`BudgetCategory`] discriminant
     /// order (DataCache=0 … Misc=5).
     const CATEGORIES: [BudgetCategory; 6] = [

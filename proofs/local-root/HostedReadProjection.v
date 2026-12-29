@@ -174,3 +174,51 @@ Proof. unfold lend. rewrite !andb_true_iff, negb_true_iff. tauto. Qed.
 Print Assumptions fill_not_lent.
 Print Assumptions lend_requires_unmap.
 End DecodeStorage.
+
+(* The provider may be busy before lending rights, never after. The receipt
+   covers the exact source range, not a larger backing or a later lookup.
+   Assume a successful WINDOW comparison, or a sparse assembly protected
+   by Linux's write and shrink seals through terminal size sealing. *)
+Module ReadCustody.
+Inductive stage := Waiting | Posted | Returned | Released | Lost.
+Definition port s := match s with Posted | Lost => 1 | _ => 0 end.
+Definition paid s := match s with Posted | Returned | Lost => 1 | _ => 0 end.
+Inductive step : stage -> stage -> Prop :=
+| reserve_and_lend : step Waiting Posted
+| withdraw : step Waiting Released
+| returned : step Posted Returned
+| failed_or_drained : step Posted Released
+| fence : step Posted Lost
+| finally_release : step Returned Released.
+Theorem port_implies_return_space s : port s <= paid s.
+Proof. destruct s; simpl; lia. Qed.
+Theorem collect_never_needs_credit s : step s Returned ->
+  paid s = paid Returned /\ port s = S (port Returned).
+Proof. intro H. inversion H. split; reflexivity. Qed.
+Theorem no_second_post s : step Posted s -> ~ step s Posted.
+Proof. intros H G. inversion G; subst. inversion H. Qed.
+Theorem uncertain_has_no_successor s : ~ step Lost s.
+Proof. intros H. inversion H. Qed.
+
+(* A file extent may start well inside a record. The index authorizes
+   exactly that extent. A missing EOF witness cannot extend it. *)
+Definition interval (base width off len : nat) :=
+  if (0 <? len) && (off + len <=? width) then Some (base + off, len) else None.
+Theorem subloan_is_inside_file frame start count first n x y :
+  start + count <= frame -> interval start count first n = Some (x,y) ->
+  start <= x /\ 0 < y /\ x + y <= start + count /\ x + y <= frame.
+Proof.
+  unfold interval. destruct (_ && _) eqn:E; [|discriminate].
+  apply andb_true_iff in E as [P L]. apply Nat.ltb_lt in P. apply Nat.leb_le in L.
+  intros Bound H. inversion H. lia.
+Qed.
+Theorem return_limit (normal len : nat) :
+  len <= normal + normal -> len <= normal + (len - normal) /\ len - normal <= normal.
+Proof. lia. Qed.
+Print Assumptions port_implies_return_space.
+Print Assumptions collect_never_needs_credit.
+Print Assumptions no_second_post.
+Print Assumptions uncertain_has_no_successor.
+Print Assumptions subloan_is_inside_file.
+Print Assumptions return_limit.
+End ReadCustody.

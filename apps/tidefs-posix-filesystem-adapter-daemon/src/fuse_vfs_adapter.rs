@@ -6443,6 +6443,8 @@ impl FuseVfsAdapter {
             && reply.as_ref().is_some_and(|request| request.foreground.is_some());
         #[cfg(not(target_os = "linux"))]
         let hosted = false;
+        #[cfg(target_os = "linux")]
+        let mut input = foreground::ReadInput::Handle;
         let (mut fill_ticket, repeated_window, recent_fixed_demand) = if hosted {
             #[cfg(target_os = "linux")]
             match ReadCache::probe_hosted(
@@ -6450,12 +6452,8 @@ impl FuseVfsAdapter {
                 || (timer.elapsed(), fixed_page.then(|| timer.started())),
             ) {
                 Some(ReadProbe::Hit(loan, _)) => {
-                    let ReadReply { reply, foreground: Some((jobs, unique)) } = reply.as_mut().expect("native read")
-                        else { unreachable!("hosted cache hit outside native session") };
-                    jobs.post_hit(self, *unique, ino, fh, lock_owner.unwrap_or(0), plan, request_flags,
-                        caller().clone(), !suppress_atime && self.active_read_atime_policy(),
-                        loan, reply, timer)?;
-                    return Ok(None);
+                    input = foreground::ReadInput::Cached(loan);
+                    (None, None, None)
                 }
                 Some(ReadProbe::Miss { ticket, window, recent_fixed_demand }) => (ticket, window, recent_fixed_demand),
                 None => (None, None, None),
@@ -6480,26 +6478,18 @@ impl FuseVfsAdapter {
             }
         } else { (None, None, None) };
         #[cfg(target_os = "linux")]
-        let mut timer = Some(timer);
-        #[cfg(target_os = "linux")]
         if let Some(ReadReply { reply, foreground: Some((jobs, unique)) }) = reply.as_mut() {
-            if writeback_write_only_cache_fill {
-                // The existing fallback opens O_RDONLY under the request
-                // persona. Retain that loan for the native READ as well.
-                jobs.post_page_fill(self, *unique, ino, fh, lock_owner.unwrap_or(0), plan,
-                    caller().clone(), reply, timer.take().expect("native page-fill timer"))?;
-                return Ok(None);
-            }
-            if resolved_allows_read && self.block_volume.lock().is_ok_and(|volume| volume.is_none())
-                && jobs.post_read(self, *unique, ino, fh, lock_owner.unwrap_or(0), plan, request_flags,
-                    || caller().clone(), !suppress_atime && self.active_read_atime_policy(),
-                    &mut fill_ticket, repeated_window, recent_fixed_demand, reply, &mut timer)?
+            let cached = matches!(input, foreground::ReadInput::Cached(_));
+            if writeback_write_only_cache_fill || cached
+                || resolved_allows_read && self.block_volume.lock().is_ok_and(|volume| volume.is_none())
             {
+                if writeback_write_only_cache_fill { input = foreground::ReadInput::PageFill; }
+                jobs.post_read(self, *unique, ino, fh, lock_owner.unwrap_or(0), plan, request_flags,
+                    caller().clone(), !writeback_write_only_cache_fill && !suppress_atime && self.active_read_atime_policy(),
+                    input, fill_ticket.take(), repeated_window, recent_fixed_demand, reply, timer)?;
                 return Ok(None);
             }
         }
-        #[cfg(target_os = "linux")]
-        let _timer = timer;
         let ctx = caller();
         let mut has_block_volume = false;
         if !writeback_write_only_cache_fill {
@@ -6624,7 +6614,8 @@ impl FuseVfsAdapter {
                 None
             };
             let observed_size = if plan.offset == 0 { file_size } else { read_size };
-            Self::install_read_fill(ticket, plan, repeated_window.filter(|_| !has_block_volume), observed_size, &engine_data);
+            Self::install_read_fill(ticket, plan, repeated_window.filter(|_| !has_block_volume), observed_size, &engine_data,
+                #[cfg(target_os = "linux")] None);
         }
 
         if let Some(fallback) = fallback_read_to_release.take() {
@@ -6642,6 +6633,7 @@ impl FuseVfsAdapter {
     fn install_read_fill<C: std::borrow::Borrow<Mutex<ReadCache>>>(
         ticket: FillTicket<C>, plan: FuseReadDispatchPlan, repeated_window: Option<u32>,
         size: Option<u64>, bytes: &[u8],
+        #[cfg(target_os = "linux")] result: Option<&tidefs_local_filesystem::HostedReadData>,
     ) {
         let got = bytes.len() as u64;
         let requested = u64::from(plan.size);
@@ -6650,7 +6642,10 @@ impl FuseVfsAdapter {
             got == requested && (plan.offset != 0 || size.is_some_and(|size| got < size))
         });
         if complete || window.is_some() {
-            ticket.install(if complete { None } else { window }, bytes);
+            let page = if complete { None } else { window };
+            #[cfg(target_os = "linux")]
+            if let Some(result) = result { return ticket.install_hosted(page, result); }
+            ticket.install(page, bytes);
         } else if let Some(page) = repeated_window.filter(|_| plan.offset != 0 && plan.size == 4096) {
             ticket.install_eof_tail(page, plan.size, size, bytes);
         }

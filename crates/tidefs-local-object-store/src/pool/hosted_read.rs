@@ -2,7 +2,7 @@
 use super::*;
 use super::host_record::{Member, Observation, Pair, Placement, Record, RecordRead, Reference, View, busy, packed_pair, ranges, verify_pair};
 use crate::pool::transactions::FileAssembly;
-use crate::host_io::{HostIo, Image, Lane, Pending, ReadResultSpace, WideReadSpace, MAX_IMAGE};
+use crate::host_io::{HostIo, Image, Lane, ReadResultSpace, ReadWindow, WideReadSpace, MAX_IMAGE};
 use crate::store::{HostedPair, RawReadLease, RawReadSource};
 use std::io;
 use std::ops::Range;
@@ -123,14 +123,8 @@ impl HostedMemberRecord {
     /// Existing immutable bytes are the input, never another physical read.
     /// A caller may only project the verified payload, not a record trailer,
     /// placement receipt or the other copy of a mirrored frame.
-    pub fn window(&self, host: &HostIo, range: Range<usize>) -> io::Result<Option<Pending>> {
-        if range.is_empty() || range.end > self.payload.len() || self.payload.end > self.image.len() {
-            return Err(io::Error::other("window outside verified content"));
-        }
-        let start = self.payload.start.checked_add(range.start)
-            .ok_or_else(|| io::Error::other("verified content window overflow"))?;
-        let Some(offer) = host.reserve(Lane::Read)? else { return Ok(None); };
-        offer.window_with_wide(&self.image, start, range.len(), self.wide.as_ref()).map(Some)
+    pub fn payload_window(&self) -> io::Result<ReadWindow<'_>> {
+        ReadWindow::entire(&self.image).restrict(self.payload.clone())
     }
 }
 

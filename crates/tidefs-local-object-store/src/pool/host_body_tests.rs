@@ -1351,11 +1351,18 @@ fn check_joined_read(separate: bool) {
                 selected.unwrap();
                 assert_eq!(record.bytes(), payload);
                 assert!(source.hosted_matches(record.stamp()).unwrap());
-                assert!(record.window(&host, 0..payload.len() + 1).is_err());
-                let mut window = record.window(&host, 3..8).unwrap().unwrap();
+                struct Joined(HostedMemberRecord);
+                impl crate::host_io::ReadBacking for Joined {
+                    fn window(&self) -> std::io::Result<crate::host_io::ReadWindow<'_>> {
+                        self.0.payload_window()?.restrict(3..8)
+                    }
+                }
+                assert!(record.payload_window().unwrap().restrict(0..payload.len() + 1).is_err());
+                let mut window = host.project(Joined(record)).unwrap().unwrap();
                 await_completion(window.readiness());
-                let Some(crate::host_io::Completion::Read(bytes)) = window.poll().unwrap() else { panic!("lost window") };
-                assert_eq!(&bytes[..], &payload[3..8]);
+                let bytes = window.poll().unwrap().expect("lost window");
+                assert_eq!(bytes.bytes(), &payload[3..8]);
+                assert_eq!(host.read_terminals(), (before.0 + 1, before.1 + 1));
             }
         }
         if let Some(slot) = corrupt { file.write_all_at(&original, offsets[slot]).unwrap(); }

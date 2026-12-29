@@ -11,7 +11,9 @@ run other readers during counter assertions.
 Each invocation takes `STAGE TIDEFSCTL POOL MOUNT UBLK_DEVICE PROVIDER_PID`.
 Use `mirror-volume-read.py` as follows:
 
-1. `seed` writes and syncs one aligned block through ublk. The following
+1. `seed` reads two unmapped blocks, writes the first, reads both again
+   before sync, then syncs. Each `O_DIRECT` read must return the exact
+   bytes with one resident READ and no member READ. The following
    block remains an unmapped hole. Detach/export normally, then reimport
    and reattach before testing. Keep the provider identity accurate.
 2. `read` opens ublk with `O_DIRECT`, requires exact data plus zeros, and

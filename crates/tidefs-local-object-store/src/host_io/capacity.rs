@@ -20,7 +20,11 @@ const FLAGS: OFlags = OFlags::RDONLY.union(OFlags::CLOEXEC).union(OFlags::NOFOLL
 const _: () = {
     const MIB: usize = 1 << 20;
     assert!(32 * MIB + 2 * MAX_WIDE_READ_IMAGE + 2 * MAX_RELOCATION + 16 * MAX_IMAGE <= 64 * MIB);
-    assert!(4 * MIB + (3 * 2 + 2 * 2 + 2 * 2) * MAX_IMAGE <= 12 * MIB);
+    // Each ASSEMBLE uses the same backing in both directions. Even a
+    // full-sized projection fits the transfer grant. The import charges
+    // the excess over a regular result to its own scratch before issue.
+    assert!(4 * MIB + (3 * 2 + 2 * 2 + 2 * 2) * MAX_IMAGE
+        + (super::projection::MAX_ASSEMBLY - MAX_IMAGE) <= 12 * MIB);
 };
 const _: () = assert!(units(MAX_PORTS) <= 3);
 

@@ -10,13 +10,13 @@ use tidefs_local_object_store::pool::transactions::EditTurn;
 use tidefs_local_object_store::host_io::{Image, ParkedImage, MAX_IMAGE};
 use tidefs_vfs_engine::FlushEffect;
 use tidefs_local_filesystem::{HostedRead, HostedReadPoll, HostedReadPost, SharedPoolDatasetOwner};
-use tidefs_local_object_store::host_io::{Completion, HostIo, Lane, Pending, ReadResultSpace};
+use tidefs_local_object_store::host_io::{Completion, HostIo, Lane, Pending};
 use tidefs_vfs_engine::{WriteImage, WriteInput};
 
 const SLOTS: usize = fuser::MAX_COMPLETION_FDS_PER_LANE;
 const DEADLINE: Duration = Duration::from_secs(30);
 
-type Fill = (FillTicket<Arc<Mutex<ReadCache>>>, FuseReadDispatchPlan, Option<u32>);
+type Fill = (FillTicket<Arc<Mutex<ReadCache>>>, Option<u32>);
 
 #[derive(Clone, Copy)]
 struct Binding {
@@ -157,56 +157,6 @@ impl Target {
 // a tight loop waiting for another operation to release its own credit.
 const RETRY: Duration = Duration::from_millis(1);
 
-enum Loan {
-    Clean(crate::read_cache::HostedRead),
-    Dirty(tidefs_local_filesystem::HostedOverlay),
-}
-
-impl Loan {
-    fn image(&self) -> (&Image, std::ops::Range<usize>) {
-        match self {
-            Self::Clean(loan) => (loan.image(), loan.range()),
-            Self::Dirty(loan) => (loan.image(), loan.range()),
-        }
-    }
-    fn bytes(&self) -> &[u8] {
-        match self {
-            Self::Clean(loan) => loan.bytes(),
-            Self::Dirty(loan) => loan.bytes(),
-        }
-    }
-}
-
-struct Window {
-    pending: Option<Pending>,
-    // Hold the charge through a possible invalidation and through terminal
-    // collection. A cancelled client does not own the provider's lifetime.
-    // None only for a sparse reply already captured into the provider
-    // slot under kernel write and shrink seals.
-    loan: Option<Loan>,
-}
-
-impl Window {
-    fn poll(&mut self, host: &HostIo) -> Result<Option<Image>, Errno> {
-        if host.lost() { return Err(Errno::EIO); }
-        if self.pending.is_none() {
-            let Some(offer) = host.reserve(Lane::Read).map_err(|_| Errno::EIO)? else { return Ok(None); };
-            let (image, range) = self.loan.as_ref().ok_or(Errno::EIO)?.image();
-            self.pending = match offer.window(image, range.start, range.len()) {
-                Ok(pending) => Some(pending),
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(None),
-                Err(_) => return Err(Errno::EIO),
-            };
-            return Ok(None);
-        }
-        match self.pending.as_mut().expect("submitted cache interval").poll() {
-            Ok(None) => Ok(None),
-            Ok(Some(Completion::Read(image))) if self.loan.as_ref().is_none_or(|loan| &image[..] == loan.bytes()) => Ok(Some(image)),
-            _ => Err(Errno::EIO),
-        }
-    }
-}
-
 // This handle exists only for a Linux writeback-cache page fill. The
 // write-only descriptor keeps its original rights and incarnation. Keep
 // both handles until the last worker and any cache projection have retired.
@@ -257,6 +207,12 @@ impl Drop for PageFill {
     }
 }
 
+pub(super) enum ReadInput {
+    Handle,
+    PageFill,
+    Cached(crate::read_cache::HostedRead),
+}
+
 enum Reader {
     Handle,
     OpeningPage,
@@ -267,14 +223,14 @@ enum Reader {
 // while a completed READ waits for automatic timestamp admission. There is
 // no member port or unprotected inode pointer in a delivery continuation.
 enum ReadWork {
+    Eof,
     Posted(HostedRead),
     Deliver(tidefs_local_filesystem::HostedReadData),
-    Projection(Image, ReadResultSpace),
 }
 
 impl ReadWork {
     fn readiness(&self) -> Option<BorrowedFd<'_>> {
-        match self { Self::Posted(job) => job.readiness(), Self::Deliver(_) | Self::Projection(..) => None }
+        match self { Self::Posted(job) => job.readiness(), Self::Deliver(_) | Self::Eof => None }
     }
 }
 
@@ -318,7 +274,6 @@ struct Read {
     fill: Option<Fill>,
     work: Option<ReadWork>,
     guarded: bool,
-    window: Option<Window>,
     reader: Reader,
     retry: Option<Instant>,
     _activity: PendingFixedRead,
@@ -347,15 +302,47 @@ impl Read {
     fn expire(&mut self) {
         // Do not call collect: it can post a Window or a mirror mate,
         // replan through the guarded owner, or deliver a ready result.
-        if let Some(mut window) = self.window.take() {
-            if let Some(pending) = window.pending.as_mut() { drop(pending.poll()); }
-        }
         if let Some(ReadWork::Posted(work)) = self.work.take() { work.expire(); }
         self.cancel(Errno::EIO);
     }
 
+    // The same admission for a fresh request, an unposted retry, and a
+    // kernel read-before-write. A busy grant is not a failed read and
+    // never drops the fill ticket. No issued job is submitted a second time.
+    fn admit(&mut self, owner: &SharedPoolDatasetOwner, host: &HostIo, adapter: &FuseVfsAdapter,
+        key: (u64, u64)) -> Result<(), Errno>
+    {
+        match owner.post_hosted_read(host, self.binding.handle.inode_id, key, self.plan.offset, self.plan.size as usize) {
+            Ok(HostedReadPost::Pending(mut job)) => {
+                job.set_deadline(self.started + DEADLINE);
+                if job.readiness().is_none() { self.retry = Some(Instant::now() + RETRY); }
+                self.work = Some(ReadWork::Posted(job));
+            }
+            Ok(HostedReadPost::Eof) => self.work = Some(ReadWork::Eof),
+            Ok(HostedReadPost::Unsupported) => {
+                self.guarded = true;
+                if let Ok(mut cache) = adapter.page_cache.lock() {
+                    cache.record_fixed_read_refusal(crate::read_cache::FixedReadRefusal::Unavailable);
+                }
+                self.retry = Some(Instant::now());
+            }
+            Ok(HostedReadPost::Busy) | Err(Errno::ESTALE | Errno::EAGAIN) => {
+                if let Ok(mut cache) = adapter.page_cache.lock() { cache.record_fixed_read_busy(); }
+                self.retry = Some(Instant::now() + RETRY);
+            }
+            Err(errno) => return Err(errno),
+        }
+        Ok(())
+    }
+
     fn collect(&mut self, owner: &SharedPoolDatasetOwner, host: &HostIo, adapter: &FuseVfsAdapter) -> bool {
-        if self.reply.is_some() {
+        self.collect_bound(owner, host, adapter, true)
+    }
+
+    fn collect_bound(&mut self, owner: &SharedPoolDatasetOwner, host: &HostIo, adapter: &FuseVfsAdapter,
+        revalidate: bool) -> bool
+    {
+        if self.reply.is_some() && (revalidate || matches!(self.reader, Reader::OpeningPage)) {
             match self.binding.current(adapter).and_then(|()| {
                 match &self.reader {
                     Reader::Handle => (),
@@ -374,98 +361,30 @@ impl Read {
         }
         self.retry = None;
         let b = self.binding;
-        let returned = matches!(self.work, Some(ReadWork::Projection(..)));
-        if self.window.is_some() || returned {
-            let posted = self.window.as_ref().is_some_and(|window| window.pending.is_some());
-            if self.reply.is_none() && !posted { return true; }
-            let access = if self.reply.is_some() {
-                let begin = Access::begin(owner, adapter, b.ino, self.atime && (posted || returned));
-                match begin.and_then(|access| {
-                    if access.is_none() { owner.check_hosted_reply()?; }
-                    Ok(access)
-                }) {
-                    Ok(access) => access,
-                    Err(Errno::EBUSY) => {
-                        // Release the port before waiting for a later
-                        // timestamp cut. A parked mapping borrows a return
-                        // credit, never an uncharged extra image.
-                        if posted {
-                            if let Some(credit) = host.reserve_read_result() {
-                                match self.window.as_mut().expect("posted window").poll(host) {
-                                    Ok(None) => return false,
-                                    Err(errno) => { self.cancel(errno); return true; }
-                                    Ok(Some(image)) => {
-                                        self.window.take();
-                                        self.work = Some(ReadWork::Projection(image, credit));
-                                    }
-                                }
-                            }
-                        }
-                        self.retry = Some(Instant::now() + RETRY);
-                        return false;
-                    }
-                    Err(errno) => {
-                        self.cancel(errno);
-                        return !posted;
-                    }
-                }
-            } else { None };
-            if let Some(ReadWork::Projection(image, _credit)) = &self.work {
-                if let Some(access) = access { access.finish(adapter, b.ino); }
-                if let Some(reply) = self.reply.take() { reply.data(image); }
-                return true;
-            }
-            let window = self.window.as_mut().expect("live window");
-            match window.poll(host) {
-                Ok(None) => {
-                    if window.pending.is_none() { self.retry = Some(Instant::now() + RETRY); }
-                    return false;
-                }
-                Ok(Some(image)) => if let Some(reply) = self.reply.take() {
-                    if let Some(access) = access { access.finish(adapter, b.ino); }
-                    reply.data(&image);
-                },
-                Err(errno) => {
-                    drop(access);
-                    self.cancel(errno);
-                }
-            }
-            return true;
-        }
         if self.reply.is_none() && self.work.is_none() { return true; }
         let key = match &self.reader {
             Reader::Page(page) => (page.handle.fh_id.0, page.generation),
             Reader::OpeningPage | Reader::Handle => b.key(),
         };
-        let outcome = if self.guarded {
-            Ok(HostedReadPoll::Replan)
-        } else if let Some(ReadWork::Posted(work)) = &mut self.work {
-            work.collect(self.reply.as_ref().map(|_| key))
-        } else if let Some(ReadWork::Deliver(data)) = self.work.take() {
-            Ok(HostedReadPoll::Ready(data))
-        } else {
-            match owner.post_hosted_read(host, b.handle.inode_id, key, self.plan.offset, self.plan.size as usize) {
-                Ok(HostedReadPost::Pending(mut posted)) => {
-                    posted.set_deadline(self.started + DEADLINE);
-                    if posted.readiness().is_none() { self.retry = Some(Instant::now() + RETRY); }
-                    self.work = Some(ReadWork::Posted(posted));
-                    return false;
+        if self.work.is_none() && !self.guarded {
+            if let Err(errno) = self.admit(owner, host, adapter, key) { self.cancel(errno); return true; }
+            if !matches!(self.work, Some(ReadWork::Eof)) { return false; }
+        }
+        let outcome = match self.work.as_mut() {
+            None => Ok(HostedReadPoll::Replan),
+            Some(ReadWork::Posted(work)) => work.collect(self.reply.as_ref().map(|_| key)),
+            Some(ReadWork::Deliver(_)) => {
+                let Some(ReadWork::Deliver(data)) = self.work.take() else { unreachable!() };
+                Ok(HostedReadPoll::Ready(data))
+            }
+            Some(ReadWork::Eof) => {
+                if self.reply.is_none() { return true; }
+                match owner.check_hosted_reply() {
+                    Ok(()) => self.reply.take().expect("live EOF").data(&[]),
+                    Err(Errno::EBUSY) => { self.retry = Some(Instant::now() + RETRY); return false; }
+                    Err(errno) => self.cancel(errno),
                 }
-                Ok(HostedReadPost::Ready(data)) => Ok(HostedReadPoll::Ready(data)),
-                Ok(HostedReadPost::Overlay(loan)) => {
-                    self.fill = None;
-                    self.window = Some(Window { pending: None, loan: Some(Loan::Dirty(loan)) });
-                    self.retry = Some(Instant::now());
-                    return false;
-                }
-                Ok(HostedReadPost::Sparse(pending)) => {
-                    self.fill = None;
-                    self.window = Some(Window { pending: Some(pending), loan: None });
-                    return false;
-                }
-                Ok(HostedReadPost::Busy) => Err(Errno::EAGAIN),
-                Ok(HostedReadPost::Unsupported) => Ok(HostedReadPoll::Replan),
-                Err(error) => Err(error),
+                return true;
             }
         };
         match outcome {
@@ -520,9 +439,9 @@ impl Read {
                     }
                     Err(errno) => { self.cancel(errno); return true; }
                 }
-                if let Some((ticket, plan, window)) = self.fill.take() {
-                    if !data.bytes().is_empty() && data.cacheable() {
-                        FuseVfsAdapter::install_read_fill(ticket, plan, window, Some(data.visible_size()), data.bytes());
+                if let Some((ticket, window)) = self.fill.take() {
+                    if data.cacheable() {
+                        FuseVfsAdapter::install_read_fill(ticket, self.plan, window, Some(data.visible_size()), data.bytes(), Some(&data));
                     }
                 }
                 self.reply.take().expect("live read").data(data.bytes());
@@ -1541,9 +1460,7 @@ impl Requests {
                 wake_at(original);
             }
             if let Some(when) = job.retry { wake_at(when); }
-            else if let Some(window) = &job.window {
-                *slot = window.pending.as_ref().map(Pending::readiness);
-            } else { *slot = job.work.as_ref().and_then(ReadWork::readiness); }
+            else { *slot = job.work.as_ref().and_then(ReadWork::readiness); }
         }
         for (i, job) in self.edits.iter().enumerate() {
             if Instant::now() >= job.deadline() && self.release_has_live_predecessor(i) { continue; }
@@ -1662,114 +1579,37 @@ impl Requests {
         self.finish_cut(adapter, false);
     }
 
-    pub(super) fn post_hit(&mut self, adapter: &FuseVfsAdapter, unique: u64,
-        ino: u64, fh: u64, lock_owner: u64, plan: FuseReadDispatchPlan, flags: Option<i32>,
-        ctx: RequestCtx, atime: bool, loan: crate::read_cache::HostedRead,
-        reply: &mut Option<ReplyData>, timer: crate::observability::LatencyTimer<'static>,
-    ) -> Result<(), Errno> {
-        if self.reads.len() == SLOTS { return Err(Errno::EAGAIN); }
-        let binding = Binding::capture(adapter, ino, fh, lock_owner)?;
-        let started = Instant::now();
-        self.project(adapter, unique, binding, plan, flags, ctx, atime, Loan::Clean(loan), reply, timer, started)
-    }
-
-    fn project(&mut self, adapter: &FuseVfsAdapter, unique: u64, binding: Binding,
-        plan: FuseReadDispatchPlan, flags: Option<i32>, ctx: RequestCtx, atime: bool, loan: Loan,
-        reply: &mut Option<ReplyData>, timer: crate::observability::LatencyTimer<'static>, started: Instant,
-    ) -> Result<(), Errno> {
-        let mut window = Window { pending: None, loan: Some(loan) };
-        let _ = window.poll(&self.host)?;
-        let retry = window.pending.is_none().then_some(started + RETRY);
-        self.reads.push(Read { unique, binding, plan, flags, reader: Reader::Handle, ctx, atime, reply: reply.take(),
-            started, fill: None, work: None, guarded: false, window: Some(window), retry,
-            _activity: PendingFixedRead::start(Arc::clone(&adapter.page_cache), false), _timer: timer });
-        Ok(())
-    }
-
-    pub(super) fn post_page_fill(&mut self, adapter: &FuseVfsAdapter, unique: u64,
-        ino: u64, fh: u64, lock_owner: u64, plan: FuseReadDispatchPlan, ctx: RequestCtx,
-        reply: &mut Option<ReplyData>, timer: crate::observability::LatencyTimer<'static>,
-    ) -> Result<(), Errno> {
-        if self.reads.len() == SLOTS { return Err(Errno::EAGAIN); }
-        let binding = Binding::capture(adapter, ino, fh, lock_owner)?;
-        let started = Instant::now();
-        // Never install a normal read-cache entry or advance atime for a
-        // kernel read-before-write. Use the same submission and replan as
-        // ordinary misses, including the paid dirty overlay and read lease.
-        let mut read = Read { unique, binding, plan, flags: None, ctx, atime: false, reply: reply.take(),
-            started, fill: None, work: None, guarded: false, window: None, reader: Reader::OpeningPage, retry: None,
-            _activity: PendingFixedRead::start(Arc::clone(&adapter.page_cache), false), _timer: timer };
-        if !read.collect(&self.owner, &self.host, adapter) { self.reads.push(read); }
-        Ok(())
-    }
-
     pub(super) fn post_read(&mut self, adapter: &FuseVfsAdapter, unique: u64,
         ino: u64, fh: u64, lock_owner: u64, plan: FuseReadDispatchPlan, flags: Option<i32>,
-        caller: impl FnOnce() -> RequestCtx, atime: bool, fill: &mut Option<FillTicket<&Mutex<ReadCache>>>,
+        ctx: RequestCtx, atime: bool, input: ReadInput, fill: Option<FillTicket<&Mutex<ReadCache>>>,
         window: Option<u32>, demand: Option<FixedPageDemand>, reply: &mut Option<ReplyData>,
-        timer: &mut Option<crate::observability::LatencyTimer<'static>>,
-    ) -> Result<bool, Errno> {
+        timer: crate::observability::LatencyTimer<'static>,
+    ) -> Result<(), Errno> {
         if self.reads.len() == SLOTS { return Err(Errno::EAGAIN); }
         let binding = Binding::capture(adapter, ino, fh, lock_owner)?;
         let started = Instant::now();
-        let result = match self.owner.post_hosted_read(&self.host, binding.handle.inode_id,
-            binding.key(), plan.offset, plan.size as usize) {
-            Err(Errno::ESTALE) => HostedReadPost::Busy,
-            other => other?,
+        let (reader, work, retry) = match input {
+            ReadInput::Handle => (Reader::Handle, None, None),
+            // Linux read-before-write borrows a separate O_RDONLY handle;
+            // the writer does not gain access or any timestamp effect.
+            ReadInput::PageFill => (Reader::OpeningPage, None, None),
+            ReadInput::Cached(loan) => {
+                let mut job = loan.start(&self.host, binding.key())?;
+                job.set_deadline(started + DEADLINE);
+                let retry = job.readiness().is_none().then_some(started + RETRY);
+                (Reader::Handle, Some(ReadWork::Posted(job)), retry)
+            }
         };
-        let guarded = matches!(result, HostedReadPost::Unsupported);
-        match result {
-            HostedReadPost::Overlay(loan) => {
-                drop(fill.take());
-                self.project(adapter, unique, binding, plan, flags, caller(), atime, Loan::Dirty(loan),
-                    reply, timer.take().expect("FUSE read timer"), started)?;
-            }
-            HostedReadPost::Sparse(pending) => {
-                drop(fill.take());
-                self.reads.push(Read { unique, binding, plan, flags, reader: Reader::Handle, ctx: caller(), atime, reply: reply.take(),
-                    started, fill: None, work: None, guarded: false,
-                    window: Some(Window { pending: Some(pending), loan: None }), retry: None,
-                    _activity: PendingFixedRead::start(Arc::clone(&adapter.page_cache), false),
-                    _timer: timer.take().expect("FUSE read timer") });
-            }
-            HostedReadPost::Ready(data) if (data.bytes().is_empty() || !atime)
-                && self.owner.check_hosted_reply().is_ok() => {
-                if !data.bytes().is_empty() {
-                    if let Some(ticket) = fill.take() {
-                        if data.cacheable() {
-                            FuseVfsAdapter::install_read_fill(ticket, plan, window, Some(data.visible_size()), data.bytes());
-                        }
-                    }
-                }
-                reply.take().expect("owned FUSE read").data(data.bytes());
-            }
-            post => {
-                let (work, retry) = match post {
-                    HostedReadPost::Pending(mut work) => {
-                        work.set_deadline(started + DEADLINE);
-                        let retry = work.readiness().is_none().then_some(started + RETRY);
-                        (Some(ReadWork::Posted(work)), retry)
-                    }
-                    HostedReadPost::Ready(data) => (Some(ReadWork::Deliver(data)), Some(started)),
-                    HostedReadPost::Unsupported => {
-                        if let Ok(mut cache) = adapter.page_cache.lock() {
-                            cache.record_fixed_read_refusal(crate::read_cache::FixedReadRefusal::Unavailable);
-                        }
-                        (None, Some(started))
-                    }
-                    HostedReadPost::Busy => {
-                        if let Ok(mut cache) = adapter.page_cache.lock() { cache.record_fixed_read_busy(); }
-                        (None, Some(started + RETRY))
-                    }
-                    _ => unreachable!(),
-                };
-                let fill = fill.take().map(|ticket| (ticket.into_owned(&adapter.page_cache), plan, window));
-                let activity = PendingFixedRead::start(Arc::clone(&adapter.page_cache), demand == Some(FixedPageDemand::Metadata));
-                self.reads.push(Read { unique, binding, plan, flags, reader: Reader::Handle, ctx: caller(), atime, reply: reply.take(),
-                    started, fill, work, guarded, window: None, retry, _activity: activity, _timer: timer.take().expect("FUSE read timer") });
-            }
+        let fill = fill.map(|ticket| (ticket.into_owned(&adapter.page_cache), window));
+        let mut read = Read { unique, binding, plan, flags, reader, ctx, atime, reply: reply.take(),
+            started, fill, work, guarded: false, retry, _timer: timer,
+            _activity: PendingFixedRead::start(Arc::clone(&adapter.page_cache), demand == Some(FixedPageDemand::Metadata)) };
+        // Binding::capture already checked this session's handle. Do not
+        // take both handle locks again before the first admission.
+        if read.work.is_some() || !read.collect_bound(&self.owner, &self.host, adapter, false) {
+            self.reads.push(read);
         }
-        Ok(true)
+        Ok(())
     }
 
     pub(super) fn post_write(&mut self, adapter: &FuseVfsAdapter, unique: u64,

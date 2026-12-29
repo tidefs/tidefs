@@ -16,6 +16,8 @@ use rustix::net::{recvmsg, sendmsg, RecvAncillaryBuffer, RecvAncillaryMessage, R
     ReturnFlags, SendAncillaryBuffer, SendAncillaryMessage, SendFlags, Shutdown, shutdown};
 pub use tidefs_linux_fsverity::host_buffer::Image;
 
+mod projection;
+pub use projection::{ProjectedRead, ReadBacking, ReadProjection, ReadWindow};
 mod capacity;
 mod service;
 mod barrier;
@@ -33,7 +35,7 @@ pub const MAX_IMAGE: usize = 512 * 1024;
 // One outstanding record per import, inside the existing whole-plan
 // bound. Only the single Rebalance port may transfer these larger images.
 pub(crate) const MAX_RELOCATION: usize = 8 * 1024 * 1024;
-// TIO4 READ-lane operation bit 7 fixes this independent wire bound.
+// TIO5 READ-lane operation bit 7 fixes this independent wire bound.
 pub(crate) const MAX_WIDE_READ_IMAGE: usize = 0x102000;
 const MAX_WIDE_RECEIPT_FRAME: usize = 4096 + crate::RECORD_OVERHEAD_BYTES as usize;
 pub(crate) const MAX_PORTS: usize = 8;
@@ -41,7 +43,7 @@ const REQUEST: usize = 40;
 const REPLY: usize = 48;
 // Full singleton selection and mirrored handoff must be understood
 // before issue, not discovered after a selector has reached disk.
-const MAGIC: [u8; 4] = *b"TIO4";
+const MAGIC: [u8; 4] = *b"TIO5";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
@@ -1001,6 +1003,10 @@ fn operation_length(lane: Lane, op: Op, ranges: [(u64, usize); 2]) -> io::Result
         }
         return Ok(length);
     }
+    if op == Op::Assemble {
+        if lane != Lane::Read || ranges[1] != (0, 0) { return Err(invalid("invalid sparse READ")); }
+        return checked_length(ranges, projection::MAX_ASSEMBLY);
+    }
     if op != Op::Sync {
         if op != Op::Read && ranges[1] != (0, 0) {
             return Err(invalid("unexpected second host I/O range"));
@@ -1065,7 +1071,7 @@ impl Offer {
     /// worker makes the one reply copy, never another member read or an
     /// expansion to the surrounding frame. The owner retains the original
     /// evidence until collection; a returned image alone proves no identity.
-    pub fn window(self, source: &Image, offset: usize, len: usize) -> io::Result<Pending> {
+    fn window(self, source: &Image, offset: usize, len: usize) -> io::Result<Pending> {
         if !(1..=MAX_IMAGE).contains(&len) || !offset.checked_add(len).is_some_and(|end| end <= source.len()) {
             return Err(invalid("cache projection outside captured interval"));
         }
@@ -1073,20 +1079,14 @@ impl Offer {
             Some(Image::empty()?), None)
     }
 
-    pub(crate) fn window_with_wide(self, source: &Image, offset: usize, len: usize, wide: Option<&WideReadSpace>) -> io::Result<Pending> {
-        let mut pending = self.window(source, offset, len)?;
-        pending._wide = wide.cloned();
-        Ok(pending)
-    }
-
     /// One pre-funded logical reply, not a second cache or member fill.
     /// Capture just the resident pieces at their final offsets. The READ
     /// worker may finish the zero tail and seal the length; no descriptor
     /// can change the captured bytes or shorten the original projection.
-    pub fn assemble<'a>(self, len: usize, pieces: impl IntoIterator<Item = (usize, &'a [u8])>) -> io::Result<Pending> {
+    fn assemble<'a>(self, len: usize, pieces: impl IntoIterator<Item = (usize, &'a [u8])>) -> io::Result<Pending> {
         use rustix::fs::{fcntl_add_seals, SealFlags};
         use std::os::unix::fs::FileExt;
-        if self.lane != Lane::Read || !(1..=MAX_IMAGE).contains(&len) {
+        if self.lane != Lane::Read || !(1..=projection::MAX_ASSEMBLY).contains(&len) {
             return Err(invalid("unfunded read assembly"));
         }
         let file = Image::empty()?;

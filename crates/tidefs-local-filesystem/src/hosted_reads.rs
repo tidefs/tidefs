@@ -15,35 +15,38 @@ use std::sync::{Arc, Mutex, TryLockError, Weak};
 use std::time::{Duration, Instant};
 use tidefs_cache_core::BudgetCategory;
 use tidefs_local_object_store::worker_budget::{Computation, ComputeOutcome, DecodeReturn};
-use tidefs_local_object_store::host_io::{Completion, HostIo, Image, Lane, MAX_IMAGE, Pending as HostPending};
+use tidefs_local_object_store::host_io::{HostIo, Image, ProjectedRead, ReadBacking, ReadProjection, ReadWindow};
 use tidefs_local_object_store::pool::{HostedMemberPost, HostedMemberRead, HostedMemberRecord, HostedReadStamp};
 use tidefs_local_object_store::{IntegrityDigest64, ObjectKey, StoreError};
 use tidefs_types_vfs_core::Errno;
 
-/// A reply may linearize on this accepted interval. It is not a clean
-/// cache fill and has no physical placement or durability implication.
-pub struct HostedOverlay {
-    input: tidefs_vfs_engine::WriteImage,
-    range: Range<usize>,
+/// An immutable interval already admitted by its owning layer. No
+/// borrowed handle, mutable cache entry, or renewed member authority.
+#[derive(Clone)]
+enum Source {
+    Dirty(tidefs_vfs_engine::WriteImage, Range<usize>),
+    Cached(Arc<dyn ReadBacking>, Range<usize>),
+    Record(Arc<VerifiedRecord>, Range<usize>),
 }
 
-impl HostedOverlay {
-    pub fn image(&self) -> &Image {
-        self.input.backing::<tidefs_local_object_store::host_io::RetainedInput>()
-            .expect("captured transferable extent").image()
+impl ReadBacking for Source {
+    fn window(&self) -> io::Result<ReadWindow<'_>> {
+        match self {
+            Self::Dirty(input, range) => {
+                let image = input.backing::<tidefs_local_object_store::host_io::RetainedInput>()
+                    .ok_or_else(|| io::Error::other("missing accepted input"))?;
+                ReadWindow::entire(image.image()).restrict(range.clone())
+            }
+            Self::Cached(source, range) => source.window()?.restrict(range.clone()),
+            Self::Record(record, range) => record.window()?.restrict(range.clone()),
+        }
     }
-    pub fn range(&self) -> Range<usize> { self.range.clone() }
-    pub fn bytes(&self) -> &[u8] { &self.input[self.range.clone()] }
 }
 
 /// A bounded admission decision, before the caller parks a FUSE reply.
 pub enum HostedReadPost {
-    Overlay(HostedOverlay),
-    /// A snapshot of dirty data and zeros only. The original source
-    /// cannot be modified by the provider, even before the length seal.
-    Sparse(HostPending),
     Pending(HostedRead),
-    Ready(HostedReadData),
+    Eof,
     Busy,
     Unsupported,
 }
@@ -91,22 +94,57 @@ impl CacheWitness {
 }
 
 enum Data {
-    Empty,
     Owned(Assembly),
-    Window { image: Image, _space: ReadResultSpace },
+    Window(ProjectedRead),
     Image(Arc<VerifiedRecord>, Range<usize>),
     Composite { bytes: Vec<u8>, _charge: ReadScratch },
+}
+
+/// A clean index can keep an already resident interval without copying the
+/// record, its stamps or its payload. The original memory and descriptor
+/// stay paid after the last open view has gone. This is not a cache grant.
+pub struct ResidentInterval {
+    record: Arc<VerifiedRecord>,
+    start: u32,
+    end: u32,
+}
+
+impl ResidentInterval {
+    fn range(&self) -> Range<usize> { self.start as usize..self.end as usize }
+    pub fn bytes(&self) -> &[u8] { &self.record.bytes()[self.range()] }
+    pub fn backing_bytes(&self) -> usize {
+        match &self.record.body {
+            RecordBody::Raw(record) => record.image_len(),
+            RecordBody::Decoded { image, .. } => image.len(),
+        }
+    }
+}
+
+impl ReadBacking for ResidentInterval {
+    fn window(&self) -> io::Result<ReadWindow<'_>> { self.record.window()?.restrict(self.range()) }
 }
 
 impl HostedReadData {
     pub fn bytes(&self) -> &[u8] {
         match &self.backing {
-            Data::Empty => &[],
             Data::Owned(reply) => &reply.bytes,
-            Data::Window { image, .. } => image,
+            Data::Window(read) => read.bytes(),
             Data::Image(image, slice) => &image.bytes()[slice.clone()],
             Data::Composite { bytes, .. } => bytes,
         }
+    }
+
+    /// Never extend a returning-only loan into a resident. Only share a
+    /// debit with the exact owning ledger, dataset and cache category.
+    pub fn resident_for(&self, ledger: &tidefs_cache_core::Governor, dataset: tidefs_cache_core::BudgetPartitionKey)
+        -> Option<ResidentInterval>
+    {
+        let Data::Image(record, range) = &self.backing else { return None; };
+        let RecordSpace::Resident { _cache: charge, .. } = &record._charge else { return None; };
+        if charge.credit.partition != Some(dataset) || charge.credit.category != BudgetCategory::DataCache
+            || !charge.governor.same_ledger(ledger) || range.is_empty() || range.end > record.bytes().len()
+        { return None; }
+        Some(ResidentInterval { record: Arc::clone(record), start: range.start.try_into().ok()?, end: range.end.try_into().ok()? })
     }
 
     pub fn visible_size(&self) -> u64 { self.size }
@@ -188,13 +226,10 @@ impl VerifiedRecord {
         }
     }
 
-    fn window(&self, host: &HostIo, range: Range<usize>) -> std::io::Result<Option<HostPending>> {
+    fn window(&self) -> io::Result<ReadWindow<'_>> {
         match &self.body {
-            RecordBody::Raw(record) => record.window(host, range),
-            RecordBody::Decoded { image, .. } => {
-                let Some(offer) = host.reserve(Lane::Read)? else { return Ok(None); };
-                offer.window(image, range.start, range.len()).map(Some)
-            }
+            RecordBody::Raw(record) => record.payload_window(),
+            RecordBody::Decoded { image, .. } => Ok(ReadWindow::entire(image)),
         }
     }
 
@@ -346,13 +381,7 @@ enum Phase {
     RetryRecord(ReadKey),
     RetryAccept(Arc<VerifiedRecord>),
     Deliver(Data),
-    // The port pays for the transfer. The resulting image can outlive
-    // that port while a sibling starts its next transfer.
-    Projection {
-        pending: HostPending,
-        comparison: Option<(Arc<VerifiedRecord>, Range<usize>)>,
-        space: ReadResultSpace,
-    },
+    Projection(ReadProjection<Source>),
     Join { flight: Arc<Flight>, wake: Arc<std::fs::File>, subscriber: Arc<Mutex<Instant>> },
 }
 
@@ -397,7 +426,103 @@ impl ViewBinding {
 
 /// A request-local continuation, with no mutable Pool borrow or kernel buffer.
 #[must_use = "collect the exact host read before dropping a live continuation"]
-pub struct HostedRead {
+pub struct HostedRead(Request);
+
+enum Request {
+    View(ResolvingRead),
+    // No physical dependency. Only the original binding and deadline can
+    // authorize this snapshot. Never consult a new cache row on retry.
+    Snapshot { work: Snapshot, binding: (u64, u64), size: u64, deadline: Instant, cancelled: bool },
+}
+
+enum Snapshot {
+    Waiting(HostIo, Source),
+    Issued(ReadProjection<Source>),
+}
+
+impl HostedRead {
+    /// A derived hit already selected by the caller's cache coherency cut.
+    /// It cannot certify file size or supply a second clean fill.
+    pub fn from_cache(host: &HostIo, binding: (u64, u64), source: Arc<dyn ReadBacking>, range: Range<usize>)
+        -> Result<Self, Errno>
+    {
+        Self::snapshot(host, binding, 0, Source::Cached(source, range))
+    }
+
+    fn snapshot(host: &HostIo, binding: (u64, u64), size: u64, source: Source) -> Result<Self, Errno> {
+        let work = match host.project(source.clone()).map_err(|_| Errno::EIO)? {
+            Some(issued) => Snapshot::Issued(issued),
+            None => Snapshot::Waiting(host.clone(), source),
+        };
+        Ok(Self::captured(binding, size, work))
+    }
+
+    fn captured(binding: (u64, u64), size: u64, work: Snapshot) -> Self {
+        Self(Request::Snapshot { work, binding, size, deadline: Instant::now() + Duration::from_secs(30), cancelled: false })
+    }
+
+    pub fn readiness(&self) -> Option<BorrowedFd<'_>> {
+        match &self.0 {
+            Request::View(read) => read.readiness(),
+            Request::Snapshot { work: Snapshot::Issued(job), .. } => Some(job.readiness()),
+            Request::Snapshot { .. } => None,
+        }
+    }
+
+    pub fn set_deadline(&mut self, until: Instant) {
+        match &mut self.0 {
+            Request::View(read) => read.set_deadline(until),
+            Request::Snapshot { deadline, .. } => *deadline = until,
+        }
+    }
+
+    pub fn shared_deadline(&self, now: Instant) -> Option<Instant> {
+        match &self.0 {
+            Request::View(read) => read.shared_deadline(now),
+            Request::Snapshot { .. } => None,
+        }
+    }
+
+    pub fn cancel(&mut self) {
+        match &mut self.0 {
+            Request::View(read) => read.cancel(),
+            Request::Snapshot { cancelled, .. } => *cancelled = true,
+        }
+    }
+
+    pub fn expire(self) {
+        match self.0 {
+            Request::View(read) => read.expire(),
+            Request::Snapshot { work: Snapshot::Issued(job), .. } => job.expire(),
+            Request::Snapshot { .. } => (),
+        }
+    }
+
+    pub fn collect(&mut self, current: Option<(u64, u64)>) -> Result<HostedReadPoll, Errno> {
+        match &mut self.0 {
+            Request::View(read) => read.collect(current),
+            Request::Snapshot { work, binding, size, deadline, cancelled } => {
+                *cancelled |= current != Some(*binding) || Instant::now() >= *deadline;
+                match work {
+                    Snapshot::Waiting(host, source) => {
+                        if *cancelled { return Ok(HostedReadPoll::Cancelled); }
+                        if let Some(job) = host.project(source.clone()).map_err(|_| Errno::EIO)? {
+                            *work = Snapshot::Issued(job);
+                        }
+                        Ok(HostedReadPoll::Pending)
+                    }
+                    Snapshot::Issued(job) => {
+                        let Some(image) = job.poll().map_err(|_| Errno::EIO)? else { return Ok(HostedReadPoll::Pending); };
+                        if *cancelled || Instant::now() >= *deadline { return Ok(HostedReadPoll::Cancelled); }
+                        Ok(HostedReadPoll::Ready(HostedReadData { backing: Data::Window(image), size: *size, cache: None }))
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct ResolvingRead {
     phase: Option<Phase>,
     view: ViewBinding,
     host: HostIo,
@@ -405,6 +530,7 @@ pub struct HostedRead {
     offset: u64,
     len: usize,
     next: usize,
+    member_issued: bool,
     manifest_stamp: Option<HostedReadStamp>,
     rows: RangeRows,
     output: Option<Assembly>,
@@ -620,9 +746,8 @@ impl SharedPoolDatasetOwner {
             .map_err(|error| super::vfs_engine_impl::map_errno(&error))
     }
 
-    /// One authoritative read over the accepted overlay and verified base.
-    /// A reply is not necessarily a clean cache fill. Both immediate and
-    /// deferred completion must consult `HostedReadData::cacheable()`.
+    /// Empty intervals need no host credit. Every qualified, nonempty
+    /// read enters one continuation. A reply is not a cache grant.
     pub fn post_hosted_read(
         &self, host: &HostIo, inode: InodeId, binding: (u64, u64), offset: u64, len: usize,
     ) -> Result<HostedReadPost, Errno> {
@@ -664,36 +789,15 @@ impl SharedPoolDatasetOwner {
                 slot, dataset: self.dataset, binding, view };
             if !binding.current()? { return Ok(Busy); }
             if len == 0 {
-                return Ok(Ready(HostedReadData { backing: Data::Empty, size: binding.view.file.size, cache: None }));
+                return Ok(Eof);
             }
             let size = binding.view.file.size;
-            let mut read = HostedRead {
+            let read = ResolvingRead {
                 phase: None, view: binding, host: host.clone(), stats: Arc::clone(&self.direct_manifest_stats),
-                offset, len, next: 0, manifest_stamp: None, rows: RangeRows::default(), output: None, composite: None, dirty_owner: slot.is_none().then(|| self.clone()),
+                offset, len, next: 0, member_issued: false, manifest_stamp: None, rows: RangeRows::default(), output: None, composite: None, dirty_owner: slot.is_none().then(|| self.clone()),
                 size, cancelled: false, deadline: Instant::now() + Duration::from_secs(30),
             };
-            let first = read.start()?;
-            match read.advance(first)? {
-                Progress::Waiting => Ok(Pending(read)),
-                // Raw and decoded residents both have an immutable source.
-                // A wider request is outside the current Window credit.
-                Progress::Data(Data::Image(record, range)) if range.len() <= MAX_IMAGE => {
-                    if !read.view.current()? { return Ok(Busy); }
-                    let Some(space) = host.reserve_read_result() else { return Ok(Busy); };
-                    let pending = match record.window(host, range.clone()) {
-                        Ok(Some(pending)) => pending,
-                        Ok(None) => return Ok(Busy),
-                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(Busy),
-                        Err(_) => return Err(Errno::EIO),
-                    };
-                    read.phase = Some(Phase::Projection { pending, comparison: Some((record, range)), space });
-                    Ok(Pending(read))
-                }
-                Progress::Data(bytes) => Ok(Ready(read.reply(bytes)?)),
-                Progress::Busy => Ok(Busy),
-                Progress::Unsupported => Ok(Unsupported),
-                Progress::Record(_) => unreachable!("advance consumes records"),
-            }
+            read.begin()
         })();
         match result { Err(Errno::EAGAIN) => Ok(Busy), other => other }
     }
@@ -713,24 +817,22 @@ impl SharedPoolDatasetOwner {
         let len = size.saturating_sub(offset).min(len as u64) as usize;
         let buffer = &owner.filesystem.write_buffers[&inode];
         if len == 0 {
-            return Ok(Ready(HostedReadData { backing: Data::Empty, size, cache: None }));
+            return Ok(Eof);
         }
         if let Some((image, begin)) = buffer.shared_cover(offset, len) {
             if image.backing::<tidefs_local_object_store::host_io::RetainedInput>().is_some() {
-                return Ok(Overlay(HostedOverlay { input: image.clone(), range: begin..begin + len }));
+                return HostedRead::snapshot(host, binding, size, Source::Dirty(image.clone(), begin..begin + len)).map(Pending);
             }
         }
         let base = owner.filesystem.buffered_write_base_records.get(&inode).map(FileContentIdentity::from);
         let base_len = base.map_or(len, |base| base.size.saturating_sub(offset).min(len as u64) as usize);
         // If every predecessor byte is covered, no member lookup or
         // private assembly is needed. A gap past the old EOF is a hole.
-        if len <= MAX_IMAGE && buffer.contains_range(offset, base_len as u64) {
-            let Some(offer) = host.reserve(Lane::Read).map_err(|_| Errno::EIO)? else { return Ok(Busy); };
+        if buffer.contains_range(offset, base_len as u64) {
             let pieces = buffer.intersections(offset, len).map(|(range, bytes)| (range.start, bytes));
-            return match offer.assemble(len, pieces) {
-                Ok(pending) => Ok(Sparse(pending)),
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(Busy),
-                Err(_) => Err(Errno::EIO),
+            return match host.project_pieces(len, pieces).map_err(|_| Errno::EIO)? {
+                Some(job) => Ok(Pending(HostedRead::captured(binding, size, Snapshot::Issued(job)))),
+                None => Ok(Busy),
             };
         }
         let charge = |n: usize| host.reserve_read_scratch(n as u64).ok_or(Errno::EAGAIN);
@@ -738,33 +840,24 @@ impl SharedPoolDatasetOwner {
         let work = charge(buffer.overlay_plan_bytes(offset, len) + std::mem::size_of::<HostedRead>())?;
         let mut bytes = vec![0; len];
         let plan = buffer.capture_dirty(offset, &mut bytes);
-        let view = if plan.needs_clean(0..base_len) {
-            let Some(file) = base else { return Ok(Unsupported); };
-            let pool = owner.store.pool();
-            let Some(source) = pool.hosted_member_source().map_err(store_errno)? else {
-                return if pool.host_selector_busy() { Ok(Busy) } else { Ok(Unsupported) };
-            };
-            let view = self.fund_open_read(file, source, |n| Self::transient_read(n, host)).ok_or(Errno::EAGAIN)?;
-            Some(ViewBinding { registry: Arc::clone(&self.open_file_reads), slot: None,
-                dataset: self.dataset, binding, view })
-        } else { None };
-        let composite = Composite { plan, base_len, bytes, charge: credit, _work_charge: work };
-        let Some(view) = view else {
-            return Ok(Ready(HostedReadData { backing: composite.finish(), size, cache: None }));
+        // A completely covered interval was captured above. Only a
+        // genuinely missing range can start a member continuation.
+        if !plan.needs_clean(0..base_len) { return Err(Errno::EIO); }
+        let Some(file) = base else { return Ok(Unsupported); };
+        let pool = owner.store.pool();
+        let Some(source) = pool.hosted_member_source().map_err(store_errno)? else {
+            return if pool.host_selector_busy() { Ok(Busy) } else { Ok(Unsupported) };
         };
-        let mut read = HostedRead {
+        let view = self.fund_open_read(file, source, |n| Self::transient_read(n, host)).ok_or(Errno::EAGAIN)?;
+        let view = ViewBinding { registry: Arc::clone(&self.open_file_reads), slot: None,
+            dataset: self.dataset, binding, view };
+        let composite = Composite { plan, base_len, bytes, charge: credit, _work_charge: work };
+        let read = ResolvingRead {
             phase: None, view, host: host.clone(), stats: Arc::clone(&self.direct_manifest_stats),
-            offset, len, next: 0, manifest_stamp: None, rows: RangeRows::default(), output: None, composite: Some(composite),
+            offset, len, next: 0, member_issued: false, manifest_stamp: None, rows: RangeRows::default(), output: None, composite: Some(composite),
             dirty_owner: Some(self.clone()), size, cancelled: false, deadline: Instant::now() + Duration::from_secs(30),
         };
-        let first = read.start()?;
-        match read.advance(first)? {
-            Progress::Waiting => Ok(Pending(read)),
-            Progress::Data(bytes) => Ok(Ready(read.reply(bytes)?)),
-            Progress::Busy => Ok(Busy),
-            Progress::Unsupported => Ok(Unsupported),
-            Progress::Record(_) => unreachable!("advance consumes records"),
-        }
+        read.begin()
     }
 }
 
@@ -776,7 +869,21 @@ enum Progress {
     Unsupported,
 }
 
-impl HostedRead {
+impl ResolvingRead {
+    fn begin(mut self) -> Result<HostedReadPost, Errno> {
+        use HostedReadPost::*;
+        let first = self.start()?;
+        match self.advance(first)? {
+            Progress::Waiting => Ok(Pending(HostedRead(Request::View(self)))),
+            // The first pass has no uncollected member result. A hit
+            // must have entered Projection rather than answering locally.
+            Progress::Data(_) => Err(Errno::EIO),
+            Progress::Busy => Ok(Busy),
+            Progress::Unsupported => Ok(Unsupported),
+            Progress::Record(_) => unreachable!("advance consumes records"),
+        }
+    }
+
     /// `None` while pending means retry admission, not provider readiness.
     pub fn readiness(&self) -> Option<BorrowedFd<'_>> {
         match self.phase.as_ref()? {
@@ -784,7 +891,7 @@ impl HostedRead {
                 Some(task) => Some(task.readiness()),
                 None => driver.member.readiness(),
             },
-            Phase::Projection { pending, .. } => Some(pending.readiness()),
+            Phase::Projection(job) => Some(job.readiness()),
             Phase::Join { wake, .. } => Some(wake.as_ref().as_fd()),
             Phase::RetryRecord(_) | Phase::RetryAccept(_) | Phase::Deliver(_) | Phase::Rejoin(..) => None,
         }
@@ -842,10 +949,7 @@ impl HostedRead {
                 };
                 driver.flight.finish(Err(error));
             }
-            Phase::Projection { mut pending, comparison: _source, space: _space } => {
-                drop(pending.poll());
-                drop(pending);
-            }
+            Phase::Projection(job) => job.expire(),
             Phase::Join { .. } | Phase::RetryRecord(_) | Phase::RetryAccept(_) | Phase::Deliver(_) => {}
         }
     }
@@ -871,20 +975,12 @@ impl HostedRead {
             }
             Phase::RetryAccept(record) => record,
             Phase::Deliver(data) => return self.deliver(data),
-            Phase::Projection { mut pending, comparison, space } => {
-                let image = match pending.poll() {
-                    Ok(None) => {
-                        self.phase = Some(Phase::Projection { pending, comparison, space });
-                        return Ok(HostedReadPoll::Pending);
-                    }
-                    Ok(Some(Completion::Read(image))) => image,
-                    _ => return Err(Errno::EIO),
+            Phase::Projection(mut job) => {
+                let Some(image) = job.poll().map_err(|_| Errno::EIO)? else {
+                    self.phase = Some(Phase::Projection(job));
+                    return Ok(HostedReadPoll::Pending);
                 };
-                if self.cancelled { return Ok(HostedReadPoll::Cancelled); }
-                if let Some((record, range)) = comparison {
-                    if record.bytes().get(range) != Some(&image[..]) { return Err(Errno::EIO); }
-                }
-                return self.deliver(Data::Window { image, _space: space });
+                return self.deliver(Data::Window(image));
             }
             Phase::Rejoin(driver, record) => return self.finish_flight(driver, record),
             Phase::Drive(mut driver) if self.cancelled && driver.flight.cancel_if_alone() => {
@@ -989,23 +1085,13 @@ impl HostedRead {
         }
         if let Some((stamp, chunks)) = plan {
             self.manifest_stamp = Some(stamp);
-            // Project a fully resident sparse interval directly into
-            // one provider reply. A mixed hit/miss already has a READ
-            // driver, and the ordinary single whole row uses window().
-            if let Some(mut rows) = chunks {
-                if let Some(progress) = self.project_resident(&mut rows)? {
-                    self.rows = rows;
-                    return Ok(progress);
-                }
-                return self.start_chunks(Some(rows));
-            }
-            return Ok(Progress::Unsupported);
+            return self.start_chunks(chunks);
         }
         self.post_record(ReadKey { key: hosted_read::content_key(self.keyspace(), file), expected: None, checksum: None })
     }
 
     fn project_resident(&mut self, rows: &mut RangeRows) -> Result<Option<Progress>, Errno> {
-        if self.len > MAX_IMAGE || !rows.rest.is_empty() || self.composite.is_some()
+        if !rows.rest.is_empty() || self.composite.is_some()
             || rows.head[0].as_ref().is_some_and(|row| row.chunk.output == (0..self.len))
         { return Ok(None); }
         // At most the two resident frames. Check every stamp again at
@@ -1025,17 +1111,15 @@ impl HostedRead {
         }
         drop(cache);
         if !self.view.current()? { return Ok(Some(Progress::Busy)); }
-        let Some(space) = self.host.reserve_read_result() else { return Ok(Some(Progress::Busy)); };
-        let Some(offer) = self.host.reserve(Lane::Read).map_err(|_| Errno::EIO)? else { return Ok(Some(Progress::Busy)); };
         let pieces = captured.iter().flatten().map(|(frame, slice, start)| (*start, &frame.bytes()[slice.clone()]));
-        match offer.assemble(self.len, pieces) {
-            Ok(pending) => {
-                self.phase = Some(Phase::Projection { pending, comparison: None, space });
-                Ok(Some(Progress::Waiting))
-            }
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(Some(Progress::Busy)),
-            Err(_) => Err(Errno::EIO),
-        }
+        let job = self.host.project_pieces(self.len, pieces).map_err(|_| Errno::EIO)?;
+        Ok(Some(self.project(job)))
+    }
+
+    fn project(&mut self, job: Option<ReadProjection<Source>>) -> Progress {
+        let Some(job) = job else { return Progress::Busy; };
+        self.phase = Some(Phase::Projection(job));
+        Progress::Waiting
     }
 
     fn post_record(&mut self, key: ReadKey) -> Result<Progress, Errno> {
@@ -1065,6 +1149,7 @@ impl HostedRead {
             .find(|flight| flight.key == key && !flight.finished())
         {
             self.phase = Some(flight.join(self.deadline)?);
+            self.member_issued = true;
             return Ok(Progress::Waiting);
         }
         let Some(slot) = cache.flights.iter_mut().find(|slot| slot.upgrade().is_none_or(|flight| flight.finished())) else {
@@ -1097,6 +1182,7 @@ impl HostedRead {
         };
         match posted.map_err(store_errno)? {
             HostedMemberPost::Posted => {
+                self.member_issued = true;
                 let flight = Arc::new(Flight { key, state: Mutex::default() });
                 *slot = Arc::downgrade(&flight);
                 self.phase = Some(Phase::Drive(Driver { flight, member, space: Some(space), codec, decoding: None }));
@@ -1267,7 +1353,15 @@ impl HostedRead {
     }
 
     fn start_chunks(&mut self, rows: Option<RangeRows>) -> Result<Progress, Errno> {
-        let Some(rows) = rows else { return Ok(Progress::Unsupported); };
+        let Some(mut rows) = rows else { return Ok(Progress::Unsupported); };
+        // A member (including an accepted shared flight) already performed
+        // this request's READ. Otherwise project all resident pieces once.
+        if !self.member_issued {
+            if let Some(progress) = self.project_resident(&mut rows)? {
+                self.rows = rows;
+                return Ok(progress);
+            }
+        }
         let Some(first) = rows.head[0].as_ref() else {
             let data = match self.composite.take() {
                 Some(composite) => composite.finish(),
@@ -1293,6 +1387,22 @@ impl HostedRead {
     fn advance(&mut self, mut result: Progress) -> Result<Progress, Errno> {
         while let Progress::Record(record) = result {
             result = self.accept(record)?;
+        }
+        // RetryRecord and RetryAccept can themselves find a resident. Only
+        // an issued or joined member read already paid for this request.
+        if !self.member_issued {
+            match result {
+                Progress::Data(Data::Image(record, range)) => {
+                    if !self.view.current()? { return Ok(Progress::Busy); }
+                    let job = self.host.project(Source::Record(record, range)).map_err(|_| Errno::EIO)?;
+                    return Ok(self.project(job));
+                }
+                // The resident set changed between planning and a retry:
+                // no transfer started, so recapture the complete view rather
+                // than return an unserved local assembly or copy it again.
+                Progress::Data(_) => return Ok(Progress::Busy),
+                _ => (),
+            }
         }
         Ok(result)
     }
@@ -1367,11 +1477,6 @@ impl HostedRead {
                 self.start_chunks(chunks)
             }
         }
-    }
-
-    fn reply(&mut self, backing: Data) -> Result<HostedReadData, Errno> {
-        self.validate_reply(&backing)?;
-        Ok(self.make_reply(backing))
     }
 
     fn make_reply(&mut self, backing: Data) -> HostedReadData {
@@ -1535,7 +1640,7 @@ mod identity_tests {
             else { panic!("fixture must enter the carrier's actual hosted reader"); };
         let until = Instant::now() + Duration::from_secs(5);
         read.set_deadline(until);
-        while !matches!(&read.phase, Some(Phase::Drive(driver)) if driver.flight.key.expected.is_some()) {
+        while !matches!(&read.0, Request::View(ResolvingRead { phase: Some(Phase::Drive(driver)), .. }) if driver.flight.key.expected.is_some()) {
             assert!(matches!(read.collect(Some(binding)).unwrap(), HostedReadPoll::Pending));
             assert!(Instant::now() < until, "compressed frame was not posted");
             std::thread::sleep(Duration::from_millis(1));
@@ -1543,7 +1648,8 @@ mod identity_tests {
 
         // The FUSE file can no longer become resident either. Saturate all
         // remaining import scratch after the checked row has posted.
-        read.view.slot = None;
+        let Request::View(view) = &mut read.0 else { unreachable!() };
+        view.view.slot = None;
         let mut held = Vec::new();
         let mut step = 1 << 20;
         while step > 0 {

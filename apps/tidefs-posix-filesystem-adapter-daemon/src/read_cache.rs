@@ -473,18 +473,23 @@ impl FillShape {
 }
 
 impl<C: Borrow<Mutex<ReadCache>>> FillTicket<C> {
-    fn complete(&mut self, copy: Option<(FillShape, &[u8])>) {
+    fn resolve(&mut self, apply: impl FnOnce(&mut ReadCache, u64)) {
         let Some(slot) = self.slot.take() else { return };
         let Ok(mut cache) = self.cache.borrow().lock() else { return };
-        let fill = cache.pending_fills[slot].take().filter(|pending| !pending.revoked);
-        if let (Some(pending), Some((window, data))) = (fill, copy) {
-            cache.fill_shape(pending.inode, window, data, LIVE_HISTORY_TAG);
+        if let Some(fill) = cache.pending_fills[slot].take().filter(|pending| !pending.revoked) {
+            apply(&mut cache, fill.inode);
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn install_hosted(mut self, window: Option<u32>, result: &tidefs_local_filesystem::HostedReadData) {
+        let shape = window.map_or(FillShape::Complete, FillShape::Window);
+        self.resolve(|cache, ino| cache.admit(ino, shape, result.bytes(), LIVE_HISTORY_TAG, Some(result)));
     }
 
     pub(super) fn install(mut self, window: Option<u32>, data: &[u8]) {
         let shape = window.map_or(FillShape::Complete, FillShape::Window);
-        self.complete(Some((shape, data)));
+        self.resolve(|cache, ino| cache.fill_shape(ino, shape, data, LIVE_HISTORY_TAG));
     }
 
     // Take the wider fill only with spare local credit. On refusal, the
@@ -535,7 +540,7 @@ impl<C: Borrow<Mutex<ReadCache>>> FillTicket<C> {
         if page != 0 && u64::from(requested) == WINDOW_UNIT && len != 0 && len < WINDOW_UNIT
             && visible_size == Some(u64::from(page) * WINDOW_UNIT + len)
         {
-            self.complete(Some((FillShape::EofTail(page), data)));
+            self.resolve(|cache, ino| cache.fill_shape(ino, FillShape::EofTail(page), data, LIVE_HISTORY_TAG));
         }
     }
 
@@ -563,7 +568,7 @@ impl<'a> FillTicket<&'a Mutex<ReadCache>> {
 
 impl<C: Borrow<Mutex<ReadCache>>> Drop for FillTicket<C> {
     fn drop(&mut self) {
-        self.complete(None);
+        self.resolve(|_, _| ());
     }
 }
 
@@ -2434,11 +2439,17 @@ impl ReadCache {
     }
 
     fn fill_shape(&mut self, ino: u64, shape: FillShape, data: &[u8], generation: u64) {
+        self.admit(ino, shape, data, generation, #[cfg(target_os = "linux")] None);
+    }
+
+    fn admit(&mut self, ino: u64, shape: FillShape, data: &[u8], generation: u64,
+        #[cfg(target_os = "linux")] result: Option<&tidefs_local_filesystem::HostedReadData>,
+    ) {
         #[cfg(target_os = "linux")]
         if let Some(hosted) = &mut self.hosted {
             let inserted = match shape {
                 FillShape::Complete | FillShape::Window(_) => hosted.retain(
-                    ino, shape.page(), data, generation, self.bound, self.max_bytes, self.budget.as_ref(),
+                    ino, shape.page(), data, result, generation, self.bound, self.max_bytes, self.budget.as_ref(),
                 ).is_some(),
                 // Do not assume a short partial window proves EOF.
                 FillShape::EofTail(_) => false,

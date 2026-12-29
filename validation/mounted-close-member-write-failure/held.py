@@ -119,13 +119,13 @@ def receipt_key(key):
     return b'TFSPRCPT' + b3(b'receipt' + key, 'TideFS pool placement receipt object key v1')[8:]
 
 
-def tio4():
+def tio5():
     # Count=1 grants one endpoint per lane. This sends no member request
     # and closes every received right; a legacy listener cannot satisfy it.
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
         conn.settimeout(3)
         conn.connect('/run/tidefs/host-io/register')
-        conn.sendall(b'TIO4' + bytes([0xf1, 40, 48, 8, 16, 178, 6, 1, 10, 6, 2, 66]))
+        conn.sendall(b'TIO5' + bytes([0xf1, 40, 48, 8, 16, 178, 6, 1, 10, 6, 2, 66]))
         for lane in range(7):
             data, rights, flags, _ = conn.recvmsg(1, socket.CMSG_SPACE(16))
             assert data == bytes([lane]) and not flags & socket.MSG_CTRUNC, (lane, data, flags)
@@ -324,7 +324,7 @@ def hold():
     before = status()
     if orphan_tail:
         tail_read = os.open(root / 'tail-read', read_flags)
-        tio4()
+        tio5()
     if stamp:
         prior = os.fstat(older)
         (Path(work) / 'prior-times').write_text(json.dumps([prior.st_atime_ns, prior.st_mtime_ns]))
