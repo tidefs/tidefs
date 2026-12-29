@@ -106,7 +106,9 @@ impl PoolVolume {
         let limit = PreparedMemberNodeWalk::MAX_TWO_PATH_FLUSH_DESCENDANTS;
         let Some(plan) = self.plan_local_flush_map_view(runtime, limit) else { return Ok(Poll::Ready(None)); };
         let pool = runtime.pool();
-        if !(runtime.can_protect_coupled_raw_root() && pool.hosted_volume_read_layout_supported()) {
+        if !(runtime.can_protect_coupled_raw_root() && pool.hosted_volume_read_layout_supported())
+            || pool.hosted_selection_pending()
+        {
             return Ok(Poll::Ready(None));
         }
         self.check_hosted_view(runtime)?;
@@ -163,6 +165,13 @@ impl PoolVolume {
             || self.root.map_root.is_none() || self.root.geometry.map_level() > PreparedMemberNodeWalk::MAX_PATH_LEVEL
             || !pool.hosted_volume_read_layout_supported()
         { return Ok(HostedReadPreflight::Unsupported); }
+        // An admitted cold reader cannot repair the selected controls.
+        // Route only this pre-post condition to the guarded reader. A
+        // parked selector, missing key or failed proof never takes it.
+        if pool.hosted_selection_pending() {
+            return Ok(if pool.host_selector_busy() { HostedReadPreflight::BusyUnposted }
+                else { HostedReadPreflight::Unsupported });
+        }
         let chunk = (offset / VOLUME_CHUNK_SIZE) as u64;
         let within = offset % VOLUME_CHUNK_SIZE;
         let chunks = [Some(chunk), (within + len > VOLUME_CHUNK_SIZE).then_some(chunk + 1)]

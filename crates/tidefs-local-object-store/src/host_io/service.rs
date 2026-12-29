@@ -1292,21 +1292,13 @@ pub(super) mod relocate_tests {
         encode_integrity_trailer_v2, RecordHeader};
     use crate::ObjectKey;
 
-    fn endpoint() -> (HostIo, OwnedFd) {
-        let flags = SocketFlags::CLOEXEC | SocketFlags::NONBLOCK;
-        let (socket, peer) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, flags, None).unwrap();
-        let mut ports = std::array::from_fn(|_| Vec::new());
-        ports[Lane::Rebalance as usize].push(Port { socket, busy: AtomicBool::new(false),
-            next: AtomicU64::new(1), other: AtomicU64::new(0), members: AtomicU64::new(0) });
-        (HostIo::from_registration(Image::empty().unwrap(), 0, ports, WorkerBudget::new(Some(0)), Vec::new()), peer)
-    }
-
     /// Each row declares relocation-vs-read, member offset, and exact
     /// submitted bytes. A fault names the read step to refuse or damage.
     pub(crate) fn fixture(steps: Vec<(bool, u64, usize)>, short_at: Option<u64>, refuse_at: Option<u64>,
         damage: Option<(u64, File)>,
-    ) -> (HostIo, thread::JoinHandle<(u64, OwnedFd)>) {
-        let (host, peer) = endpoint();
+    ) -> (HostIo, thread::JoinHandle<(u64, TestPeers)>) {
+        let (host, mut peers) = endpoints();
+        let peer = peers[Lane::Rebalance as usize].take().unwrap();
         let worker = thread::spawn(move || {
             let timeout = Timespec { tv_sec: 10, tv_nsec: 0 };
             let mut bytes = 0;
@@ -1350,7 +1342,8 @@ pub(super) mod relocate_tests {
                 assert_eq!(terminal.work.bytes, charged as u64);
                 bytes += terminal.work.bytes;
             }
-            (bytes, peer)
+            peers[Lane::Rebalance as usize] = Some(peer);
+            (bytes, peers)
         });
         (host, worker)
     }
@@ -1377,7 +1370,8 @@ pub(super) mod relocate_tests {
 
     #[test]
     fn relocation_batch_keeps_one_port_through_two_sources_and_a_short_mate() {
-        let (host, peer) = endpoint();
+        let (host, mut peers) = endpoints();
+        let peer = peers[Lane::Rebalance as usize].take().unwrap();
         let member = tempfile::NamedTempFile::new().unwrap();
         let writer = member.as_file();
         writer.set_len(4096).unwrap();
@@ -1423,7 +1417,8 @@ pub(super) mod relocate_tests {
     fn relocation_seals_shape_short_and_exact_terminal() {
         assert_eq!(contract(1).unwrap()[9 + Lane::Rebalance as usize], 66);
         assert!(!Lane::Rebalance.allows(Op::Install) && !Lane::Write.allows(Op::Relocate));
-        let (host, peer) = endpoint();
+        let (host, mut peers) = endpoints();
+        let peer = peers[Lane::Rebalance as usize].take().unwrap();
         let member = tempfile::tempfile().unwrap();
         const AT: u64 = 512;
         member.set_len(4096).unwrap();
@@ -1469,15 +1464,6 @@ pub(super) mod relocate_tests {
 mod wide_read_tests {
     use super::*;
 
-    fn endpoint() -> (HostIo, OwnedFd) {
-        let flags = SocketFlags::CLOEXEC | SocketFlags::NONBLOCK;
-        let (socket, peer) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, flags, None).unwrap();
-        let mut ports = std::array::from_fn(|_| Vec::new());
-        ports[Lane::Read as usize].push(Port { socket, busy: AtomicBool::new(false),
-            next: AtomicU64::new(1), other: AtomicU64::new(0), members: AtomicU64::new(0) });
-        (HostIo::from_registration(Image::empty().unwrap(), 0, ports, WorkerBudget::new(Some(0)), Vec::new()), peer)
-    }
-
     #[test]
     fn larger_assembly_and_wide_read_are_distinct_read_only_grants() {
         assert_eq!(contract(1).unwrap()[9 + Lane::Read as usize], 178);
@@ -1516,7 +1502,8 @@ mod wide_read_tests {
     #[test]
     fn one_sparse_reply_owns_its_whole_grant_until_consumer_release() {
         use std::convert::Infallible;
-        let (host, peer) = endpoint();
+        let (host, mut peers) = endpoints();
+        let peer = peers[Lane::Read as usize].take().unwrap();
         let len = 2 * MAX_IMAGE;
         let first = host.reserve_read_result().unwrap();
         let pressure = host.reserve_read_scratch((20 << 20) - MAX_IMAGE as u64 + 1).unwrap();
@@ -1556,9 +1543,10 @@ mod wide_read_tests {
 
     #[test]
     fn wide_pair_keeps_one_debit_through_same_port_mate_and_bounded_window() {
-        let (host, peer) = endpoint();
+        let (host, mut peers) = endpoints();
+        let peer = peers[Lane::Read as usize].take().unwrap();
         let returning = host.reserve_read_result().unwrap();
-        let (other, _unused) = endpoint();
+        let (other, _unused) = endpoints();
         let other_returning = other.reserve_read_result().unwrap();
         assert!(host.reserve_wide_read(&other_returning).is_none());
         let wide = host.reserve_wide_read(&returning).unwrap();

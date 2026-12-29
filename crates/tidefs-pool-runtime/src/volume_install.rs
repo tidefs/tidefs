@@ -291,7 +291,7 @@ impl<'a> PreparedLocalVolumeFlush<'a> {
             if expired() { return Ok(HostVolumeTurn::Deferred(pack)); }
             pack.check_detached_flush_map(runtime)?;
             if !turn.guarded_publication_current() {
-                runtime.publication_requires_reopen = true;
+                runtime.pending_payload.fence();
                 return Err(PoolRuntimeError::PublicationRequiresReopen);
             }
             if standalone { pack.flush_standalone(runtime)?; }
@@ -352,7 +352,7 @@ impl<'a> PreparedLocalVolumeFlush<'a> {
         let posted = payment.post(runtime, &turn, mirror, deadline)?;
         let Some(job) = posted else {
             if turn.publication_host().is_none() || runtime.publication_requires_reopen() {
-                runtime.publication_requires_reopen = true;
+                runtime.pending_payload.fence();
                 return Err(PoolRuntimeError::PublicationRequiresReopen);
             }
             if !turn.belongs_to(host) || expired() {
@@ -360,7 +360,7 @@ impl<'a> PreparedLocalVolumeFlush<'a> {
                 return Ok(HostVolumeTurn::Deferred(self));
             }
             if !turn.guarded_publication_current() {
-                runtime.publication_requires_reopen = true;
+                runtime.pending_payload.fence();
                 return Err(PoolRuntimeError::PublicationRequiresReopen);
             }
             // No canonical custody transferred. Change only the physical
@@ -461,7 +461,7 @@ impl PendingVolumeInstall<'_> {
             InstallPhase::Selecting(_) | InstallPhase::Finished => return Err(stale()),
         };
         if body.waiting_on_selector() { return Ok(false); }
-        let Some(receipts) = runtime.pool.collect_host_graph(body)? else { return Ok(false); };
+        let Some(receipts) = runtime.collect_hosted_placements(body)? else { return Ok(false); };
         if receipts.len() != self.parent + 1 { return Err(stale()); }
         // Retain every original receipt, including the leaves. Returning
         // the lower turn here is what makes a later cut possible.
@@ -532,7 +532,7 @@ impl PendingVolumeInstall<'_> {
             return Ok(false);
         }
         if turn.publication_host().is_none() || runtime.publication_requires_reopen() {
-            runtime.publication_requires_reopen = true;
+            runtime.pending_payload.fence();
             return Err(PoolRuntimeError::PublicationRequiresReopen);
         }
         if !turn.belongs_to(&self.host) {
@@ -543,7 +543,7 @@ impl PendingVolumeInstall<'_> {
         }
         if deadline.is_some_and(|end| Instant::now() >= end) { return Ok(false); }
         if !turn.guarded_publication_current() {
-            runtime.publication_requires_reopen = true;
+            runtime.pending_payload.fence();
             return Err(PoolRuntimeError::PublicationRequiresReopen);
         }
         // No canonical custody was transferred. Retain the already paid
@@ -596,7 +596,7 @@ impl PendingVolumeInstall<'_> {
             InstallPhase::Paid(_) => true,
             InstallPhase::Installing(body) => match body.drain_volume() {
                 Ok(done) => done,
-                Err(error) if !body.volume_in_flight() && !self.host.lost() => {
+                Err(error) if !body.placement_outstanding() && !self.host.lost() => {
                     self.phase = InstallPhase::Finished;
                     return error.into();
                 }
@@ -619,7 +619,12 @@ impl PendingVolumeInstall<'_> {
 impl Drop for PendingVolumeInstall<'_> {
     fn drop(&mut self) {
         match &mut self.phase {
-            InstallPhase::Installing(body) => body.abort_volume(),
+            InstallPhase::Installing(body) => {
+                if body.placement_outstanding() {
+                    if let Some(grant) = &self.grant { grant.fence(); }
+                    body.abort_volume();
+                }
+            }
             InstallPhase::Selecting(checkpoint) => checkpoint.flight.abort(),
             // The protected check owns the physical exclusion and its loan.
             InstallPhase::Paid(_) | InstallPhase::Checking(_) | InstallPhase::Finished => (),

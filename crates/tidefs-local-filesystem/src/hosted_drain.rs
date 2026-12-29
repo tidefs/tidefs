@@ -584,7 +584,7 @@ impl Drain {
                     if !self.stamp.matches(&owner, &self.files) { return Err(Errno::EIO); }
                     let ticket = self.files.ticket(&owner.store, self.stamp.dataset).ok_or(Errno::EIO)?;
                     owner.owner.file_drain_ticket = Some(crate::FileDrainAccess::Materialize(ticket));
-                    let returned = owner.store.collect_file_placements(&mut group.body);
+                    let returned = owner.store.collect_hosted_placements(&mut group.body);
                     // A prefix keeps its own port until this terminal.
                     // A disjoint install may already have returned it.
                     if !matches!(&returned, Ok(None)) { self.files.place(None); }

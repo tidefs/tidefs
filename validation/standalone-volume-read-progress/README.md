@@ -5,6 +5,20 @@ Run this fixture as root in a disposable Linux 7.0 or newer guest with
 The scratch directory must be private and on an ordinary local filesystem.
 The fixture creates and removes only its own loop member and ublk devices.
 
+## Recover after a provider barrier error
+
+Use a new guest with a private `/run` and no TideFS owners. Run
+`python3 -IB run.py "$ctl" "$scratch" --cold-receipts provider-fault`.
+Only the fixture's provider gets the member fault. The first dirty FLUSH
+must be waiting on the checkpoint when the provider fails its barrier.
+Wait for retirement to stop. Require `EIO` on both FLUSH attempts and on
+the sibling's direct read and write, with the original owner, provider
+and both devices still present. Then kill the private provider. Both
+queues must exit without a signal to the owner. Reattach and verify the
+last synced bytes on both volumes. Write and flush a different sibling
+block, then attach both volumes again. Only the new write may appear.
+Appended but unselected bytes are not evidence of recovery.
+
 ## Hold the shared READ worker
 
 Use a new guest with at least four CPUs, a private `/run` with no

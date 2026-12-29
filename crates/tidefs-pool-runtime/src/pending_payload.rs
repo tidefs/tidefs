@@ -165,6 +165,8 @@ pub(super) struct VolumeSeal {
 
 #[cfg(target_os = "linux")]
 impl VolumeSeal {
+    pub(super) fn fence(&self) { self.slot.owner.fence(); }
+
     /// Sample the current root price under the same ledger lock as the
     /// ticket. Do not retain a stale price across another catalog turn.
     pub(super) fn payment(&self, runtime: &PoolRuntime, claim: &PayloadClaim) -> Result<(u64, u64)> {
@@ -274,22 +276,38 @@ impl Ledger {
 }
 
 #[derive(Debug)]
-pub(super) struct PendingPayload(
-    Mutex<Ledger>,
-    #[cfg(target_os = "linux")] std::sync::atomic::AtomicBool,
-);
+pub(super) struct PendingPayload {
+    ledger: Mutex<Ledger>,
+    // One import, one publication authority. A lost completion must be
+    // able to revoke it while a different attachment holds the owner.
+    fenced: std::sync::atomic::AtomicBool,
+}
+
 impl PendingPayload {
     pub(super) fn new(root_price: u64) -> Self {
-        Self(Mutex::new(Ledger { fixed: 0, roots: 0, staged: 0, replacing: 0, volumes: 0, rooted_volume_fixed: 0, root_price, frontier: 0, seals: [const { None }; SEALS],
-            #[cfg(target_os = "linux")]
-            drains: [const { None }; SEALS],
-            #[cfg(target_os = "linux")]
-            drain_serial: 0,
-        }), #[cfg(target_os = "linux")] std::sync::atomic::AtomicBool::new(false))
+        Self {
+            ledger: Mutex::new(Ledger {
+                fixed: 0, roots: 0, staged: 0, replacing: 0, volumes: 0, rooted_volume_fixed: 0,
+                root_price, frontier: 0, seals: [const { None }; SEALS],
+                #[cfg(target_os = "linux")]
+                drains: [const { None }; SEALS],
+                #[cfg(target_os = "linux")]
+                drain_serial: 0,
+            }),
+            fenced: std::sync::atomic::AtomicBool::new(false),
+        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Ledger> {
-        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.ledger.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(super) fn fence(&self) {
+        self.fenced.store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    pub(super) fn fenced(&self) -> bool {
+        self.fenced.load(std::sync::atomic::Ordering::Acquire)
     }
 
     pub(super) fn total(&self) -> u64 {
@@ -690,12 +708,36 @@ impl DrainEdit {
 
 /// Shared by the import's attachments. This is a handle to the actual
 /// funding ledger, not a snapshot of a receiver or a second set of locks.
-#[cfg(target_os = "linux")]
 #[derive(Clone)]
-pub struct FileDependencies(Arc<PendingPayload>);
+pub struct ImportDependencies(Arc<PendingPayload>);
+
+impl ImportDependencies {
+    pub fn fence(&self) {
+        self.0.fence();
+    }
+
+    pub fn fenced(&self) -> bool {
+        self.0.fenced()
+    }
+}
 
 #[cfg(target_os = "linux")]
-impl FileDependencies {
+impl ImportDependencies {
+    /// A loss reported by this import's provider closes admission even if
+    /// no collector currently owns the Pool. A healthy provider cannot
+    /// clear an earlier failure. No lock, I/O or wait on the owner.
+    pub fn provider_lost(&self, host: Option<&tidefs_local_object_store::host_io::HostIo>) -> bool {
+        if host.is_some_and(|host| host.lost()) {
+            if !self.fenced() { self.fence(); }
+            return true;
+        }
+        false
+    }
+
+    pub fn unavailable(&self, host: Option<&tidefs_local_object_store::host_io::HostIo>) -> bool {
+        self.provider_lost(host) || self.fenced()
+    }
+
     pub fn file_admission(&self, dataset: [u8; 16]) -> FileAdmission {
         let ledger = self.0.lock();
         let Some((slot, active)) = ledger.drains.iter().enumerate().find_map(|(slot, entry)| {
@@ -748,14 +790,6 @@ impl FileDependencies {
                 *slot = None;
             }
         }
-    }
-
-    pub fn fence(&self) {
-        self.0.1.store(true, std::sync::atomic::Ordering::Release);
-    }
-
-    pub fn fenced(&self) -> bool {
-        self.0.1.load(std::sync::atomic::Ordering::Acquire)
     }
 }
 
@@ -885,7 +919,7 @@ impl Drop for FileDrain {
         // The entire import is already unusable after a fence. Never
         // turn a lost provider or publisher into a retryable sync.
         if let Some(group) = self.publish_on_drop.filter(|_| {
-            !self.cut.import.1.load(std::sync::atomic::Ordering::Acquire)
+            !self.cut.import.fenced()
         }) {
             let abandoned = slot.as_mut().expect("live drain slot");
             abandoned.abandoned_group = Some(group);
@@ -896,12 +930,14 @@ impl Drop for FileDrain {
     }
 }
 
+impl PoolRuntime {
+    pub fn import_dependencies(&self) -> ImportDependencies {
+        ImportDependencies(Arc::clone(&self.pending_payload))
+    }
+}
+
 #[cfg(target_os = "linux")]
 impl PoolRuntime {
-    pub fn file_dependencies(&self) -> FileDependencies {
-        FileDependencies(Arc::clone(&self.pending_payload))
-    }
-
     /// Called by the semantic owner with exclusive admission held. It
     /// supplies its existing ordered, unique dirty keys before yielding.
     pub fn begin_file_drain<'a>(&self, dataset: [u8; 16], allow_tail_at: Option<u64>,
@@ -1340,7 +1376,7 @@ mod drain_custody_tests {
     #[test]
     fn cancelling_spent_drain_leaves_exact_debt_without_excluding_a_sibling() {
         let import = Arc::new(PendingPayload::new(0));
-        let deps = FileDependencies(Arc::clone(&import));
+        let deps = ImportDependencies(Arc::clone(&import));
         let dataset = [1; 16];
         import.lock().drains[0] = Some(Draining { dataset, ticket: 7, placement: None, tail: None, abandoned_group: None });
         let mut drain = FileDrain {

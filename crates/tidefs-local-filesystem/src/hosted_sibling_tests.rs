@@ -149,6 +149,11 @@ fn run_sibling_cut(case: SiblingCase) {
     };
     assert_eq!(a, b, "same local inode must not cause cross-dataset adoption");
 
+    // Match the mounted owner. Without its idle service even a short
+    // queue requires foreground work, which the sibling cut must refuse.
+    if !pressure {
+        root.borrow_mut().enable_idle_reclaim();
+    }
     let fence = File::create(dir.path().join("provider-claim")).unwrap();
     flock(&fence, FlockOperation::LockShared).unwrap();
     root.borrow().store.pool().admit_fixture_host(fence).unwrap();
@@ -489,7 +494,13 @@ fn run_sibling_cut(case: SiblingCase) {
         // The same mounted cut below must now succeed without making A
         // restart or submitting the already accepted B data again.
     }
-    let Some(HostedStep::Pending(mut sync)) = root.post_before_install(b, None, &mut crate::hosted_sync::ProjectionRetry::default()).unwrap() else { panic!("sealed B did not take sibling cut"); };
+    let mut retry = crate::hosted_sync::ProjectionRetry::default();
+    let mut sync = match root.post_before_install(b, None, &mut retry).unwrap() {
+        Some(HostedStep::Pending(sync)) => sync,
+        Some(HostedStep::Busy) => panic!("B lost its turn to a busy owner or provider"),
+        Some(HostedStep::Complete) => panic!("B acknowledged without publishing the sealed checkpoint"),
+        None => panic!("sealed B declined the sibling cut"),
+    };
     assert!(host.transactions().checkpoint_active() && host.transactions().installing() && sync.selecting());
     assert!(host.transactions().try_checkpoint().is_none());
 
@@ -545,8 +556,11 @@ fn run_sibling_cut(case: SiblingCase) {
 
             assert!(sync.collect().is_err(), "late readback must not acknowledge B");
             assert_eq!(activity("barrier").3, barriers + 2);
+            assert!(root.hosted_import_fenced() && child.hosted_import_fenced());
             let selected_b = {
                 let owner = root.borrow();
+                assert!(child.try_borrow_volume().is_err(), "a busy owner cannot hide the fence");
+                assert!(!root.quiesce_fenced_import(), "notify after the collector releases the owner");
                 assert_eq!(owner.store.generation(), old_generation + 1, "fault must be after the canonical join");
                 assert_ne!(owner.store.dataset_root(DatasetId::from_bytes(ROOT_DATASET_ID)), Some(old_b));
                 assert_eq!(owner.store.dataset_root(child_id), Some(old_a));
@@ -554,6 +568,8 @@ fn run_sibling_cut(case: SiblingCase) {
                 assert!(owner.mutation_requires_reopen() && owner.store.publication_requires_reopen());
                 owner.store.dataset_root(DatasetId::from_bytes(ROOT_DATASET_ID)).unwrap()
             };
+            assert!(root.quiesce_fenced_import());
+            assert!(root.service_host_body_pressure().is_err());
             {
                 let mut owner = child.borrow_mut();
                 assert_eq!(owner.mounted_dataset_id(), *child_id.as_bytes());

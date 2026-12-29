@@ -232,6 +232,23 @@ impl Selection {
                 }
             }
         });
+        Self::from_copies(id, copies, read_error, path)
+    }
+
+    /// Recovery can choose from surviving copies. A live repair must
+    /// observe every slot and find the same choice and repair roster.
+    #[cfg(target_os = "linux")]
+    pub(super) fn verify_repair_choice(self, file: &File, path: &Path) -> Result<()> {
+        let copies = read_receipt_copies(file, path)?.map(|bytes| Choice::decode(bytes, self.id));
+        if Self::from_copies(self.id, copies, None, path)? != self {
+            return Err(invalid(CHECKPOINT_RECEIPT_SELECTION_CHANGED));
+        }
+        Ok(())
+    }
+
+    fn from_copies(id: BlockStoreIdentity, copies: [Option<Choice>; OFFSETS.len()],
+        read_error: Option<std::io::Error>, path: &Path,
+    ) -> Result<Self> {
         let choice = select(&copies).copied().map_err(|error| match error {
             ChoiceError::Missing => match read_error {
                 Some(source) => io_error("read raw receipt selector", path, source),

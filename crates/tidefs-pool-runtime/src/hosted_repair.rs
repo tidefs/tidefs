@@ -61,12 +61,12 @@ impl PoolRuntime {
         if !exact || !self.quiescent_for_repair() || self.generation() != reserved.generation
             || self.root.file_reservations.total != 0
         {
-            self.publication_requires_reopen = true;
+            self.pending_payload.fence();
             return Err(reserved.work.abandon());
         }
         let result = self.pool.join_mounted_repair(reserved.work);
         self.publisher = Publisher::Idle;
-        if self.pool.mutation_requires_reopen() { self.publication_requires_reopen = true; }
+        if self.pool.mutation_requires_reopen() { self.pending_payload.fence(); }
         result
     }
 }

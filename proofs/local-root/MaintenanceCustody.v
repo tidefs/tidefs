@@ -144,3 +144,40 @@ Proof. reflexivity. Qed.
 Lemma terminal_needs_readback original : select Done original false = false.
 Proof. destruct original; reflexivity. Qed.
 End RepackDestination.
+
+(* Refill and relocation can both reuse a header that still belongs to
+   the old inventory. A first selector alone can change crash recovery but
+   is insufficient to make the old record expendable. *)
+Module WindowHandoff.
+Inductive Header := Zero | Foreign | Successor.
+Inductive Choice := Original | First | Both.
+Definition permitted h := match h with Successor => false | _ => true end.
+Definition recovery h c :=
+  match c with Original => false | _ => permitted h end.
+Definition clear h c :=
+  match h, c with Foreign, Both => true | _, _ => false end.
+Definition expose h c selectors receipt zero current :=
+  match c with
+  | Both => permitted h && selectors && receipt && zero && current
+  | _ => false
+  end.
+Lemma clear_requires_pair h c : clear h c = true ->
+  h = Foreign /\ c = Both /\ recovery h c = true.
+Proof. destruct h, c; simpl; intuition discriminate. Qed.
+Lemma first_retains_bytes h : clear h First = false /\ recovery h First = permitted h.
+Proof. destruct h; auto. Qed.
+Lemma no_exposure_without_verified_pair h c s r z l :
+  expose h c s r z l = true ->
+  c = Both /\ h <> Successor /\ s = true /\ r = true /\ z = true /\ l = true.
+Proof.
+  destruct c; simpl; try discriminate. rewrite !andb_true_iff.
+  destruct h; simpl; intuition discriminate.
+Qed.
+Lemma no_stop_over_successor c s r z l :
+  clear Successor c = false /\ expose Successor c s r z l = false.
+Proof. destruct c; auto. Qed.
+End WindowHandoff.
+Print Assumptions WindowHandoff.clear_requires_pair.
+Print Assumptions WindowHandoff.first_retains_bytes.
+Print Assumptions WindowHandoff.no_exposure_without_verified_pair.
+Print Assumptions WindowHandoff.no_stop_over_successor.

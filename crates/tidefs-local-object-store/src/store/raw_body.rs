@@ -235,14 +235,6 @@ impl RawBodyRefill {
         // this offset to reject a subsequently completed or extended frame.
         Ok(true)
     }
-
-    fn verify_stop(file: &File, path: &Path, at: u64) -> Result<()> {
-        let mut bytes = [0xff; RECORD_HEADER_LEN];
-        RawPositionedIo::SingleAttempt.read_at(file, &mut bytes, at)
-            .map_err(|error| io_error("verify retaining refill stop", path, error))?;
-        if bytes != [0; RECORD_HEADER_LEN] { return Err(invalid(RAW_TAIL_TERMINATOR_CHANGED)); }
-        Ok(())
-    }
 }
 
 /// A fold only rebinds the base; there is no omission or relocation list.
@@ -278,7 +270,7 @@ impl RetainedBase<'_> {
         let replay_limit = if interrupted || self.active.has_empty_checkpoint(self.frontier.0) {
             self.limit
         } else {
-            RawBodyRefill::verify_stop(file, path, self.frontier.0)?;
+            raw_span::verify_stop(file, path, self.frontier.0)?;
             self.frontier.0
         };
         let payload = {
@@ -298,44 +290,14 @@ impl RetainedBase<'_> {
         if !current() { return Err(invalid("retaining refill lost its predecessor before staging")); }
         transition.stage(file, path, once)?;
         once.sync_data(file).map_err(|error| io_error("refill detached raw inventory", path, error))?;
-        // A crash after the first selector exposes this exact header to
-        // both userspace and native replay. Reject an apparent successor
-        // record *before* selecting; the old window may still need those
-        // bytes, so clearing them early is not an alternative.
-        let mut observed = [0; RECORD_HEADER_LEN];
-        once.read_at(file, &mut observed, transition.next.start)
-            .map_err(|error| io_error("observe retaining refill stop", path, error))?;
-        if crate::record_wire::observed_window_epoch(&observed) == transition.next.epoch() {
-            return Err(invalid("retaining refill found a preexisting successor record"));
+        match transition.publish_hosted_base(file, path, self.receipt, readback, &current) {
+            Ok(next) => Ok(Some(next)),
+            Err(super::host_repack::InventoryReadFailure::Fatal(error)) => Err(error),
+            Err(super::host_repack::InventoryReadFailure::Deferred) => {
+                super::host_repack::confirm_inventory_predecessor(file, path, self.active, self.receipt, &current)?;
+                Ok(None)
+            }
         }
-        // Sample after the complete inventory readback. Once we issue the
-        // first choice, the original owner still owes the mate and stop;
-        // the live join will refuse a revoked ticket.
-        let authorized = || {
-            self.receipt.verify_checkpoint_predecessor(file, path)?;
-            if !current() { return Err(invalid("retaining refill lost its selector turn")); }
-            Ok(())
-        };
-        let next = match readback {
-            Some(returns) => match transition.publish_hosted_base(file, path, returns, &current, authorized) {
-                Ok(next) => next,
-                Err(super::host_repack::InventoryReadFailure::Fatal(error)) => return Err(error),
-                Err(super::host_repack::InventoryReadFailure::Deferred) => {
-                    super::host_repack::confirm_inventory_predecessor(file, path, self.active, self.receipt, &current)?;
-                    return Ok(None);
-                }
-            },
-            None => transition.publish_checked(file, path, once, authorized)?,
-        };
-        if observed != [0; RECORD_HEADER_LEN] {
-            once.write_at(file, &[0; RECORD_HEADER_LEN], next.start)
-                .map_err(|error| io_error("initialize retaining refill stop", path, error))?;
-            once.sync_data(file).map_err(|error| io_error("sync retaining refill stop", path, error))?;
-        }
-        next.verify_settled_selectors(file, path)?;
-        self.receipt.verify_checkpoint_predecessor(file, path)?;
-        RawBodyRefill::verify_stop(file, path, next.start)?;
-        Ok(Some(next))
     }
 }
 
@@ -1016,12 +978,10 @@ impl LocalObjectStore {
     }
 
     fn install_retained_base(&mut self, next: raw_span::Active, births: Range<u64>, runway: Range<u64>) {
-        self.current_offset = next.start;
-        self.raw_span = Some(next);
+        self.adopt_hosted_window(next);
         self.next_sequence = births.end;
         self.raw_bodies.births = births;
         self.install_hosted_runway(runway);
-        self.hosted_empty_stop = Some(super::host_checkpoint::EmptyStop::for_span(next));
     }
 
     fn install_hosted_runway(&mut self, range: Range<u64>) {
@@ -1253,9 +1213,7 @@ impl LocalObjectStore {
             }
             _ => return Err(invalid("retaining refill has no terminal outcome")),
         };
-        next.verify_settled_selectors(&self.current_file, &self.root)?;
-        job.receipt.verify_checkpoint_predecessor(&self.current_file, &self.root)?;
-        RawBodyRefill::verify_stop(&self.current_file, &self.root, next.start)?;
+        next.verify_hosted_window(&self.current_file, &self.root, job.receipt)?;
         self.install_retained_base(next, job.frontier.1..job.next_birth, runway);
         job.joined = true;
         job.owner.release(PhysicalDuty::Retain);

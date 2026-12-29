@@ -1202,13 +1202,11 @@ fn handle_attach(
             {
                 #[cfg(target_os = "linux")]
                 if host.is_some_and(standalone_host_disconnected) {
-                    // Share the installer/reader's loss fence with the
-                    // control endpoint. Do not consume a provider reply.
+                    // Close admission before waking the queue. Do not
+                    // consume a reply or wait for the owner to do so.
+                    let _ = runtime.ensure_provider_live();
                     shutdown_for_host.store(true, std::sync::atomic::Ordering::Release);
                     if let Some(waker) = host_waker.as_ref() { waker.notify(); }
-                    // A queued request may be waiting for this shutdown.
-                    // The next owner guard will mirror sticky provider loss.
-                    drop(runtime.try_lock());
                     break;
                 }
                 if !retirement_enabled { continue; }
@@ -1223,10 +1221,9 @@ fn handle_attach(
                         }
                         Err((error, _)) => {
                             tidefs_diagnostic_output::message(format_args!("standalone Pool retirement stopped: {error}"));
-                            if matches!(error,
-                                tidefs_pool_runtime::PoolRuntimeError::PublicationRequiresReopen
-                                | tidefs_pool_runtime::PoolRuntimeError::PublicationOutcomeUncertain(_))
-                            {
+                            // A failed publication stops service, not the
+                            // control endpoint. Continue watching the host.
+                            if runtime.control_failed() {
                                 shutdown_for_host.store(true, std::sync::atomic::Ordering::Release);
                                 if let Some(waker) = host_waker.as_ref() { waker.notify(); }
                                 break;

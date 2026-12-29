@@ -73,6 +73,59 @@ impl Fixture {
     }
 }
 
+#[test]
+fn serving_claim_restores_only_the_imported_choice() {
+    use crate::store::{RAW_RECEIPT_SELECTOR_LEN, RAW_RECEIPT_SELECTOR_OFFSETS};
+    for copies in [1, 2] {
+        let (fixture, pool) = Fixture::with_members(copies);
+        let import = || Pool::open(fixture.config.clone(), fixture.properties.clone(), &fixture.options).unwrap();
+        let admit = |p: &Pool| p.admit_fixture_host(File::create(fixture.dir.path().join("claim")).unwrap()).unwrap();
+        let file = fixture.member();
+        let slots = || RAW_RECEIPT_SELECTOR_OFFSETS.map(|offset| {
+            let mut slot = [0; RAW_RECEIPT_SELECTOR_LEN];
+            file.read_exact_at(&mut slot, offset).unwrap();
+            slot
+        });
+        let good = slots();
+        assert!(good.iter().all(|s| *s == good[0]));
+        drop(pool);
+        let damage = |idx: usize| {
+            file.write_all_at(&[good[idx][0] ^ 1], RAW_RECEIPT_SELECTOR_OFFSETS[idx]).unwrap();
+            file.sync_data().unwrap();
+        };
+        damage(2);
+        let torn = slots();
+        {
+            let mut reader = fixture.reopen().unwrap();
+            admit(&reader);
+            reader.prepare_serving_claim(false).unwrap();
+            assert!(reader.hosted_selection_pending());
+            assert!(reader.hosted_member_source().unwrap().is_none());
+            assert_eq!(slots(), torn);
+        }
+        let mut writer = import();
+        let birth = writer.raw_canonical_birth();
+        assert!(writer.prepare_serving_claim(true).is_err());
+        assert_eq!(slots(), torn);
+        admit(&writer);
+        writer.prepare_serving_claim(false).unwrap();
+        assert_eq!(slots(), torn);
+        writer.prepare_serving_claim(true).unwrap();
+        assert!(!writer.hosted_selection_pending());
+        assert_eq!(slots(), good);
+        assert_eq!(writer.raw_canonical_birth(), birth);
+        drop(writer);
+        damage(2);
+        let mut writer = import();
+        admit(&writer);
+        damage(0);
+        let changed = slots();
+        assert!(writer.prepare_serving_claim(true).is_err());
+        assert!(writer.mutation_requires_reopen());
+        assert_eq!(slots(), changed, "startup repaired a different cut");
+    }
+}
+
 fn await_worker(handle: &PendingHostBody) {
     await_completion(handle.readiness());
 }
@@ -129,7 +182,7 @@ fn mirror_prefix_cancels_only_a_proved_first_leg_refusal() {
         }
         await_worker(&body);
         let error = pool.collect_host_body(&mut body).unwrap_err();
-        assert!(!body.volume_in_flight());
+        assert!(!body.placement_outstanding());
         assert_eq!(pool.mutation_requires_reopen(), !clean);
         assert_eq!(pool.raw_member_next_records(), before);
         assert_eq!(pool.next_placement_receipt_generation, receipt_generation + 1);

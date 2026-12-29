@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+import concurrent.futures as futures
 import errno
 import fcntl
 import hashlib
+import json
+import multiprocessing
 import os
 import signal
 import subprocess
@@ -69,6 +72,11 @@ if kind == 'rewrite':
     sync(root, os.O_RDONLY | os.O_DIRECTORY)
     os.kill(int(owner[0]), signal.SIGKILL)
 elif kind == 'write':
+    if stage in {'barrier', 'tail'}:
+        # A status subprocess forked later would close another copy of
+        # each descriptor on exec and generate its own FUSE FLUSH.
+        sampler = futures.ProcessPoolExecutor(1, mp_context=multiprocessing.get_context('fork'))
+        sampler.submit(os.getpid).result(timeout=3)
     guard, fault, nxt = (root/name for name in ('guard', 'fault', 'next'))
     guard.write_bytes(contents['guard'])
     sync(guard)
@@ -126,6 +134,21 @@ elif kind == 'write':
         sync(nxt)
         sync(root, os.O_RDONLY | os.O_DIRECTORY)
     else:
+        # Get behind the manager, not just the close reply. A failed
+        # checkpoint must not become an accidental unmount on its next tick.
+        log = Path(owner[1]) / 'fault.log'
+        until = time.monotonic() + 5
+        while 'Pool requires reopen; hosted maintenance stopped' not in log.read_text():
+            assert time.monotonic() < until, log.read_text()[-1024:]
+            time.sleep(.01)
+        command = [owner[2], 'pool', 'status', owner[3], '--json']
+        report = json.loads(sampler.submit(subprocess.check_output, command, timeout=3).result(timeout=4))
+        sampler.shutdown()
+        assert report['access'] == 'ReopenRequired', report['access']
+        assert report['pid'] == int(owner[0]) and report['mountpoint'] == mount
+        service = report['host_io']
+        assert service['provider_pid'] == int(owner[4]) and not service['lost'], service
+        print('same owner and provider report recovery required after maintenance stopped', flush=True)
         expect_eio('read failed file', fault.read_bytes)
         expect_eio('file fsync before reopen', lambda: os.fsync(guard_fd))
         expect_eio('directory fsync before reopen', lambda: os.fsync(dir_fd))

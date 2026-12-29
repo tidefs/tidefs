@@ -483,6 +483,42 @@ impl Media {
 }
 
 #[test]
+fn hosted_inventory_checks_the_stop_before_and_after_selection() {
+    use super::raw_receipt_selection::Selection;
+    for (same_epoch, authorized) in [(true, true), (false, false), (false, true)] {
+        let media = Media::new();
+        let (file, path) = (&media.file, media.path.as_path());
+        Selection::initialize(file, path, media.id).unwrap();
+        let receipt = Selection::recover(file, path, media.id).unwrap();
+        let start = 6 << 20;
+        let payload = raw_inventory::Layout::for_member(LIMIT).header(NEXT, 0).to_vec();
+        let transition = media.active.checkpoint_transition(5 << 20, start..(8 << 20), payload, LIMIT).unwrap();
+        let next = transition.next;
+        let mut stale = [0x6a; RECORD_HEADER_LEN];
+        if same_epoch {
+            // Even a torn header naming the proposed epoch is unsafe.
+            stale[88..96].copy_from_slice(&next.epoch().to_le_bytes());
+        }
+        file.write_all_at(&stale, start).unwrap();
+        transition.stage(file, path, RawPositionedIo::SingleAttempt).unwrap();
+        file.sync_data().unwrap();
+        let result = transition.publish_hosted_base(file, path, receipt, None, &|| {
+            let mut observed = [0; RECORD_HEADER_LEN];
+            file.read_exact_at(&mut observed, start).unwrap();
+            assert_eq!(observed, stale, "predecessor bytes changed before selection");
+            authorized
+        });
+        let success = authorized && !same_epoch;
+        assert_eq!(result.is_ok(), success);
+        let (cold, _, _) = raw_span::Active::recover(file, path, media.id, LIMIT).unwrap();
+        assert_eq!(cold.selector(), if success { next } else { media.active }.selector());
+        let mut observed = [0xff; RECORD_HEADER_LEN];
+        file.read_exact_at(&mut observed, start).unwrap();
+        assert_eq!(observed, if success { [0; RECORD_HEADER_LEN] } else { stale });
+    }
+}
+
+#[test]
 fn unselected_bytes_are_ignored_and_a_split_chooses_whole_exact_pairs() {
     let mut media = Media::new();
     let (meta, expected) = media.pair(2, 8 << 20, b"detached body");

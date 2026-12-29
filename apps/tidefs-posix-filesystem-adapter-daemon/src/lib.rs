@@ -2937,11 +2937,11 @@ fn run_existing_mount(
     #[cfg(target_os = "linux")]
     let mut next_reprice = std::time::Instant::now();
     #[cfg(target_os = "linux")]
-    let disconnected = || shared_pool_owner.host_io().is_some_and(|host| host.lost());
+    let fenced = || shared_pool_owner.hosted_import_fenced();
     #[cfg(not(target_os = "linux"))]
-    let disconnected = || false;
+    let fenced = || false;
     #[cfg(target_os = "linux")]
-    let pressure = || shared_pool_owner.host_io().is_some_and(|host| !host.lost() && host.transactions().refill_notified());
+    let pressure = || !fenced() && shared_pool_owner.host_io().is_some_and(|host| host.transactions().refill_notified());
     #[cfg(not(target_os = "linux"))]
     let pressure = || false;
     let wait_for_tick = |millis, limit: std::time::Duration| {
@@ -2968,10 +2968,8 @@ fn run_existing_mount(
         // export request. Stop all maintenance but keep the owner and its
         // control socket alive so it can report the loss and serve teardown.
         #[cfg(target_os = "linux")]
-        if disconnected() { refill_watch.take(); }
-        #[cfg(target_os = "linux")]
         let tick_limit = if let Some(watch) = &refill_watch {
-            if pressure() || std::time::Instant::now() >= next_reprice {
+            if !fenced() && (pressure() || std::time::Instant::now() >= next_reprice) {
                 watch.retry_deferred();
                 let delay = match shared_pool_owner.service_host_body_pressure() {
                     Ok(true) => 500,
@@ -2982,11 +2980,9 @@ fn run_existing_mount(
                             25
                         }
                     }
-                    Err(_) if disconnected() => 500,
                     Err(error) => {
-                        eprintln!("hosted placement refill failed; stopping Pool owner: {error}");
-                        shutdown.store(true, Ordering::Release);
-                        break;
+                        eprintln!("hosted placement service fenced the Pool: {error}");
+                        500
                     }
                 };
                 next_reprice = std::time::Instant::now() + std::time::Duration::from_millis(delay);
@@ -2997,8 +2993,14 @@ fn run_existing_mount(
         let tick_limit = std::time::Duration::MAX;
         // An older posted operation must finish to give us this turn.
         // Do not schedule more maintenance or skip carrier health polls.
-        if disconnected() {
-            wait_for_tick(500, tick_limit);
+        if fenced() {
+            #[cfg(target_os = "linux")]
+            if refill_watch.is_some() && shared_pool_owner.quiesce_fenced_import() {
+                refill_watch.take();
+                eprintln!("Pool requires reopen; hosted maintenance stopped");
+            }
+            // A past refill deadline cannot keep a fenced owner spinning.
+            wait_for_tick(500, std::time::Duration::MAX);
         } else if pressure() {
             std::thread::park_timeout(std::time::Duration::from_millis(1));
         } else {

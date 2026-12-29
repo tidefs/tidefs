@@ -168,13 +168,14 @@ impl PendingHostBody {
 
     pub(super) fn volume_host(&self) -> &HostIo { &self.host }
 
-    /// A mounted singleton can keep its dirty version only when this
-    /// precise prefix is subsequently cancelled with no bytes written.
-    pub fn singleton_prefix(&self) -> bool {
-        self.posted.as_ref().is_some_and(|job| matches!(job.placement, Placement::Prefix(_)))
+    /// A terminal refusal may leave a private volume install unselected
+    /// or a singleton file prefix untouched. A mirrored file writeback
+    /// instead owes its accepted cut even if the first leg refused.
+    pub fn permits_unpublished_refusal(&self) -> bool {
+        self.private_volume || self.posted.as_ref().is_some_and(|job| matches!(job.placement, Placement::Prefix(_)))
     }
 
-    pub fn volume_in_flight(&self) -> bool { self.posted.is_some() }
+    pub fn placement_outstanding(&self) -> bool { self.posted.is_some() }
 
     pub fn abort_volume(&mut self) {
         if self.posted.is_some() {

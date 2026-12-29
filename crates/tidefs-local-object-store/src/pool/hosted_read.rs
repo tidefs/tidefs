@@ -28,6 +28,7 @@ impl Pool {
     /// Capture the ordinary raw roster, not authority to recover a missing
     /// member or to read a replica under a different protection policy.
     pub fn hosted_member_source(&self) -> Result<Option<DetachedMemberSource>> {
+        if self.hosted_selection_pending() { return Ok(None); }
         if self.expected_device_count == 1 {
             let [device] = self.devices.as_slice() else { return Ok(None); };
             if self.host_selector_busy() && !device.store().hosted_read_slots_available() { return Ok(None); }

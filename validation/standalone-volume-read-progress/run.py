@@ -478,12 +478,60 @@ def check_warmed_mapping(member, disk, at, leaf, pair_boundary=None, full_hole=N
         print('warm populated and sparse reads refused damaged map; restored bytes exact', flush=True)
 
 
-class HostedPayload:
+def check_fenced_sibling(path):
+    # Use one open descriptor for both requests. Disappearance of the
+    # device or failing to open the node does not count as an I/O refusal.
+    fd = os.open(path, os.O_RDWR | os.O_DIRECT | os.O_CLOEXEC)
+    try:
+        with mmap.mmap(-1, BLOCK) as buf:
+            for call in (os.preadv, os.pwritev):
+                buf[:] = payload('refuse-sibling')[:BLOCK]
+                try:
+                    call(fd, [buf], ALLOCATION)
+                except OSError as error:
+                    assert error.errno == errno.EIO, (call, error)
+                else:
+                    raise AssertionError(f'{call} served on a fenced sibling')
+    finally:
+        os.close(fd)
+
+
+class PrivateProvider:
+    def __init__(self, cli, env, cpus=None):
+        if os.path.lexists('/run/tidefs'):
+            raise RuntimeError('use a fresh private /run with no TideFS owners')
+        if cpus is None:
+            self.provider = sp.Popen(['tidefs-io'], executable=cli, stdin=sp.DEVNULL, env=env)
+        else:
+            stub = ('import os,sys; os.sched_setaffinity(0,set(map(int,sys.argv[2:]))); '
+                    'os.execve(sys.argv[1],["tidefs-io"],{})')
+            self.provider = sp.Popen([sys.executable, '-IBc', stub, cli, *map(str, cpus)],
+                                     stdin=sp.DEVNULL, env=env)
+
+    def ready(self, cli):
+        pid = self.provider.pid
+        until = time.monotonic() + 8
+        while time.monotonic() < until:
+            assert self.provider.poll() is None, 'private provider exited'
+            if (Path('/run/tidefs/host-io/register').is_socket() and Path(f'/proc/{pid}/exe').samefile(cli)
+                    and self.workers_ready(pid)):
+                return
+            time.sleep(.025)
+        raise AssertionError('private provider not ready')
+
+    def workers_ready(self, pid):
+        return True
+
+    def close(self):
+        if self.provider.poll() is None:
+            self.provider.terminate()
+            self.provider.wait(timeout=10)
+
+
+class HostedPayload(PrivateProvider):
     """Stop the test's own READ lane on a loop member, never a shared host."""
 
     def __init__(self, cli, row, env):
-        if os.path.lexists('/run/tidefs'):
-            raise RuntimeError('use a fresh private /run with no TideFS owners')
         self.gate = row / 'lane-gate'
         self.trace = None
         self.workers = []
@@ -495,23 +543,12 @@ class HostedPayload:
         cpus = sorted(os.sched_getaffinity(0))[:4]
         if len(cpus) != 4:
             raise RuntimeError('four guest CPUs required for two READ workers')
-        stub = ('import os,sys; os.sched_setaffinity(0,set(map(int,sys.argv[2:]))); '
-                'os.execve(sys.argv[1],["tidefs-io"],{})')
-        self.provider = sp.Popen([sys.executable, '-IBc', stub, cli, *map(str, cpus)],
-                                 stdin=sp.DEVNULL, env=env)
+        super().__init__(cli, env, cpus)
 
-    def ready(self, cli):
-        pid = self.provider.pid
-        until = time.monotonic() + 8
-        while time.monotonic() < until:
-            assert self.provider.poll() is None, 'private provider exited'
-            if Path('/run/tidefs/host-io/register').is_socket() and Path(f'/proc/{pid}/exe').samefile(cli):
-                self.workers = [t.name for t in Path(f'/proc/{pid}/task').iterdir()
-                                if (t / 'comm').read_text().strip() == 'tidefs-Read']
-                if len(self.workers) == 2:
-                    return
-            time.sleep(.025)
-        raise AssertionError('missing two READ workers on private provider')
+    def workers_ready(self, pid):
+        self.workers = [t.name for t in Path(f'/proc/{pid}/task').iterdir()
+                        if (t / 'comm').read_text().strip() == 'tidefs-Read']
+        return len(self.workers) == 2
 
     def line(self):
         assert select([self.trace.stdout], [], [], 10)[0], 'READ lane gate timeout'
@@ -538,9 +575,7 @@ class HostedPayload:
     def close(self):
         if self.trace is not None and self.trace.poll() is None:
             self.trace.communicate(input=b'R', timeout=10)
-        if self.provider.poll() is None:
-            self.provider.terminate()
-            self.provider.wait(timeout=10)
+        super().close()
 
 
 def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode, hold_payload_assembly, hold_serial_pack, short_flush_map, wide_flush_map, expected_generations, pack_during_sync, encode_during_sync, overflow_during_sync, serial_credit, credit_miss_pack, late_serial, pair_in_flight, early_follower, expired_turn, packed_pair_owner, staged_receipt, cross_leaf_receipt, same_leaf_receipt, interior_read, cross_leaf_map, absent_neighbor, mapped_padding, bottom_flush_width, short_map_occupied, first_follower_during_sync, pair_refused_reads, pair_refused_leader, disjoint_pair_read, short_mirror_map, terminal_hole, late_clean_flush, reserved_history_fault, foreground_history_fault, cold_pair, lone_ready, hosted_payload=False):
@@ -621,11 +656,12 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         assert result.returncode == 0, (args, result.stderr, result.stdout)
         return result
 
-    def attachments():
-        result = ctl("pool", "status", pool, "--json")
-        if result.returncode != 0:
-            return {}
-        status = json.loads(result.stdout)
+    def attachments(status=None):
+        if status is None:
+            result = ctl("pool", "status", pool, "--json")
+            if result.returncode != 0:
+                return {}
+            status = json.loads(result.stdout)
         return {
             attachment["volume"]: Path(attachment["device"])
             for attachment in status.get("block_attachments", [])
@@ -670,9 +706,10 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             devices = wait_attached((owner, *peers), volumes[:1 + len(peers)])
         return devices
 
-    def stop(devices, status=0):
+    def stop(devices, status=0, *, request=True):
         nonlocal owner, peers
-        owner.send_signal(signal.SIGTERM)
+        if request:
+            owner.send_signal(signal.SIGTERM)
         for peer in peers:
             assert peer.wait(timeout=60) == status
         assert owner.wait(timeout=60) == status
@@ -718,6 +755,16 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 "losetup", "--find", "--show", path,
             ], text=True, timeout=10).strip())
         member = members[0]
+        provider_fault = cold_receipts == 'provider-fault'
+        if provider_fault:
+            # Instrument only the disposable provider. The CLI, import
+            # owner and both kernel queues run without an interposer.
+            hosted = PrivateProvider(cli, dict(
+                LD_PRELOAD=str(interposer), TIDEFS_TEST_STALL_MEMBER=member,
+                TIDEFS_TEST_STALL_ARM=str(arm), TIDEFS_TEST_STALL_READY=str(held),
+                TIDEFS_TEST_STALL_RELEASE=str(release), TIDEFS_TEST_STALL_FAIL_SYNC='1',
+                TIDEFS_TEST_COLD_SYNC_LOG=str(row / 'member-syncs')))
+            hosted.ready(cli)
         sp.run(["udevadm", "settle", "--timeout=10"], check=True, timeout=12)
         redundancy = ['--redundancy', 'replicated=2'] if pair_mirror else []
         # udev can briefly hold either newly assigned loop node. The pool
@@ -965,7 +1012,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
 
         if cold_receipts:
             count = row / 'member-syncs'
-            fault = cold_receipts in ('fault', 'fault-right')
+            fault = provider_fault or cold_receipts in ('fault', 'fault-right')
             del probed_env['TIDEFS_TEST_STALL_READ']
             probed_env['TIDEFS_TEST_COLD_SYNC_LOG'] = str(count)
             if cold_receipts in ('count-right', 'fault-right'):
@@ -974,7 +1021,29 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 probed_env['TIDEFS_TEST_STALL_FAIL_SYNC'] = '1'
             else:
                 del probed_env['TIDEFS_TEST_STALL_RELEASE']
-            devices = attach(probed_env, 'probe')
+            devices = attach(env if provider_fault else probed_env, 'probe')
+
+            def live(access):
+                # The control endpoint can explicitly defer a snapshot
+                # during an owner turn. Never accept a different owner or
+                # retry a returned snapshot with the wrong state.
+                until = time.monotonic() + 5
+                while True:
+                    result = ctl('pool', 'status', pool, '--json')
+                    status = json.loads(result.stdout)
+                    if result.returncode == 0:
+                        break
+                    assert status.get('kind') == 'owner_busy' and time.monotonic() < until, status
+                    assert owner.poll() is None
+                    time.sleep(.025)
+                assert status['pid'] == owner.pid and status['access'] == access, status
+                assert hosted.provider.poll() is None and all(p.poll() is None for p in peers)
+                assert status['host_io']['provider_pid'] == hosted.provider.pid
+                assert not status['host_io']['lost'] and attachments(status) == devices
+                return status['host_io']
+
+            if provider_fault:
+                initial = live('ReadWrite')['lanes']['barrier']['terminal']
             mode = 'flush-fenced' if fault else 'flush'
             first = start_actor('primary', devices['primary'], 1, mode=mode)
             before = [max(pool_root_generations(path)) for path in images]
@@ -984,7 +1053,12 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 deadline = time.monotonic() + 5
                 while not held.exists() and time.monotonic() < deadline:
                     time.sleep(.01)
-                assert held.exists(), 'first reservation sync did not run'
+                if provider_fault and not held.exists():
+                    current = live('ReadWrite')['lanes']['barrier']['terminal']
+                    raise AssertionError(f'provider missed FLUSH: barrier terminals {initial} -> {current}')
+                assert held.exists(), 'first member sync did not run'
+                if provider_fault:
+                    assert live('ReadWrite')['selecting'], 'not the checkpoint barrier'
                 assert not select([first.stdout], [], [], .10)[0], 'early FLUSH reply'
                 os.write(gate, b'e')
                 assert select([first.stdout], [], [], 15)[0]
@@ -993,20 +1067,50 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 assert select([first.stdout], [], [], 15)[0]
                 assert first.stdout.readline() == b'fenced\n'
                 assert first.wait(timeout=15) == 0
-                assert before == [max(pool_root_generations(path)) for path in images], 'uncertain marker selected a root'
-                print('reservation sync gave EIO, retry stayed fenced, no successor was appended', flush=True)
+                if provider_fault:
+                    deadline = time.monotonic() + 5
+                    while 'standalone Pool retirement stopped:' not in (row / 'probe.owner.log').read_text():
+                        assert owner.poll() is None and time.monotonic() < deadline, 'owner did not quiesce'
+                        time.sleep(.025)
+                    assert not live('ReopenRequired')['selecting']
+                    check_fenced_sibling(devices['sibling'])
+                    live('ReopenRequired')
+                    assert count.read_bytes() == b's', 'unexpected member barrier after failure'
+                    print('failed provider barrier: both FLUSHes and sibling READ/WRITE returned EIO; both disks live', flush=True)
+                else:
+                    assert before == [max(pool_root_generations(path)) for path in images], 'uncertain marker selected a root'
+                    print('reservation sync gave EIO, retry stayed fenced, no successor was appended', flush=True)
             else:
                 synced(first)
                 assert [max(pool_root_generations(path)) for path in images] == [n + 1 for n in before]
             print('first dirty FLUSH member syncs:', count.stat().st_size, flush=True)
             arm.unlink()
-            stop(devices, status=int(fault))
+            if provider_fault:
+                # Now remove the actual provider. Do not send the owner a
+                # stop signal: HUP must still stop both kernel queues.
+                hosted.provider.kill()
+                assert hosted.provider.wait(timeout=10) == -signal.SIGKILL
+            stop(devices, status=int(fault), request=not provider_fault)
+            if provider_fault:
+                print('provider loss stopped both disks without an owner signal', flush=True)
             devices = attach(env, 'reopen')
             expected = bytearray(primary_seed)
             if not fault:
                 expected[OFFSET:OFFSET + BLOCK] = payload('primary-overwrite')[:BLOCK]
             direct_check(devices['primary'], expected)
             direct_check(devices['sibling'], payload('sibling'))
+            if provider_fault:
+                direct_check(devices['sibling'], bytes(BLOCK), ALLOCATION)
+                # Surviving the first read is not enough. Publish a distinct
+                # successor, then prove it did not include either failed edit.
+                resumed = payload('sibling-recovered')[:BLOCK]
+                direct_write(devices['sibling'], resumed, ALLOCATION + BLOCK)
+                stop(devices)
+                devices = attach(env, 'recovered')
+                direct_check(devices['primary'], expected)
+                direct_check(devices['sibling'], payload('sibling'))
+                direct_check(devices['sibling'], bytes(BLOCK) + resumed, ALLOCATION)
+                print('new sibling FLUSH survived a second attach without either refused edit', flush=True)
             stop(devices)
             print('both named volumes reopened byte-exact', flush=True)
             return
@@ -2414,7 +2518,7 @@ if __name__ == "__main__":
                             help='hold or fail the receipt reservation of the first ready raw FLUSH pair')
         parser.add_argument('--pair-mirror', action='store_true',
                             help='run a dedicated FLUSH probe on two mirrored raw members')
-        parser.add_argument('--cold-receipts', choices=('count', 'fault', 'count-right', 'fault-right'),
+        parser.add_argument('--cold-receipts', choices=('count', 'fault', 'count-right', 'fault-right', 'provider-fault'),
                             help='probe the first dirty FLUSH after reopening a standalone owner')
         parser.add_argument('--edit-primary', choices=('write', 'fault', 'zero', 'zero-fault', 'discard', 'discard-fault'),
                             help='hold an edit during the committed leaf read')
@@ -2478,6 +2582,11 @@ if __name__ == "__main__":
         parser.add_argument('--first-follower-during-sync', action='store_true',
                             help='hold the empty-map follower with flush-pack-follower instrumentation')
         args = parser.parse_args()
+        if args.cold_receipts == 'provider-fault' and any(
+            value != parser.get_default(name) for name, value in vars(args).items()
+            if name not in {'cli', 'scratch', 'cold_receipts'}
+        ):
+            parser.error('provider-fault requires a fresh singleton without other probes')
         if args.hosted_payload:
             allowed = {'cli', 'scratch', 'require_overlap', 'primary_blocks', 'hosted_payload', 'write_sibling'}
             if not args.require_overlap or args.primary_blocks not in (1, 8) or any(

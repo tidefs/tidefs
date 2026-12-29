@@ -241,12 +241,7 @@ impl ReservedRawRepack {
         let replay_limit = if plan.replay_unselected_tail || self.active.has_empty_checkpoint(self.frontier.0) {
             limit
         } else {
-            let mut stop = [0xff; RECORD_HEADER_LEN];
-            once.read_at(file, &mut stop, self.frontier.0)
-                .map_err(|error| RepackFailure::predecessor(io_error("block_device_compact_read_tail_terminator", path, error)))?;
-            if stop != [0; RECORD_HEADER_LEN] {
-                return Err(RepackFailure::fenced(invalid(RAW_TAIL_TERMINATOR_CHANGED)));
-            }
+            raw_span::verify_stop(file, path, self.frontier.0).map_err(RepackFailure::predecessor)?;
             self.frontier.0
         };
         LocalObjectStore::verify_raw_checkpoint_image(file, path, limit, self.active,
@@ -331,6 +326,7 @@ impl LocalObjectStore {
 
     pub(super) fn hosted_repack_plan_supported(&self, plan: &RawCheckpointPlan) -> bool {
         plan.verify_live_predecessor && !plan.copies.is_empty() && plan.completed.is_empty()
+            && !plan.transition.keeps_append && plan.transition.next.held_workspace().is_none()
             && plan.copies.iter().all(|(from, _)| {
                 let len = Self::checked_record_total_len_u64(from.payload_len);
                 len <= crate::host_io::MAX_RELOCATION as u64
@@ -408,7 +404,6 @@ impl LocalObjectStore {
                 if !plan.predecessor.current(self) || self.raw_checkpoint_conflicts(&plan) {
                     return Err(invalid("paid raw repack lost its settled authority or reserved destinations"));
                 }
-                let keeps_append = plan.transition.keeps_append;
                 let bytes = plan.transition.checkpoint_bytes();
                 let positioned = if work.active.epoch() != 0 { RawPositionedIo::SingleAttempt } else { RawPositionedIo::Recovery };
                 self.raw_span_transition_uncertain = true;
@@ -416,16 +411,12 @@ impl LocalObjectStore {
                     if work.current() && live_turn() { Ok(()) }
                     else { Err(invalid("raw repack lost its original selector turn")) }
                 };
-                let next = plan.transition.publish_staged(&self.current_file, &self.root, positioned, || {
-                    work.receipt.verify_checkpoint_predecessor(&self.current_file, &self.root)?;
-                    authorize()
-                })
+                let next = plan.transition.publish_staged(&self.current_file, &self.root, positioned, work.receipt, authorize)
                     .inspect_err(|_| self.fence_raw_checkpoint_predecessor())?;
                 // A first choice might already be durable. Never refund or
                 // reopen the old in-core view if the original turn was lost.
                 authorize().inspect_err(|_| self.fence_raw_checkpoint_predecessor())?;
-                if !keeps_append { self.current_offset = next.start; }
-                self.raw_span = Some(next);
+                self.adopt_hosted_window(next);
                 self.raw_span_transition_uncertain = false;
                 self.install_physical_change(plan.physical, plan.hosted_runway);
                 plan.projected.install(self);

@@ -26,10 +26,10 @@ pub use hosted_refill::{HostedRefill, HostedRepack, RepackSource, RepackObservat
 mod hosted_repair;
 #[cfg(target_os = "linux")]
 pub use hosted_repair::HostedRepair;
-pub use pending_payload::{PayloadCut, PayloadSeal, PayloadClaim, StagedFileCheckpoint};
+pub use pending_payload::{ImportDependencies, PayloadCut, PayloadSeal, PayloadClaim, StagedFileCheckpoint};
 #[cfg(target_os = "linux")]
 pub use pending_payload::{
-    DrainEdit, FileAdmission, FileBatch, FileDependencies, FileDrain, FileDrainHandoff, FileEdit,
+    DrainEdit, FileAdmission, FileBatch, FileDrain, FileDrainHandoff, FileEdit,
     FilePartition, FileVersion,
 };
 use pending_payload::PendingPayload;
@@ -53,7 +53,7 @@ use tidefs_local_object_store::pool::{
     IngestStartupRootIdentity,
     MemberMapWalk, MirrorMapWalk, ObservedMemberNode, ObservedMirrorMapNode, ObservedTwoPaths, PreparedMemberMapPair,
     PreparedMemberNodeWalk, PreparedMemberReads, PreparedMirrorMapPair, PreparedMirrorPayloadRead,
-    RawCanonicalSelection, RawReceiptIdentity,
+    RawCanonicalBirth, RawCanonicalSelection, RawReceiptIdentity,
     ReplacementCommitAdmission, ReplacementReread,
 };
 pub use tidefs_local_object_store::pool::{IngestDependencyIdentity, ReplacementCommitCredit, ReplacementReadCredit};
@@ -698,10 +698,13 @@ impl SnapshotBindings {
 }
 
 impl PoolRuntime {
+    fn bound_singleton(&self) -> Option<RawCanonicalSelection> {
+        self.pool.bind_raw_canonical(self.raw_canonical_birth?)
+    }
+
     fn has_selected_filesystem(&self, source: DatasetId) -> bool {
         self.selected_canonical_digest.is_some() && self.pending_metadata.is_none()
-            && self.ensure_publishable().is_ok() && self.raw_canonical_selection.is_some()
-            && self.pool.raw_canonical_selection() == self.raw_canonical_selection
+            && self.ensure_publishable().is_ok() && self.bound_singleton().is_some()
             && self.dataset_root(source).is_some_and(|row| row.kind == DatasetRootKind::Filesystem)
     }
 
@@ -908,7 +911,6 @@ pub struct PoolRuntime {
     pool: Pool,
     root: CanonicalPoolRoot,
     pending_metadata: Option<PoolMetadataCandidate>,
-    publication_requires_reopen: bool,
     #[cfg(feature = "root-sync-fault")]
     next_root_sync_failure: Option<std::io::Error>,
     external_mutation_deadline: Option<ExternalMutationDeadline>,
@@ -923,7 +925,7 @@ pub struct PoolRuntime {
     // row. Import identity prevents generation reuse after reopen.
     snapshot_bindings_changed_at: u64,
     selected_canonical_digest: Option<[u8; 32]>,
-    raw_canonical_selection: Option<RawCanonicalSelection>,
+    raw_canonical_birth: Option<RawCanonicalBirth>,
     ingest_startup_root: Option<IngestStartupRootIdentity>,
     named_volume_retirement_pending: bool,
     standalone_turn: Arc<StandaloneCheckpointAdmission>,
@@ -933,7 +935,7 @@ pub struct PoolRuntime {
 #[derive(Debug)]
 pub struct LocalFileSyncStart {
     generation: u64,
-    selection: Option<RawCanonicalSelection>,
+    birth: Option<RawCanonicalBirth>,
     source: Option<DatasetRootRef>,
 }
 
@@ -1102,12 +1104,11 @@ impl PoolRuntime {
             canonical_root_len,
             selected_canonical_digest: None,
             snapshot_bindings_changed_at: 0,
-            raw_canonical_selection: if ingest_startup_root.is_none() { pool.raw_canonical_selection() } else { None },
+            raw_canonical_birth: if ingest_startup_root.is_none() { pool.raw_canonical_birth() } else { None },
             ingest_startup_root,
             pool,
             root,
             pending_metadata: None,
-            publication_requires_reopen: false,
             #[cfg(feature = "root-sync-fault")]
             next_root_sync_failure: None,
             external_mutation_deadline: None,
@@ -1304,21 +1305,20 @@ impl PoolRuntime {
 
     #[must_use]
     pub fn publication_requires_reopen(&self) -> bool {
-        self.publication_requires_reopen || self.pool.mutation_requires_reopen()
+        self.pending_payload.fenced() || self.pool.mutation_requires_reopen()
     }
 
-    /// Both close and a finite sync drain own previously accepted edits.
-    /// Proof of no physical effect lets the Store restore its append holds;
-    /// it does not make a failed mirrored writeback a successful file cut.
+    /// Close, finite file drains and volume installation share the physical
+    /// completion decision. The Store alone can prove that a refusal left
+    /// no selecting effect. Loss of custody always revokes the import.
     #[cfg(target_os = "linux")]
-    pub fn collect_file_placements(&mut self, body: &mut tidefs_local_object_store::pool::PendingHostBody)
+    pub fn collect_hosted_placements(&mut self, body: &mut tidefs_local_object_store::pool::PendingHostBody)
         -> std::result::Result<Option<Vec<PlacementReceipt>>, StoreError>
     {
-        let singleton = body.singleton_prefix();
+        let may_refuse = body.permits_unpublished_refusal();
         let result = self.pool.collect_host_graph(body);
-        if result.is_err() && (!singleton || body.volume_in_flight() || self.publication_requires_reopen()) {
-            self.publication_requires_reopen = true;
-            self.file_dependencies().fence();
+        if result.is_err() && (!may_refuse || body.placement_outstanding() || self.publication_requires_reopen()) {
+            self.pending_payload.fence();
         }
         result
     }
@@ -1342,13 +1342,13 @@ impl PoolRuntime {
     /// Keep the member error; subsequent edits and flushes require reopen.
     pub fn finish_local_carrier_sync(&mut self) -> tidefs_local_object_store::Result<()> {
         self.pool.sync_all().inspect_err(|_| {
-            self.publication_requires_reopen = true;
+            self.pending_payload.fence();
         })
     }
 
     /// Capture the predecessor before committing one ordinary local file sync.
     pub fn local_file_sync_start(&self) -> LocalFileSyncStart {
-        LocalFileSyncStart { generation: self.generation(), selection: self.raw_canonical_selection, source: None }
+        LocalFileSyncStart { generation: self.generation(), birth: self.raw_canonical_birth, source: None }
     }
 
     /// Named files use the same physical witness, but the committed cut
@@ -1364,9 +1364,9 @@ impl PoolRuntime {
     pub fn finish_local_file_sync(
         &mut self, prior: Option<LocalFileSyncStart>,
     ) -> tidefs_local_object_store::Result<()> {
-        if let Some(selected) = self.raw_canonical_selection.filter(|&selected| {
+        if let Some(selected) = self.raw_canonical_birth.filter(|&selected| {
             self.external_mutation_deadline.is_none() && !self.publication_requires_reopen()
-                && prior.as_ref().is_some_and(|prior| prior.selection != Some(selected)
+                && prior.as_ref().is_some_and(|prior| prior.birth != Some(selected)
                     && prior.generation.checked_add(1) == Some(self.generation())
                     && prior.source.is_none_or(|source| self.dataset_root(source.dataset_id).is_some_and(|next| {
                         next.dataset_id == source.dataset_id && next.kind == source.kind
@@ -1374,7 +1374,7 @@ impl PoolRuntime {
                     })))
         }) {
             if self.pool.try_reuse_scoped_file_barrier(selected).inspect_err(|_| {
-                self.publication_requires_reopen = true;
+                self.pending_payload.fence();
             })? {
                 return Ok(());
             }
@@ -2080,8 +2080,7 @@ impl PoolRuntime {
                 dataset_id: id, expected: DatasetRootKind::Filesystem, actual: source.kind,
             });
         }
-        let selection = self.raw_canonical_selection
-            .filter(|&selection| self.pool.raw_canonical_selection() == Some(selection))
+        let selection = self.bound_singleton()
             .ok_or(PoolRuntimeError::InvalidFilesystem("no exact settled canonical selection for rebake"))?;
         Ok(FilesystemRootReplacement {
             owner: Arc::clone(&self.pending_payload),
@@ -2093,17 +2092,12 @@ impl PoolRuntime {
         })
     }
 
-    fn same_filesystem_predecessor(&self, captured: &FilesystemRootReplacement) -> bool {
+    fn is_current_filesystem_replacement(&self, captured: &FilesystemRootReplacement) -> bool {
         Arc::ptr_eq(&captured.owner, &self.pending_payload)
             && captured.generation == self.root.generation
             && captured.placement_epoch == self.pool.placement_epoch()
             && self.dataset_root(captured.source.dataset_id) == Some(captured.source)
-            && self.raw_canonical_selection == Some(captured.selection)
-    }
-
-    fn is_current_filesystem_replacement(&self, captured: &FilesystemRootReplacement) -> bool {
-        self.same_filesystem_predecessor(captured)
-            && self.pool.raw_canonical_selection() == Some(captured.selection)
+            && self.bound_singleton() == Some(captured.selection)
     }
 
     /// Return the exact predecessor of a still-current replacement capture.
@@ -2400,7 +2394,7 @@ impl PoolRuntime {
                 Ok(Selected)
             }
             Err(error) if started => {
-                self.publication_requires_reopen = true;
+                self.pending_payload.fence();
                 Err(PoolRuntimeError::PublicationOutcomeUncertain(error))
             }
             Err(error) => Err(error.into()),
@@ -2545,7 +2539,7 @@ impl PoolRuntime {
         let mut uncertain = false;
         match self.pool.refill_receipts_for_raw_checkpoint(dependencies, len, protected, &mut uncertain) {
             Err(error) if uncertain => {
-                self.publication_requires_reopen = true;
+                self.pending_payload.fence();
                 Err(PoolRuntimeError::PublicationOutcomeUncertain(error))
             }
             result => result.map_err(Into::into),
@@ -2574,7 +2568,7 @@ impl PoolRuntime {
         );
         match result {
             Err(error) if started => {
-                self.publication_requires_reopen = true;
+                self.pending_payload.fence();
                 Err(PoolRuntimeError::PublicationOutcomeUncertain(error))
             }
             Err(error) => Err(error.into()),
@@ -2745,7 +2739,7 @@ impl PoolRuntime {
         }
         let turn = cut.turn;
         let Some(host) = turn.publication_host() else {
-            return Err(self.fence_hosted_filesystem_checkpoint("lost filesystem publication turn"));
+            return Err(self.fence_hosted_publication("lost filesystem publication turn"));
         };
         if cut.post_only() && (after_selection.is_some() || !self.can_project_filesystem(update.dataset_id))
         { return Ok(NotApplicable); }
@@ -2774,11 +2768,11 @@ impl PoolRuntime {
             }
         }
         if turn.publication_host().is_none() {
-            return Err(self.fence_hosted_filesystem_checkpoint("provider lost during checkpoint planning"));
+            return Err(self.fence_hosted_publication("provider lost during checkpoint planning"));
         }
         if cut.post_only() { return Ok(NotApplicable); }
         if !turn.guarded_publication_current() {
-            return Err(self.fence_hosted_filesystem_checkpoint("guarded checkpoint lost its reserved barrier port"));
+            return Err(self.fence_hosted_publication("guarded checkpoint lost its reserved barrier port"));
         }
         self.ensure_publishable()?;
         // No other owner can change dataset state in this interval. A
@@ -2807,8 +2801,8 @@ impl PoolRuntime {
     /// Once the host has custody, a lost join is uncertain even if the
     /// runtime has not observed the selecting write. Never repair by retry.
     #[cfg(target_os = "linux")]
-    pub fn fence_hosted_filesystem_checkpoint(&mut self, reason: &'static str) -> PoolRuntimeError {
-        self.publication_requires_reopen = true;
+    pub fn fence_hosted_publication(&mut self, reason: &'static str) -> PoolRuntimeError {
+        self.pending_payload.fence();
         PoolRuntimeError::PublicationOutcomeUncertain(StoreError::InvalidOptions { reason })
     }
 
@@ -2822,7 +2816,7 @@ impl PoolRuntime {
         }
         if !self.matches_posted_filesystem(job) {
             self.abort_posted_filesystem_checkpoint(job);
-            return Err(self.fence_hosted_filesystem_checkpoint("selected filesystem or reclaim index differs from its posted candidate"));
+            return Err(self.fence_hosted_publication("selected filesystem or reclaim index differs from its posted candidate"));
         }
         Ok(true)
     }
@@ -2842,7 +2836,7 @@ impl PoolRuntime {
 
     #[cfg(target_os = "linux")]
     pub fn abort_posted_filesystem_checkpoint(&mut self, job: &mut PostedFilesystemCheckpoint) {
-        self.publication_requires_reopen = true;
+        self.pending_payload.fence();
         job.flight.abort();
     }
 
@@ -2863,7 +2857,7 @@ impl PoolRuntime {
             || !self.matches_posted_filesystem(job)
         {
             self.abort_posted_filesystem_checkpoint(job);
-            return Err(self.fence_hosted_filesystem_checkpoint("final filesystem sync lost its selected root"));
+            return Err(self.fence_hosted_publication("final filesystem sync lost its selected root"));
         }
         Ok(())
     }
@@ -2917,22 +2911,22 @@ impl PoolRuntime {
         if !self.owns_posted_checkpoint(job) || self.dataset_root(id) != Some(selected)
             || self.generation() < generation || (self.generation() != generation) != queue_changed
         {
-            return Err(self.fence_hosted_filesystem_checkpoint("filesystem changed during checkpoint service"));
+            return Err(self.fence_hosted_publication("filesystem changed during checkpoint service"));
         }
         if queue_changed {
             if job.post_only {
-                return Err(self.fence_hosted_filesystem_checkpoint("projected sync changed its reclaim index after selection"));
+                return Err(self.fence_hosted_publication("projected sync changed its reclaim index after selection"));
             }
             // Never use the earlier file-only shortcut after a queue commit.
             self.finish_local_carrier_sync().map_err(PoolRuntimeError::PublicationOutcomeUncertain)?;
             if !self.owns_posted_checkpoint(job) {
-                return Err(self.fence_hosted_filesystem_checkpoint("lost owner during reclaim barrier"));
+                return Err(self.fence_hosted_publication("lost owner during reclaim barrier"));
             }
             return Ok(true);
         }
         if self.external_mutation_deadline.is_some() || self.pending_metadata.is_some() { return Ok(false); }
         self.pool.try_reuse_hosted_full_sync(&mut job.flight.pending).map_err(|error| {
-            self.publication_requires_reopen = true;
+            self.pending_payload.fence();
             PoolRuntimeError::PublicationOutcomeUncertain(error)
         })
     }
@@ -3263,7 +3257,7 @@ impl PoolRuntime {
         // A failure here leaves the old selected queue replayable, even if
         // the member retirement is already durable. Never try a second path.
         if let Err(error) = self.publish_root_with_required_dependencies(next, &entries, Some(protected)) {
-            self.publication_requires_reopen = true;
+            self.pending_payload.fence();
             return Err(error);
         }
         Ok(true)
@@ -5673,9 +5667,11 @@ impl PoolRuntime {
         if self.publication_requires_reopen() {
             return Err(std::io::Error::other("Pool needs recovery before host registration"));
         }
-        self.pool.require_unspent_host_io()?;
         if writable {
-            self.ensure_external_mutation_authority("prepare hosted Pool writer").map_err(std::io::Error::other)?;
+            self.ensure_writable_owner("prepare hosted Pool writer").map_err(std::io::Error::other)?;
+        }
+        self.pool.prepare_serving_claim(writable && self.may_drain_mounted_volume())?;
+        if writable && !self.pool.hosted_selection_pending() {
             self.warm_host_body().map_err(std::io::Error::other)?;
         }
         self.pool.join_host_io(cap)
@@ -5781,7 +5777,7 @@ impl PoolRuntime {
         match result {
             Ok(pool_barrier_complete) => self.finish_root_publication(next, len, pool_barrier_complete),
             Err(error) if started => {
-                self.publication_requires_reopen = true;
+                self.pending_payload.fence();
                 Err(PoolRuntimeError::PublicationOutcomeUncertain(error))
             }
             Err(error) => Err(error.into()),
@@ -5859,7 +5855,7 @@ impl PoolRuntime {
             .pool
             .put(DeviceIoClass::Data, canonical_pool_root_key(), &bytes)
         {
-            self.publication_requires_reopen = true;
+            self.pending_payload.fence();
             return Err(PoolRuntimeError::PublicationOutcomeUncertain(error));
         }
         self.finish_root_publication(next, bytes.len(), false)
@@ -5888,24 +5884,24 @@ impl PoolRuntime {
         let Some((_, _, digest)) = next.encoded_selection.take()
             .filter(|&(generation, len, _)| checked && generation == next.generation && len == encoded_len)
         else {
-            self.publication_requires_reopen = true;
+            self.pending_payload.fence();
             return Err(PoolRuntimeError::PublicationOutcomeUncertain(StoreError::InvalidOptions {
                 reason: "settling a canonical root without its exact encoding evidence",
             }));
         };
         if let Err(error) = self.sync_written_root(pool_barrier_complete) {
-            self.publication_requires_reopen = true;
+            self.pending_payload.fence();
             return Err(PoolRuntimeError::PublicationOutcomeUncertain(error));
         }
         if self.canonical_root_len != encoded_len as u64 {
             let price = self.pool.data_object_append_cost(encoded_len as u64);
             if let Err(error) = price.and_then(|p| self.pending_payload.select(p).ok_or(StoreError::NoSpace)) {
-                self.publication_requires_reopen = true;
+                self.pending_payload.fence();
                 return Err(PoolRuntimeError::PublicationOutcomeUncertain(error));
             }
             self.canonical_root_len = encoded_len as u64;
         }
-        self.raw_canonical_selection = self.pool.raw_canonical_selection();
+        self.raw_canonical_birth = self.pool.raw_canonical_birth();
         if !Arc::ptr_eq(&self.root.catalog.value, &next.catalog.value) {
             let old = std::mem::replace(
                 &mut *self.committed_catalog.0.write().unwrap_or_else(|e| e.into_inner()),
@@ -5918,7 +5914,7 @@ impl PoolRuntime {
         }
         self.root = next;
         if self.root.settle().is_err() {
-            self.publication_requires_reopen = true;
+            self.pending_payload.fence();
             return Err(PoolRuntimeError::PublicationOutcomeUncertain(StoreError::InvalidOptions {
                 reason: "selected canonical table retained another snapshot after issue",
             }));
@@ -11622,6 +11618,8 @@ mod tests {
     fn uncertain_pool_publication_fences_clean_sibling_volume() {
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());
+        #[cfg(target_os = "linux")]
+        let observers = owner.import_dependencies();
         create_volume(&mut owner, "active", 101);
         create_volume(&mut owner, "sibling", 102);
         let mut active = owner.open_volume_export("active").unwrap();
@@ -11629,6 +11627,8 @@ mod tests {
         sibling.write_blocks(&owner, 0, &[0x35; 4096]).unwrap();
         sibling.flush(&mut owner).unwrap();
         active.write_blocks(&owner, 0, &[0x46; 4096]).unwrap();
+        #[cfg(target_os = "linux")]
+        assert!(!observers.unavailable(None));
         owner.fail_next_root_sync_for_test(std::io::Error::other("injected root sync failure"));
         assert!(matches!(
             active.flush(&mut owner),
@@ -11636,6 +11636,8 @@ mod tests {
         ));
         let frontier = owner.pool.raw_member_next_records();
         let reservations = owner.pending_payload.total();
+        #[cfg(target_os = "linux")]
+        assert!(observers.unavailable(None));
         assert!(matches!(
             sibling.flush(&mut owner),
             Err(PoolRuntimeError::PublicationRequiresReopen)
@@ -11654,6 +11656,8 @@ mod tests {
         drop((active, sibling));
 
         let mut owner = reopen(owner);
+        #[cfg(target_os = "linux")]
+        assert!(observers.unavailable(None) && !owner.import_dependencies().unavailable(None));
         let mut sibling = owner.open_volume_export("sibling").unwrap();
         assert_eq!(sibling.read_blocks(&owner, 0, 1).unwrap(), [0x35; 4096]);
         sibling.write_blocks(&owner, 0, &[0x57; 4096]).unwrap();
@@ -11877,13 +11881,13 @@ mod tests {
         assert!(offer(FileVersion { version: 5, ..last }, &a).is_none());
         let busy = a.pin_file(&pool).unwrap().unwrap();
         assert!(offer(last, &a).is_none());
-        assert!(!pool.file_dependencies().materializing(dataset));
+        assert!(!pool.import_dependencies().materializing(dataset));
         drop(busy);
         let drain = offer(last, &a).unwrap();
         assert_eq!(drain.batch(0).1, 2);
         assert!(offer(first, &a).is_none());
         drop(drain);
-        assert!(!pool.file_dependencies().materializing(dataset));
+        assert!(!pool.import_dependencies().materializing(dataset));
         assert_eq!(pool.pending_payload.total(), paid);
         assert_eq!(pool.pool().raw_member_next_records(), before);
         assert!(!FileDrain::fits_group(1) && !FileDrain::fits_group(FileDrain::WIDTH + 1));
@@ -11919,8 +11923,8 @@ mod tests {
         assert!(!drain.handoff(dataset, FileDrainHandoff::Publishing(14)));
         assert!(drain.handoff(dataset, FileDrainHandoff::Publishing(13)));
         drop(drain);
-        assert_eq!(pool.file_dependencies().abandoned_drain(), None);
-        assert!(pool.file_dependencies().permits(dataset, None));
+        assert_eq!(pool.import_dependencies().abandoned_drain(), None);
+        assert!(pool.import_dependencies().permits(dataset, None));
         assert_eq!(pool.pending_payload.total(), price);
         assert_eq!(pool.pool().raw_member_next_records(), before);
         drop(paid);
@@ -13892,7 +13896,7 @@ mod tests {
         ).unwrap()).unwrap();
         assert_eq!(closed.generation(), selected_generation);
         assert_eq!(closed.ingest_startup_root_identity(), Some(closed.pool.read_ingest_startup_root().unwrap().1));
-        assert!(closed.raw_canonical_selection.is_none());
+        assert!(closed.raw_canonical_birth.is_none());
         assert_eq!(closed.pending_volume_reclaim_objects(), candidates.len() as u64);
         assert_eq!(closed.pool.raw_member_next_records(), frontier);
         let read_only = PoolRuntime::open(Pool::open_read_only_existing(
@@ -15049,7 +15053,7 @@ mod tests {
                 "restore target already matches the captured volume state"
             ))
         ));
-        owner.publication_requires_reopen = true;
+        owner.pending_payload.fence();
         assert!(matches!(
             owner.create_volume_snapshot("vol@fenced"),
             Err(PoolRuntimeError::PublicationRequiresReopen)

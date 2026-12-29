@@ -131,6 +131,34 @@ fn pool_volume_backend_flushes_and_reopens_committed_data() {
     assert_eq!(read.payload.as_deref(), Some(&[0x5a; 4096][..]));
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn lost_completion_refuses_sibling_io_without_claiming_provider_or_lease_loss() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut owner, _) = runtime(&dir);
+    create_volume(&mut owner, "sibling", 35);
+    let pending = owner.import_dependencies();
+    let runtime = Arc::new(StandalonePoolRuntime::new(owner));
+    let mut disk = PoolVolumeBackend::open_shared(Arc::clone(&runtime), "sibling", false).unwrap();
+    disk.write_blocks(0, &[0x35; 4096], 4096).unwrap();
+    disk.flush().unwrap();
+    let current = runtime.lock().unwrap();
+    let generation = current.generation();
+    pending.fence();
+    assert!(current.publication_requires_reopen());
+    disk.maintain_writer_authority().unwrap();
+    assert!(disk.read_blocks(0, 1, 4096).is_err());
+    assert!(disk.write_blocks(0, &[0x45; 4096], 4096).is_err());
+    assert!(disk.write_zeroes(0, 1, 4096).is_err());
+    assert!(disk.flush().is_err());
+    drop(current);
+    assert!(matches!(runtime.try_service_idle(), Some(Err((
+        tidefs_pool_runtime::PoolRuntimeError::PublicationRequiresReopen, false)))));
+    assert!(!runtime.control_failed());
+    assert_eq!(runtime.try_lock().unwrap().generation(), generation);
+    assert!(runtime.retire_host_io().is_err());
+}
+
 #[test]
 fn standalone_checkpoint_turn_parks_new_reads_without_owning_the_pool() {
     let dir = tempfile::tempdir().unwrap();

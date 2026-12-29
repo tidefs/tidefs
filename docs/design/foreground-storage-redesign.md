@@ -8,6 +8,103 @@ reduce the durability contract or change deployed Pools.
 
 ## Succession design and acceptance
 
+### Recover the serving view before lending member evidence
+
+A failed prepare can leave a complete later root and a new receipt
+witness alongside two normal copies that still select its predecessor.
+Cold import recovers that predecessor. A divergent witness does not mean
+that the predecessor's volume map is corrupt, nor does the newest frame
+win. The same issue can affect file reads on that Pool.
+
+Only after admission, the local writer with the unspent serving claim
+settles outstanding ordinary raw selectors before reserving space or
+registering a provider. Require the original choice to survive, including
+its repair mask. Use the existing Store repair and verify the copies. An
+uncertain repair fences startup. A settled member incurs no media work.
+Read-only startup must do no repairs. Nor may registration perform a
+filesystem's authenticated intent recovery. Until ordinary slots can be
+lent, resolve reads under the original verified owner before any post.
+This exception is not available on a busy selector, a missing map, a
+failed verification or an in-flight read.
+
+### Carry the selected birth, capture the current location
+
+After a hosted relocation or retaining refill, the Store owes a usable
+append window, not just an inventory. Before either selector changes,
+reject a header naming the proposed epoch, even one with a bad checksum.
+The new window can overlap the old inventory: clearing its first header
+now could destroy the only recoverable copy. Only after both selectors
+durably name the new inventory may the Store clear stale bytes. Sync a
+changed header and verify the selector pair, receipt and zero stop before
+offering the first append. Failure after selection fences the import.
+An interrupted handoff is recovered from disk; never roll back a selector
+with an in-memory guess. This work belongs to the maintenance turn, not
+to the next file sync or block FLUSH. The provider still checks the exact
+stop before it writes.
+
+The raw singleton can move a root or settle a pending append window
+without selecting a new filesystem or volume version. In particular,
+registering a writable owner can settle a cold window before the first
+FLUSH. An offset saved at import is the wrong lifetime for that decision.
+
+The Runtime keeps the member, topology, immutable root and receipt
+births and selected receipt digest. This is not a read ticket. The Pool
+must match those facts against its **currently settled** pair before
+issuing a new ticket. Rebake still compares the complete physical pair
+each time it reuses a ticket. A move invalidates that ticket even when a
+fresh capture can succeed. An issued checkpoint retains the original
+member exclusion and the Runtime checks the same predecessor on return.
+The final file barrier still requires the live selector over the exact
+quiet frontier. Ingest inspection, unconfirmed selectors and another
+birth at the same address convey no authority. No scan, retained copy of
+the root, new media read or write to refresh a hint.
+
+Exercise a cold two-volume import with the first dirty FLUSH on the
+provider, returned member failure, sibling refusal and recovery. Reject
+old location tickets after relocation and reject a new selection even
+if the old bytes are still readable.
+
+### A publication failure stops work, not the control endpoint
+
+At `1e7f6849e0` a damaged terminator after the member barrier returned
+`EIO` at close. The next open got `ECONNABORTED`. The provider had
+returned its result, but the pressure manager observed a failed file
+dependency and requested shutdown. If open won that race it got `EIO`.
+Provider loss already stopped maintenance without requesting shutdown.
+The outcome must not depend on which thread first notices the failure.
+
+Keep one sticky failure bit on the imported Pool's existing admission
+ledger. A lost file installation, uncertain file or volume publication,
+or an indeterminate maintenance change closes the same gate. A dropped
+continuation can close it without waiting for the owner. Every attachment
+and the pressure manager can observe it, including while the owner is
+busy. Keep the underlying Store's authority checks, per-filesystem errors
+and external lease rules. A known refusal before transfer does not set
+this bit. Neither a timer nor a successful late completion clears it.
+
+Retire the refill watch and stop scheduling background work. Keep the
+mount, import exclusion and control socket to report the failure and
+handle teardown. A shutdown request, lost cluster authority or an actual
+session exit still initiates teardown. No forced export, new admission or
+clean departure follows from a fence. Keep unresolved I/O and its debts
+with the old import. Only recovery can establish another writable owner.
+
+Only the member completion path can tell that the provider actually
+returned the loan. A matching error reply on the current checkpoint
+returns the port and its work ticket **after** closing the physical gate.
+It never authorizes another write. A missing reply, mismatched sequence,
+wrong turn or abandoned checkpoint still disconnects the registration.
+The block service keeps accepting requests to return errors while the
+provider is connected. Loss of the provider or the writer lease still
+stops the device. A poisoned standalone owner cannot report status and
+must stop too. FUSE keeps its existing control endpoint on provider loss.
+
+In both the barrier and damaged-terminator cases, wait for the manager to
+observe the failure. Require the same owner to report recovery required,
+return `EIO` on read, sync and create, and preserve the synced guard after
+owner loss. Check the no-write refusal separately: readback and subsequent
+sync must still work. Repeat with a sibling volume and provider loss.
+
 ### One imported Pool owns the transaction
 
 At `a9d3ac4579` the host service arbitrates a publication word, the

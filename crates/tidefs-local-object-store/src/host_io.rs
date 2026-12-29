@@ -733,21 +733,27 @@ pub enum Completion {
 }
 
 #[cfg(test)]
+type TestPeers = [Option<OwnedFd>; LANES.len()];
+
+// A waiter on any lane observes the registration's barrier socket too.
+// Keep the other peers live until the last consumer releases this import.
+#[cfg(test)]
+fn endpoints() -> (HostIo, TestPeers) {
+    use rustix::net::{socketpair, AddressFamily, SocketFlags, SocketType};
+    let mut peers = std::array::from_fn(|_| None);
+    let ports = std::array::from_fn(|i| {
+        let (socket, peer) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET,
+            SocketFlags::CLOEXEC | SocketFlags::NONBLOCK, None).unwrap();
+        peers[i] = Some(peer);
+        vec![Port { socket, busy: AtomicBool::new(false), next: AtomicU64::new(1),
+            other: AtomicU64::new(0), members: AtomicU64::new(0) }]
+    });
+    (HostIo::from_registration(Image::empty().unwrap(), 0, ports, WorkerBudget::new(Some(0)), Vec::new()), peers)
+}
+
+#[cfg(test)]
 mod retire_tests {
     use super::*;
-    use rustix::net::{socketpair, AddressFamily, SocketFlags, SocketType};
-
-    fn endpoints() -> (HostIo, [Option<OwnedFd>; LANES.len()]) {
-        let mut peers = std::array::from_fn(|_| None);
-        let ports = std::array::from_fn(|i| {
-            let (socket, peer) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET,
-                SocketFlags::CLOEXEC | SocketFlags::NONBLOCK, None).unwrap();
-            peers[i] = Some(peer);
-            vec![Port { socket, busy: AtomicBool::new(false), next: AtomicU64::new(1),
-                other: AtomicU64::new(0), members: AtomicU64::new(0) }]
-        });
-        (HostIo::from_registration(Image::empty().unwrap(), 0, ports, WorkerBudget::new(Some(0)), Vec::new()), peers)
-    }
 
     #[test]
     fn edits_exclude_new_cuts_without_excluding_each_other_or_completion() {
@@ -1193,6 +1199,9 @@ impl Pending {
     pub(crate) fn issuing_host(&self) -> &HostIo { &self.offer.host }
     pub fn readiness(&self) -> BorrowedFd<'_> { self.offer.port().socket.as_fd() }
     pub fn terminal(&self) -> bool { self.terminal }
+    /// Only poll's checked wire reply can set terminal and clear posted.
+    /// Neither a local verification failure nor a missing reply qualifies.
+    pub(crate) fn reported_failure(&self) -> bool { self.terminal && !self.successful && !self.offer.posted }
     pub(crate) fn refused_prefix(&self) -> bool { self.terminal && self.refused_prefix }
 
     /// Return the next sequence on this very same debit for the mirror

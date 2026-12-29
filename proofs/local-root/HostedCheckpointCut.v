@@ -854,3 +854,135 @@ Qed.
 Theorem no_second_conversion s o h t o' h' : promote s o h = Some t -> promote t o' h' = None.
 Proof. intros H. destruct (exact_conversion s o h t H) as [_ [p [_ ->]]]. reflexivity. Qed.
 End EditTurn.
+
+(* The publisher and a detached continuation can both close admission.
+   A maintenance observation of either failure has no shutdown authority.
+   Teardown still has to reconcile custody; it cannot clear the bit. *)
+Module ImportFence.
+Inductive event := Decline | Joined | Uncertain | LostCompletion | Tick.
+Inductive duty := Service | ReportOnly | Teardown.
+Definition advance (closed : bool) (e : event) : bool :=
+  match e with Uncertain | LostCompletion => true | _ => closed end.
+Definition manager (closed stop : bool) :=
+  if stop then Teardown else if closed then ReportOnly else Service.
+Definition settle closed (history : list event) := fold_left advance history closed.
+
+Lemma sticky history : settle true history = true.
+Proof.
+  unfold settle. induction history as [|e es IH]; [reflexivity|].
+  simpl. destruct e; exact IH.
+Qed.
+Theorem failure_disables_work_not_control before e after :
+  e = Uncertain \/ e = LostCompletion ->
+  manager (settle false (before ++ e :: after)) false = ReportOnly.
+Proof.
+  intros [-> | ->]; unfold settle; rewrite fold_left_app; simpl;
+    change (manager (settle true after) false = ReportOnly);
+    rewrite sticky; reflexivity.
+Qed.
+Theorem refusal_is_not_a_fence :
+  manager (settle false [Decline; Tick; Joined]) false = Service.
+Proof. reflexivity. Qed.
+Theorem only_stop closed stop : manager closed stop = Teardown <-> stop = true.
+Proof. destruct closed, stop; simpl; split; congruence. Qed.
+Definition disk closed transport lease := manager closed (negb (transport && lease)).
+Theorem disk_retains_authority_until_loss closed transport lease :
+  disk closed transport lease = Teardown <-> transport = false \/ lease = false.
+Proof.
+  unfold disk. rewrite only_stop.
+  destruct transport, lease; simpl; intuition congruence.
+Qed.
+
+(* An errno is terminal only after exact sequence, operation and wire
+   checks. A successful answer with a bad local witness is not this case. *)
+Definition failed_barrier (exact reported current : bool) :=
+  (advance false Uncertain, exact && reported && current).
+Theorem failed_barrier_no_admission exact reported current :
+  fst (failed_barrier exact reported current) = true.
+Proof. reflexivity. Qed.
+Theorem retained_transport_requires_receipt exact reported current :
+  snd (failed_barrier exact reported current) = true <->
+  exact = true /\ reported = true /\ current = true.
+Proof. simpl. rewrite !andb_true_iff. tauto. Qed.
+End ImportFence.
+
+Print Assumptions ImportFence.failure_disables_work_not_control.
+Print Assumptions ImportFence.refusal_is_not_a_fence.
+Print Assumptions ImportFence.only_stop.
+Print Assumptions ImportFence.disk_retains_authority_until_loss.
+Print Assumptions ImportFence.failed_barrier_no_admission.
+Print Assumptions ImportFence.retained_transport_requires_receipt.
+
+(* An import remembers what it decoded, not its append position. Model
+   the complete member, topology, two immutable births and selector digest
+   by the tag. A current pair of locations may only be obtained at a
+   settled frontier. A continuation that already has locations cannot
+   move with the selector. *)
+Module RootBinding.
+Record pair := Pair { tag : nat; payload : nat; receipt : nat }.
+Definition capture (imported : nat) (settled : bool) (current : pair) :=
+  if settled && Nat.eqb imported (tag current) then Some current else None.
+Definition holds (imported : nat) (settled : bool) (current ticket : pair) :=
+  capture imported settled current = Some ticket.
+
+Theorem capture_exact imported settled current ticket :
+  holds imported settled current ticket <->
+  settled = true /\ imported = tag ticket /\ current = ticket.
+Proof.
+  unfold holds, capture. split.
+  - destruct (settled && Nat.eqb imported (tag current)) eqn:H; [|discriminate].
+    apply andb_true_iff in H as [S E]. apply Nat.eqb_eq in E.
+    intro A. injection A as A. subst ticket. auto.
+  - intros [-> [-> ->]]. now rewrite Nat.eqb_refl.
+Qed.
+Theorem relocation_separates_tickets t p r p' r' :
+  p <> p' \/ r <> r' ->
+  capture t true (Pair t p' r') = Some (Pair t p' r') /\
+  ~holds t true (Pair t p' r') (Pair t p r).
+Proof.
+  intro M. split.
+  - unfold capture. simpl. now rewrite Nat.eqb_refl.
+  - rewrite capture_exact. intros [_ [_ E]]. destruct M; congruence.
+Qed.
+Theorem no_new_birth imported current :
+  imported <> tag current -> forall settled, capture imported settled current = None.
+Proof.
+  intros E settled. apply Nat.eqb_neq in E. unfold capture.
+  now rewrite E, andb_false_r.
+Qed.
+End RootBinding.
+Print Assumptions RootBinding.capture_exact.
+Print Assumptions RootBinding.relocation_separates_tickets.
+Print Assumptions RootBinding.no_new_birth.
+
+(* The cold scanner already chose a complete root. A disagreement in
+   the control copies is not an absent mapping. Only the admitted local
+   writer can restore the same choice before lending any read evidence. *)
+Module ServingSelection.
+Inductive Access := Reader | Writer | FilesystemRepair.
+Inductive Route := Guarded | Lend | Refuse.
+Definition register (selected : nat) (mode : Access) (split claimed same verified : bool) :=
+  if claimed then
+    if split then
+      match mode with
+      | Writer => if same then (if verified then Lend else Refuse, Some selected)
+                  else (Refuse, None)
+      | _ => (Guarded, None)
+      end
+    else (Lend, None)
+  else (Refuse, None).
+Lemma repair_preserves_choice n m s c a v b :
+  snd (register n m s c a v) = Some b ->
+  m = Writer /\ c = true /\ s = true /\ a = true /\ b = n.
+Proof. destruct c, s, m, a; simpl; intuition congruence. Qed.
+Lemma dirty_grant n m c a v :
+  fst (register n m true c a v) = Lend ->
+  m = Writer /\ c = true /\ a = true /\ v = true.
+Proof. destruct c, m, a, v; simpl; intuition discriminate. Qed.
+Lemma reader_never_repairs n s c a v :
+  snd (register n Reader s c a v) = None /\ snd (register n FilesystemRepair s c a v) = None.
+Proof. destruct c, s; auto. Qed.
+End ServingSelection.
+Print Assumptions ServingSelection.repair_preserves_choice.
+Print Assumptions ServingSelection.dirty_grant.
+Print Assumptions ServingSelection.reader_never_repairs.

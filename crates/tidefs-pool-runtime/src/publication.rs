@@ -30,7 +30,7 @@ impl PoolRuntime {
     pub fn admit_filesystem_cut(&mut self, cut: FilesystemCut<'_>) -> Result<bool> {
         if cut.turn.is_maintenance() { return Ok(false); }
         let Some(host) = cut.turn.publication_host() else {
-            return Err(self.fence_hosted_filesystem_checkpoint("lost filesystem publication turn"));
+            return Err(self.fence_hosted_publication("lost filesystem publication turn"));
         };
         self.pool.require_host(host)?;
         Ok(self.publisher.idle() && !self.pool.host_selector_busy())
@@ -121,7 +121,7 @@ pub(super) struct RootFlight {
     pub owner: Arc<PendingPayload>,
     pub generation: u64,
     pub epoch: u64,
-    single: Option<RawCanonicalSelection>,
+    single: Option<RawCanonicalBirth>,
     len: usize,
 }
 
@@ -133,8 +133,15 @@ impl RootFlight {
     pub(super) fn owes_derivative(&self) -> bool { matches!(self.candidate, Candidate::Derivative) }
 
     pub(super) fn abort(&mut self) {
+        self.owner.fence();
         self.pending.abort();
         self.candidate = Candidate::Lost;
+    }
+}
+
+impl Drop for RootFlight {
+    fn drop(&mut self) {
+        if matches!(self.candidate, Candidate::Pending(_) | Candidate::Derivative) { self.abort(); }
     }
 }
 
@@ -146,9 +153,9 @@ pub(super) enum RootDependency<'a> {
 impl RootDependency<'_> {
     fn lost(&self, runtime: &mut PoolRuntime, reason: &'static str) -> PoolRuntimeError {
         match self {
-            Self::File(_) => runtime.fence_hosted_filesystem_checkpoint(reason),
+            Self::File(_) => runtime.fence_hosted_publication(reason),
             Self::Volume { .. } => {
-                runtime.publication_requires_reopen = true;
+                runtime.pending_payload.fence();
                 PoolRuntimeError::PublicationRequiresReopen
             }
         }
@@ -162,7 +169,7 @@ impl PoolRuntime {
         -> tidefs_local_object_store::Result<Option<tidefs_local_object_store::pool::transactions::CarrierDrain>>
     {
         self.pool.require_host(host)?;
-        if !self.publisher.idle() || self.file_dependencies().materializing(dataset) { return Ok(None); }
+        if !self.publisher.idle() || self.import_dependencies().materializing(dataset) { return Ok(None); }
         Ok(host.transactions().try_carrier_drain())
     }
 
@@ -197,13 +204,17 @@ impl PoolRuntime {
         }
         self.publisher.require_idle()?;
         let Some(host) = turn.publication_host() else {
-            self.publication_requires_reopen = true;
+            self.pending_payload.fence();
             return Err(PoolRuntimeError::PublicationRequiresReopen);
         };
         self.pool.require_host(host)?;
         let RootOffer { mut closure, len, protected, contract, deadline } = offer;
-        let single = self.raw_canonical_selection;
-        if single != self.pool.raw_canonical_selection() { return Ok(RootIssue::Declined(closure)); }
+        // An inventory change can move a root without changing its birth.
+        // Bind before issue, never in the middle of a posted continuation.
+        let single = self.raw_canonical_birth;
+        if single != self.pool.settled_raw_canonical_birth() {
+            return Ok(RootIssue::Declined(closure));
+        }
         self.check_root_for_selection(&mut closure.next)?;
         let can_place_file = single.is_some() && turn.permits_follower();
         // Both contracts pay for a complete new root. A younger private
@@ -260,11 +271,11 @@ impl PoolRuntime {
             Ok(Some(posted)) => posted,
             Ok(None) if !host.lost() && !self.publication_requires_reopen() => return Ok(RootIssue::Declined(closure)),
             Ok(None) => {
-                self.publication_requires_reopen = true;
+                self.pending_payload.fence();
                 return Err(PoolRuntimeError::PublicationRequiresReopen);
             }
             Err(error) if host.lost() || self.publication_requires_reopen() => {
-                self.publication_requires_reopen = true;
+                self.pending_payload.fence();
                 return Err(PoolRuntimeError::PublicationOutcomeUncertain(error));
             }
             Err(error) => return Err(error.into()),
@@ -306,7 +317,7 @@ impl PoolRuntime {
             || self.pending_metadata.is_some() || self.external_mutation_deadline.is_some()
             || !Arc::ptr_eq(&flight.owner, &self.pending_payload)
             || self.root.generation != flight.generation || self.pool.placement_epoch() != flight.epoch
-            || self.raw_canonical_selection != flight.single
+            || self.raw_canonical_birth != flight.single
             || (flight.single.is_none() && (self.root.replicated_volume.is_some()
                 || !self.pool.has_complete_raw_protection_mirror()))
             || !self.covers_dependency(&dependency)
@@ -319,7 +330,7 @@ impl PoolRuntime {
             Ok(true) => (),
             Err(error) => {
                 flight.abort();
-                self.publication_requires_reopen = true;
+                self.pending_payload.fence();
                 return Err(PoolRuntimeError::PublicationOutcomeUncertain(error));
             }
         }

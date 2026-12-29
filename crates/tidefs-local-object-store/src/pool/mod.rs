@@ -1081,6 +1081,37 @@ pub struct RawCanonicalSelection {
     selection_digest: [u8; 32],
 }
 
+/// Identity retained across inventory movement. No address or authority
+/// to reuse an earlier read. Both frame names and the raw segment are
+/// fixed by the canonical pair; the selector digest covers the receipt.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RawCanonicalBirth {
+    member: [u8; 16],
+    topology: u64,
+    payload: FrameBirth,
+    receipt: FrameBirth,
+    selection_digest: [u8; 32],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct FrameBirth {
+    sequence: u64,
+    len: u64,
+    checksum: crate::IntegrityDigest64,
+}
+
+impl RawCanonicalSelection {
+    fn birth(&self) -> Option<RawCanonicalBirth> {
+        let pair = self.records.under_key(Pool::canonical_root_key())?;
+        let birth = |row: RawFrame| FrameBirth { sequence: row.sequence, len: row.len, checksum: row.checksum };
+        Some(RawCanonicalBirth {
+            member: pair.member, topology: pair.topology,
+            payload: birth(pair.payload), receipt: birth(pair.receipt),
+            selection_digest: self.selection_digest,
+        })
+    }
+}
+
 /// Local evidence from one closed startup read. It is not a serving selection
 /// or a durable descriptor, and cannot be passed to the staging APIs.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -5563,10 +5594,28 @@ impl Pool {
         self.raw_store_mutation_allowed.join_host(cap, self.worker_budget.clone())
     }
 
-    /// Before startup preparation, prove that the exact serving claim
-    /// is still held by this Pool. The carrier keeps its owner throughout.
-    pub fn require_unspent_host_io(&self) -> std::io::Result<()> {
-        self.raw_store_mutation_allowed.require_unspent_host()
+    /// Only registration by the admitted serving owner, not discovery,
+    /// inspection or a new sibling, can settle an ordinary split choice.
+    pub fn prepare_serving_claim(&mut self, local_writer: bool) -> std::io::Result<()> {
+        self.raw_store_mutation_allowed.require_unspent_host()?;
+        if !local_writer || !self.hosted_selection_pending()
+            || !(self.has_single_raw_checkpoint_inventory() || self.has_hosted_mirror_read_layout())
+            || self.devices.iter().any(|d| !d.is_online_direct_member()
+                || d.store().pending_filesystem_intent_repair_dataset().is_some())
+        { return Ok(()); }
+        self.ensure_writable("restore serving selection").map_err(std::io::Error::other)?;
+        for device in &mut self.devices {
+            device.store_mut().restore_serving_selection().map_err(std::io::Error::other)?;
+        }
+        Ok(())
+    }
+
+    /// Split copies are a cold-open condition, not a miss on a requested
+    /// object. Read-only and intent recovery keep the selected owner view.
+    pub fn hosted_selection_pending(&self) -> bool {
+        self.devices.len() <= 2 && self.devices.iter().any(|d| {
+            d.single_raw_receipt_store().is_some_and(LocalObjectStore::serving_selection_needs_repair)
+        })
     }
 
     /// Release a serving claim that remained guarded for its entire life.
@@ -13537,9 +13586,9 @@ impl Pool {
     }
 
     /// Reuse a same-operation selector seal only on the exact quiet raw member.
-    pub fn try_reuse_scoped_file_barrier(&mut self, selected: RawCanonicalSelection) -> Result<bool> {
-        if self.raw_canonical_selection() != Some(selected)
-            || !self.raw_primary_store().selector_covers_final_barrier(selected.records.receipt.sequence)
+    pub fn try_reuse_scoped_file_barrier(&mut self, birth: RawCanonicalBirth) -> Result<bool> {
+        let Some(selected) = self.bind_raw_canonical(birth) else { return Ok(false); };
+        if !self.raw_primary_store().selector_covers_final_barrier(selected.records.receipt.sequence)
             || self.raw_primary_store().space_accounting_dirty()
         {
             return Ok(false);
@@ -13550,11 +13599,26 @@ impl Pool {
         Ok(true)
     }
 
+    /// Record the identity of the verified root, not whether the append
+    /// window happens to be ready right now. Never use as a location.
+    pub fn raw_canonical_birth(&self) -> Option<RawCanonicalBirth> {
+        self.raw_canonical_selection_from(LocalObjectStore::indexed_canonical_locations)?.birth()
+    }
+
+    pub fn settled_raw_canonical_birth(&self) -> Option<RawCanonicalBirth> {
+        self.raw_canonical_selection()?.birth()
+    }
+
+    /// Fresh physical evidence for an existing import. A caller retaining
+    /// a prior ticket still has to compare both complete locations.
+    pub fn bind_raw_canonical(&self, birth: RawCanonicalBirth) -> Option<RawCanonicalSelection> {
+        self.raw_canonical_selection().filter(|now| now.birth() == Some(birth))
+    }
+
     /// Bind an already imported or just installed root to its exact settled
     /// selector and consecutive indexed births. No member I/O or history search.
     pub fn raw_canonical_selection(&self) -> Option<RawCanonicalSelection> {
         self.raw_canonical_selection_from(LocalObjectStore::raw_replacement_predecessor_locations)
-            .filter(|selected| selected.records.payload.payload_len <= 64 * 1024)
     }
 
     fn raw_canonical_selection_from(
@@ -13571,7 +13635,7 @@ impl Pool {
         }
         let store = self.raw_primary_store();
         let (payload, receipt) = locations(store, key)?;
-        if receipt.payload_len > 4096 {
+        if payload.payload_len > 64 * 1024 || receipt.payload_len > 4096 {
             return None;
         }
         Some(RawCanonicalSelection {
@@ -43115,9 +43179,20 @@ mod tests {
         pool.put(IoClass::Data, root, b"predecessor").unwrap();
         pool.sync_all().unwrap();
         let before = pool.raw_canonical_selection().expect("fresh canonical selection");
+        let imported = pool.raw_canonical_birth().unwrap();
+        assert_eq!(pool.bind_raw_canonical(imported), Some(before));
         let moved = pool.raw_primary_store_mut().relocate_indexed_root_for_test(root);
         assert_ne!(before.records.payload.record_offset, moved.record_offset);
         assert_eq!(before.records.payload.sequence, moved.sequence);
+        let rebound = pool.bind_raw_canonical(imported).unwrap();
+        assert_eq!(rebound.records.payload, moved);
+        assert_ne!(before, rebound);
+        let mut other = imported;
+        other.selection_digest[0] ^= 1;
+        assert!(pool.bind_raw_canonical(other).is_none());
+        let mut other = imported;
+        other.receipt.sequence += 1;
+        assert!(pool.bind_raw_canonical(other).is_none());
         let mut budget = ReplacementReadCredit { reads: 128, bytes: 1 << 20 };
         let unused = budget;
         assert!(pool.verify_replacement_selection(before, &mut budget).unwrap().is_none());
@@ -43145,6 +43220,8 @@ mod tests {
         pool.sync_all().unwrap();
         let selected = pool.get_with_current_receipt(IoClass::Data, root).unwrap().unwrap();
         assert_eq!(selected.0, b"successor");
+        assert!(pool.bind_raw_canonical(imported).is_none());
+        assert!(pool.raw_canonical_birth().is_some());
         drop(pool);
         let cold = Pool::open_read_only_existing(config, properties, &options).unwrap();
         assert_eq!(cold.get_with_current_receipt(IoClass::Data, root).unwrap(), Some(selected));

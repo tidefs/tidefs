@@ -437,6 +437,15 @@ impl Active {
             }
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn verify_hosted_window(self, file: &File, path: &Path,
+        receipt: super::raw_receipt_selection::Selection,
+    ) -> Result<()> {
+        self.verify_settled_selectors(file, path)?;
+        receipt.verify_checkpoint_predecessor(file, path)?;
+        verify_stop(file, path, self.start)
+    }
+
     // The owner already verified and loaded the descriptor and inventory.
     // Do not follow a changed selector or reread the entire inventory here.
     pub(super) fn verify_settled_selectors(self, file: &File, path: &Path) -> Result<()> {
@@ -1302,37 +1311,66 @@ impl Transition {
     }
 
     pub(super) fn publish(self, file: &File, path: &Path, positioned: RawPositionedIo) -> Result<Active> {
-        self.publish_checked(file, path, positioned, || Ok(()))
-    }
-
-    pub(super) fn publish_checked(self, file: &File, path: &Path, positioned: RawPositionedIo,
-        still_authorized: impl FnOnce() -> Result<()>) -> Result<Active>
-    {
         self.verify_prepared(file, path, positioned)?;
-        still_authorized()?;
         self.select(file, path, positioned)
     }
 
     #[cfg(target_os = "linux")]
     pub(super) fn publish_hosted_base(self, file: &File, path: &Path,
-        readback: &mut super::host_repack::InventoryReadback<'_>, current: &dyn Fn() -> bool,
-        still_authorized: impl FnOnce() -> Result<()>,
+        receipt: super::raw_receipt_selection::Selection,
+        readback: Option<&mut super::host_repack::InventoryReadback<'_>>, current: &dyn Fn() -> bool,
     ) -> super::host_repack::InventoryResult<Active> {
         let once = RawPositionedIo::SingleAttempt;
-        self.verify_prepared_with(file, path, once, |offset, bytes| readback.compare(offset, bytes, current))?;
-        still_authorized()?;
-        Ok(self.select(file, path, once)?)
+        match readback {
+            Some(returns) => self.verify_prepared_with(file, path, once,
+                |offset, bytes| returns.compare(offset, bytes, current))?,
+            None => self.verify_prepared(file, path, once)?,
+        }
+        Ok(self.select_hosted(file, path, once, receipt, || {
+            if !current() { return Err(invalid("retaining refill lost its selector turn")); }
+            Ok(())
+        })?)
     }
 
     #[cfg(target_os = "linux")]
     pub(super) fn publish_staged(self, file: &File, path: &Path, positioned: RawPositionedIo,
-        still_authorized: impl FnOnce() -> Result<()>,
+        receipt: super::raw_receipt_selection::Selection, still_authorized: impl FnOnce() -> Result<()>,
     ) -> Result<Active> {
         // The exclusive repack already verified the full prepared image
         // and every copy without releasing either writer or raw read gate.
         self.verify_prepared_controls(file, path, positioned)?;
+        self.select_hosted(file, path, positioned, receipt, still_authorized)
+    }
+
+    // Both retaining refill and relocation transfer a complete inventory,
+    // not a delta or virgin serial seal. The new stop can still belong to
+    // the predecessor until both durable selector copies have changed.
+    #[cfg(target_os = "linux")]
+    fn select_hosted(self, file: &File, path: &Path, positioned: RawPositionedIo,
+        receipt: super::raw_receipt_selection::Selection, still_authorized: impl FnOnce() -> Result<()>,
+    ) -> Result<Active> {
+        if self.keeps_append || !self.next.has_empty_checkpoint(self.next.start)
+            || self.next.held_workspace().is_some()
+        { return Err(invalid("hosted inventory needs a fresh append window")); }
+        let once = RawPositionedIo::SingleAttempt;
+        let mut observed = [0; super::RECORD_HEADER_LEN];
+        once.read_at(file, &mut observed, self.next.start)
+            .map_err(|error| io_error("observe hosted inventory stop", path, error))?;
+        // A crash after the first selector already exposes this header to
+        // replay. Even a damaged header of the new epoch is ambiguous.
+        if crate::record_wire::observed_window_epoch(&observed) == self.next.epoch() {
+            return Err(invalid("hosted inventory found a preexisting successor record"));
+        }
+        receipt.verify_checkpoint_predecessor(file, path)?;
         still_authorized()?;
-        self.select(file, path, positioned)
+        let next = self.select(file, path, positioned)?;
+        if observed != [0; super::RECORD_HEADER_LEN] {
+            once.write_at(file, &[0; super::RECORD_HEADER_LEN], next.start)
+                .map_err(|error| io_error("initialize hosted inventory stop", path, error))?;
+            once.sync_data(file).map_err(|error| io_error("sync hosted inventory stop", path, error))?;
+        }
+        next.verify_hosted_window(file, path, receipt)?;
+        Ok(next)
     }
 
     fn select(self, file: &File, path: &Path, positioned: RawPositionedIo) -> Result<Active> {
@@ -1350,6 +1388,15 @@ impl Transition {
                                 RawPositionedIo::SingleAttempt)?;
         Ok(self.next)
     }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn verify_stop(file: &File, path: &Path, at: u64) -> Result<()> {
+    let mut bytes = [0xff; super::RECORD_HEADER_LEN];
+    RawPositionedIo::SingleAttempt.read_at(file, &mut bytes, at)
+        .map_err(|error| io_error("verify hosted inventory stop", path, error))?;
+    if bytes != [0; super::RECORD_HEADER_LEN] { return Err(invalid(super::RAW_TAIL_TERMINATOR_CHANGED)); }
+    Ok(())
 }
 
 fn write_selector(

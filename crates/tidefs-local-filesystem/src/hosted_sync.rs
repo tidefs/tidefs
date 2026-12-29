@@ -327,7 +327,7 @@ impl Selection {
 }
 
 impl Selection {
-    fn revoke(dependencies: &tidefs_pool_runtime::FileDependencies, flight: &mut Option<Box<Flight>>) {
+    fn revoke(dependencies: &tidefs_pool_runtime::ImportDependencies, flight: &mut Option<Box<Flight>>) {
         if let Some(flight) = flight.take() {
             // Revoke the import and this flight's exact waiters without
             // borrowing whichever attachment happens to be selected.
@@ -814,8 +814,7 @@ impl PoolDatasetOwner {
     }
 
     pub(super) fn abandon_hosted_checkpoint(&mut self) {
-        self.store.file_dependencies().fence();
-        self.store.fence_hosted_filesystem_checkpoint("lost mounted checkpoint completion");
+        self.store.fence_hosted_publication("lost mounted checkpoint completion");
         self.arm_mutation_reopen_fence();
     }
 

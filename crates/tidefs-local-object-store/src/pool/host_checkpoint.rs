@@ -225,13 +225,19 @@ impl PendingHostCheckpoint {
     pub fn abort(&mut self) {
         self.full = None;
         if self.custody.is_none() { return; }
+        // A checked terminal errno retires the exact loan, not the
+        // publication debt. A stale turn, local validation error or lost
+        // reply still requires disconnect before releasing any resource.
+        let returned = self.pending.as_ref().is_some_and(Pending::reported_failure) && self.current_turn();
         self.owner.fence_transition();
-        self.host.disconnect();
+        if !returned { self.host.disconnect(); }
         self.pending.take();
         self.derivative_post.take();
         self.raw.clear();
         self.derivative.take();
-        self.custody.take();
+        if let Some(ticket) = self.custody.take() {
+            if returned { ticket.release_returned(); }
+        }
         self.phase = Phase::Aborted;
     }
 
@@ -257,7 +263,7 @@ impl PendingHostCheckpoint {
     fn finish(&mut self) {
         self.pending.take();
         self.raw.clear();
-        self.custody.take().expect("terminal checkpoint custody").complete();
+        self.custody.take().expect("terminal checkpoint custody").release_returned();
         self.phase = Phase::Finished;
     }
 }

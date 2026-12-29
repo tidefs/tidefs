@@ -557,7 +557,7 @@ mod tests {
                 let opened = opened.unwrap();
                 assert_eq!(opened.generation(), composition.generation);
                 assert!(opened.ingest_startup_root_identity().is_some());
-                assert!(opened.raw_canonical_selection.is_none());
+                assert!(opened.raw_canonical_birth.is_none());
                 let ordinary = Pool::open_read_only_existing(config.clone(), PoolProperties::default(), &options).unwrap();
                 assert!(matches!(crate::PoolRuntime::open(ordinary), Err(PoolRuntimeError::CorruptRoot("bad Pool-root header"))));
             }

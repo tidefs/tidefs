@@ -13000,6 +13000,15 @@ impl LocalObjectStore {
         }))
     }
 
+    /// Apart from the semantic root, the successor also owns an exact,
+    /// usable first append. Only adopt after verifying its durable stop.
+    #[cfg(target_os = "linux")]
+    fn adopt_hosted_window(&mut self, next: raw_span::Active) {
+        self.current_offset = next.start;
+        self.raw_span = Some(next);
+        self.hosted_empty_stop = Some(host_checkpoint::EmptyStop::for_span(next));
+    }
+
     fn raw_checkpoint_conflicts(&self, plan: &RawCheckpointPlan) -> bool {
         self.raw_bodies.ranges().any(|held| {
             #[cfg(target_os = "linux")]
@@ -13450,6 +13459,40 @@ impl LocalObjectStore {
         let frame = encode_record_frame(record, payload);
         let witness = InventoryInstall { destination, digest: frame.digest };
         Ok((frame, witness))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn serving_selection_needs_repair(&self) -> bool {
+        self.raw_receipt_selection.is_some_and(|choice| choice.needs_repair())
+            || self.raw_span.is_some_and(|span| span.needs_repair())
+    }
+
+    /// Only a new, admitted writer with the original serving claim may
+    /// restore cold copies here. A repair sync cannot select a new root.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn restore_serving_selection(&mut self) -> Result<()> {
+        if !self.serving_selection_needs_repair() { return Ok(()); }
+        self.ensure_writable("restore serving selectors")?;
+        self.ensure_pool_raw_mutation_allowed()?;
+        if !self.pool_bound_block_member || self.raw_read_pins_active()
+            || self.prepublication_append_start.is_some() || self.prepublication_tail_verification_deferred
+            || self.prepared_receipt_activation.is_some() || self.raw_bodies.ranges().next().is_some()
+        { return Err(StoreError::InvalidOptions { reason: "serving selector repair requires a quiet member" }); }
+        let receipt = self.raw_receipt_selection.ok_or(StoreError::InvalidOptions {
+            reason: "serving selector repair lacks a receipt choice",
+        })?;
+        let span = self.raw_span.ok_or(StoreError::InvalidOptions {
+            reason: "serving selector repair lacks an active span",
+        })?;
+        // A later intact choice or changed repair roster invalidates the
+        // import. Never restore an older, still readable copy over it.
+        let verify = || -> Result<()> {
+            receipt.verify_repair_choice(&self.current_file, &self.root)?;
+            if !span.needs_repair() { span.verify_settled_selectors(&self.current_file, &self.root)?; }
+            Ok(())
+        };
+        verify().inspect_err(|_| self.fence_raw_checkpoint_predecessor())?;
+        self.repair_raw_selectors()
     }
 
     fn repair_raw_selectors(&mut self) -> Result<()> {
@@ -15212,9 +15255,16 @@ impl LocalObjectStore {
     pub(crate) fn raw_replacement_predecessor_locations(
         &self, key: ObjectKey,
     ) -> Option<(ObjectLocation, ObjectLocation)> {
-        if !self.raw_selectors_need_no_barrier_work() {
-            return None;
-        }
+        if !self.raw_selectors_need_no_barrier_work() { return None; }
+        self.indexed_canonical_locations(key)
+    }
+
+    /// Identify the selected pair at import even if the span still needs
+    /// a seal. Only raw_replacement_predecessor_locations grants a settled
+    /// location, and callers must use it again before physical work.
+    pub(crate) fn indexed_canonical_locations(
+        &self, key: ObjectKey,
+    ) -> Option<(ObjectLocation, ObjectLocation)> {
         let chosen = self.raw_receipt_selection?.receipt()?;
         let (payload, receipt) = self.raw_evidence_locations(key, crate::pool::canonical_root_receipt_key())?;
         // Inventory relocation preserves births but can move either frame
@@ -23150,6 +23200,11 @@ mod block_device_open_tests {
                 }
                 assert!(store.join_hosted_idle_repack(work, || !host.lost()).unwrap() > 0);
                 assert!(!gate.host_selecting());
+                let settled = store.raw_span.unwrap();
+                assert!(settled.has_empty_checkpoint(store.current_offset));
+                assert_eq!(store.hosted_empty_stop, Some(host_checkpoint::EmptyStop::for_span(settled)));
+                raw_span::verify_stop(&store.current_file, &image, store.current_offset).unwrap();
+                assert!(!store.hosted_prefix_stop_due());
                 assert!(parked.pin_shared().is_none());
                 assert!(store.raw_read_source().unwrap().unwrap().pin_shared().is_some());
             } else {

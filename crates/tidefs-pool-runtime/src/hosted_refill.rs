@@ -46,10 +46,10 @@ impl PoolRuntime {
             || !self.held_reclaim_payload_bytes(self.root.file_reservations.total)
                 .is_ok_and(|held| held <= work.paid)
         {
-            return Err(self.fence_hosted_filesystem_checkpoint("lost retaining inventory cut"));
+            return Err(self.fence_hosted_publication("lost retaining inventory cut"));
         }
         if let Err(error) = self.pool.join_host_body_refill(work.member) {
-            self.publication_requires_reopen = true;
+            self.pending_payload.fence();
             return Err(PoolRuntimeError::PublicationOutcomeUncertain(error));
         }
         self.publisher = Publisher::Idle;
@@ -59,7 +59,7 @@ impl PoolRuntime {
     pub fn service_hosted_markers(&mut self, turn: &CheckpointTurn) -> Result<()> {
         self.ensure_publishable()?;
         if turn.publication_host().is_none() || !turn.is_maintenance() {
-            return Err(self.fence_hosted_filesystem_checkpoint("lost maintenance marker ticket"));
+            return Err(self.fence_hosted_publication("lost maintenance marker ticket"));
         }
         if !self.host_body_refill_due() { return Ok(()); }
         let floor = self.held_reclaim_payload_bytes(self.root.file_reservations.total)?;
@@ -160,12 +160,12 @@ impl PoolRuntime {
             // Drop physical custody before permitting another owner turn.
             // An unjoined reservation fences the raw gate on drop.
             drop(reserved);
-            return Err(self.fence_hosted_filesystem_checkpoint("lost paid idle relocation"));
+            return Err(self.fence_hosted_publication("lost paid idle relocation"));
         }
         let result = self.pool.join_hosted_idle_repack(reserved.root, reserved.work);
         self.publisher = Publisher::Idle;
         if self.pool.mutation_requires_reopen() {
-            self.publication_requires_reopen = true;
+            self.pending_payload.fence();
             return Err(PoolRuntimeError::PublicationOutcomeUncertain(result.err().unwrap_or(
                 StoreError::InvalidOptions { reason: "idle relocation lost member custody" }
             )));

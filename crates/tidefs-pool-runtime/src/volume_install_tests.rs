@@ -360,7 +360,9 @@ fn abandoning_a_body_choice_fences_before_releasing_the_export() {
     pending.wait_for_progress(Instant::now() + Duration::from_secs(5)).unwrap();
     assert!(!pending.join_body(&mut runtime).unwrap());
     assert!(runtime.pool.host_selector_busy());
+    let observer = runtime.import_dependencies();
     assert!(matches!(pending.cancel_at_deadline(), PoolRuntimeError::PublicationRequiresReopen));
+    assert!(observer.fenced());
     assert!(host.lost());
     assert!(runtime.publication_requires_reopen());
     assert_eq!(runtime.dataset_root(id).unwrap(), before);

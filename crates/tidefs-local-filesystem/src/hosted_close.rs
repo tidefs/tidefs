@@ -21,7 +21,7 @@ pub struct HostedClose {
     ready: Option<PreparedFileChunks>,
     port_wait: Option<FileBodyWait>,
     phase: Phase,
-    loss: Option<(tidefs_pool_runtime::FileDependencies, super::SyncGate)>,
+    loss: Option<(tidefs_pool_runtime::ImportDependencies, super::SyncGate)>,
     // Drop after the body's custody guard (including on lost completion).
     grant: Option<tidefs_pool_runtime::PayloadSeal>,
     assembly: Option<FileAssembly>,
@@ -499,7 +499,7 @@ impl SharedPoolDatasetOwner {
         // A selector started on the previous poll must be completed even
         // when a concurrent mutation has made the logical result stale.
         owner.ensure_mutation_allowed("join immutable file patch").map_err(|e| map_errno(&e))?;
-        let returned = owner.store.collect_file_placements(&mut patch.body);
+        let returned = owner.store.collect_hosted_placements(&mut patch.body);
         if !matches!(&returned, Ok(None)) {
             if let Some((_, files)) = drain { files.place(None); }
         }

@@ -522,7 +522,9 @@ impl CheckpointCustody {
         }).is_ok()
     }
 
-    pub(crate) fn complete(mut self) { self.exposed = false; }
+    /// The last provider operation returned under this ticket. This is
+    /// not proof of durable selection: a reported errno returns custody too.
+    pub(crate) fn release_returned(mut self) { self.exposed = false; }
 }
 
 impl Drop for CheckpointCustody {

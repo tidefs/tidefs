@@ -3954,7 +3954,7 @@ impl Drop for PreparationPermit<'_> {
 pub struct SharedPoolDatasetOwner {
     owner: Arc<Mutex<PoolDatasetOwner>>,
     #[cfg(target_os = "linux")]
-    dependencies: tidefs_pool_runtime::FileDependencies,
+    dependencies: tidefs_pool_runtime::ImportDependencies,
     #[cfg(target_os = "linux")]
     host_io: Arc<std::sync::OnceLock<tidefs_local_object_store::host_io::HostIo>>,
     // Per attachment, shared by clones. Only a hint: the selected engine's
@@ -4015,7 +4015,7 @@ impl SharedPoolDatasetOwner {
         owner.publish_dataset_space(&published_dataset_space);
         Self {
             #[cfg(target_os = "linux")]
-            dependencies: owner.store.file_dependencies(),
+            dependencies: owner.store.import_dependencies(),
             #[cfg(target_os = "linux")]
             host_io: Arc::default(),
             #[cfg(target_os = "linux")]
@@ -5185,7 +5185,7 @@ impl SharedPoolDatasetOwner {
         #[cfg(target_os = "linux")]
         loop {
             use tidefs_pool_runtime::PoolRuntimeError;
-            if self.host_io().is_some_and(|host| host.lost()) {
+            if self.hosted_import_fenced() {
                 return Err(PoolRuntimeError::PublicationRequiresReopen.into());
             }
             if Instant::now() >= until { return Err(PoolRuntimeError::volume_selector_busy().into()); }
@@ -5402,7 +5402,7 @@ impl SharedPoolDatasetOwner {
             // Lower custody loss is already sticky. Do not wait again on
             // the owner just to mirror that fence into filesystem state.
             if let Some(mut owner) = self.try_borrow_mut() {
-                if owner.store.publication_requires_reopen() || self.host_io().is_some_and(|host| host.lost()) {
+                if owner.store.publication_requires_reopen() || self.hosted_import_fenced() {
                     owner.arm_mutation_reopen_fence();
                 }
             }
@@ -5410,16 +5410,11 @@ impl SharedPoolDatasetOwner {
         result
     }
 
-    /// The host has not proved that every lent member description was
-    /// returned. Stop this import, not just the exporting volume.
+    /// The manager and every carrier observe the same import even while
+    /// another caller owns the engine. A fence is not a shutdown request.
     #[cfg(target_os = "linux")]
-    pub fn ensure_volume_host_live(&self) -> Result<()> {
-        if self.host_io().is_some_and(|host| host.lost()) {
-            let mut owner = self.borrow_mut();
-            owner.arm_mutation_reopen_fence();
-            return Err(FileSystemError::MutationRequiresReopen { operation: "hosted volume I/O" });
-        }
-        Ok(())
+    pub fn hosted_import_fenced(&self) -> bool {
+        self.dependencies.unavailable(self.host_io())
     }
 
     /// Nonblocking admission for a deadline-bound volume callback. A
@@ -5428,24 +5423,23 @@ impl SharedPoolDatasetOwner {
     #[cfg(target_os = "linux")]
     pub fn try_borrow_volume(&self) -> Result<Option<SharedPoolOwnerGuard<'_>>> {
         use tidefs_types_vfs_core::Errno;
-        let lost = self.host_io().is_some_and(|host| host.lost());
+        self.check_volume_host_live()?;
         match self.try_borrow_checked() {
-            Ok(mut guard) if lost || self.host_io().is_some_and(|host| host.lost()) => {
-                guard.arm_mutation_reopen_fence();
+            Ok(guard) if self.hosted_import_fenced() || guard.store.publication_requires_reopen() => {
+                self.dependencies.fence();
                 Err(FileSystemError::MutationRequiresReopen { operation: "hosted volume I/O" })
             }
             Ok(guard) => Ok(Some(guard)),
-            Err(Errno::EBUSY) if !lost => Ok(None),
+            Err(Errno::EBUSY) => Ok(None),
             Err(_) => Err(FileSystemError::MutationRequiresReopen { operation: "borrow hosted volume owner" }),
         }
     }
 
     #[cfg(target_os = "linux")]
     pub fn check_volume_host_live(&self) -> Result<()> {
-        if self.host_io().is_some_and(|host| host.lost()) {
-            // Never wait behind the owner just to mirror a sticky HostIo
-            // loss into its local fence. The next owner also sees the loss.
-            let _ = self.try_borrow_volume();
+        if self.hosted_import_fenced() {
+            // The manager notifies sync waiters. An I/O callback must not
+            // wait for the owner, switch datasets or repeatedly stop work.
             return Err(FileSystemError::MutationRequiresReopen { operation: "hosted volume I/O" });
         }
         Ok(())
@@ -5561,11 +5555,33 @@ impl SharedPoolDatasetOwner {
         }
     }
 
+    /// Notify waiters on every attachment before retiring the manager's
+    /// watch. This does not drain or unmount the carriers. A live collector
+    /// may still need the owner before it can return its original custody.
+    #[cfg(target_os = "linux")]
+    pub fn quiesce_fenced_import(&self) -> bool {
+        if !self.hosted_import_fenced() { return false; }
+        match self.try_borrow_checked() {
+            Ok(mut owner) => owner.arm_mutation_reopen_fence(),
+            Err(tidefs_types_vfs_core::Errno::EBUSY) => return false,
+            // A poisoned owner cannot service more turns either.
+            Err(_) => (),
+        }
+        true
+    }
+
     /// Reprice on registration, on low-water wakes and on the management
     /// clock even if FUSE never goes idle. False owes one bounded retry:
     /// no new successful placement is required for it to run.
     #[cfg(target_os = "linux")]
     pub fn service_host_body_pressure(&self) -> Result<bool> {
+        // A refusal or a busy owner is a normal result. Errors escaping
+        // the management turn are terminal, never a request to unmount.
+        self.service_pressure_turn().inspect_err(|_| self.dependencies.fence())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn service_pressure_turn(&self) -> Result<bool> {
         let Some(host) = self.host_io() else { return Ok(true); };
         let mut owner = match self.try_borrow_checked() {
             Ok(owner) => owner,
@@ -5574,8 +5590,7 @@ impl SharedPoolDatasetOwner {
             Err(tidefs_types_vfs_core::Errno::EBUSY) => return Ok(!host.transactions().refill_notified()),
             Err(_) => return Err(FileSystemError::MutationRequiresReopen { operation: "host body pressure" }),
         };
-        if host.lost() || self.dependencies.fenced() {
-            owner.arm_mutation_reopen_fence();
+        if self.hosted_import_fenced() || owner.store.publication_requires_reopen() {
             return Err(FileSystemError::MutationRequiresReopen { operation: "host body pressure" });
         }
         if let Some((dataset, group)) = self.dependencies.abandoned_drain() {
@@ -5637,7 +5652,11 @@ impl SharedPoolDatasetOwner {
         let Some(turn) = host.transactions().try_refill() else { return Ok(false); };
         // A metadata request may have ceded this cut before it bought
         // space. Service it under the same ticket, then reprice the body.
-        if owner.service_create_pressure() {
+        let pending = owner.service_create_pressure();
+        if owner.store.publication_requires_reopen() {
+            return Err(FileSystemError::MutationRequiresReopen { operation: "service create pressure" });
+        }
+        if pending {
             // Record the debt under the owner and ticket. A retried create
             // cannot slip between this handoff and the management poll.
             // As with a pinned reprice, yield both without a preference.
@@ -5680,7 +5699,7 @@ impl SharedPoolDatasetOwner {
                 drop(owner);
                 drop(turn);
                 let observed = plan.observe(self);
-                self.ensure_volume_host_live()?;
+                self.check_volume_host_live()?;
                 match observed {
                     Ok(Some(verified)) => {
                         if let Some(mut current) = self.try_borrow_mut() {
@@ -5947,7 +5966,7 @@ impl SharedPoolDatasetOwner {
         cursor.after = next;
         let result = plan.observe(self);
         #[cfg(target_os = "linux")]
-        if hosted { self.ensure_volume_host_live()?; }
+        if hosted { self.check_volume_host_live()?; }
         // Never repeat a sent read down the ordinary foreground path. A
         // refusal cannot move the protection cursor or retire a single key.
         let verified = match result {
@@ -8483,7 +8502,7 @@ impl PoolDatasetOwner {
     fn arm_mutation_reopen_fence(&mut self) {
         self.filesystem.sync_gate.fence();
         #[cfg(target_os = "linux")]
-        if self.store.file_dependencies().fenced() {
+        if self.store.publication_requires_reopen() {
             for filesystem in self.parked_filesystems.values() {
                 filesystem.sync_gate.fence();
             }
@@ -13418,7 +13437,7 @@ impl PoolDatasetOwner {
     #[cfg(target_os = "linux")]
     fn departing_work_is_clean(&self) -> Result<bool> {
         Ok(self.filesystem.departing_orphans.lock().unwrap().is_empty()
-            && !self.store.file_dependencies().owes_file_drain(self.filesystem.mounted_dataset_id)
+            && !self.store.import_dependencies().owes_file_drain(self.filesystem.mounted_dataset_id)
             && self.mounted_mutation_quiescence_failure_with::<true>().is_none()
             && !self.repair_service_due()
             && self.filesystem.deferred_rewrite_trims.is_empty()
@@ -21615,7 +21634,7 @@ impl PoolDatasetOwner {
         }
         #[cfg(target_os = "linux")]
         if let Some(log) = self.filesystem.commit_group.last_commit_log.as_ref() {
-            self.store.file_dependencies().finish_file_drains(
+            self.store.import_dependencies().finish_file_drains(
                 self.filesystem.mounted_dataset_id, log.commit_group.0,
             );
         }
@@ -23277,8 +23296,7 @@ impl PoolDatasetOwner {
     /// Report the local persistence latches used by mounted mutation admission.
     pub fn mutation_requires_reopen(&self) -> bool {
         #[cfg(target_os = "linux")]
-        if self.member_service.as_ref().is_some_and(|host| host.lost())
-            || self.store.file_dependencies().fenced() { return true; }
+        if self.member_service.as_ref().is_some_and(|host| host.lost()) { return true; }
         self.filesystem.mutation_requires_reopen
             || self.filesystem.intent_log.requires_reopen()
             || self.store.publication_requires_reopen()
@@ -23315,7 +23333,7 @@ impl PoolDatasetOwner {
                 Some(FileDrainAccess::Buffer { .. } | FileDrainAccess::VolumePeer(_)) => return Err(FileSystemError::DirtyAdmissionDeferred),
                 None => None,
             };
-            if !self.store.file_dependencies().permits(self.filesystem.mounted_dataset_id, ticket) {
+            if !self.store.import_dependencies().permits(self.filesystem.mounted_dataset_id, ticket) {
                 return Err(FileSystemError::DirtyAdmissionDeferred);
             }
         }
@@ -23328,7 +23346,7 @@ impl PoolDatasetOwner {
             self.ensure_write_fence(operation)?;
             if *granted != inode || self.selecting.is_some() || !self.store.hosted_volume_checkpoint_active()
                 || !self.store.can_admit_checkpoint_successor()
-                || !self.store.file_dependencies().permits(self.filesystem.mounted_dataset_id, None)
+                || !self.store.import_dependencies().permits(self.filesystem.mounted_dataset_id, None)
             { return Err(FileSystemError::DirtyAdmissionDeferred); }
             return Ok(());
         }
@@ -23336,7 +23354,7 @@ impl PoolDatasetOwner {
         if let Some(FileDrainAccess::Buffer { inode: granted, edit }) = &self.file_drain_ticket {
             self.ensure_write_fence(operation)?;
             if *granted != inode || self.selecting.is_some() || self.store.hosted_exclusive_writer()
-                || !self.store.file_dependencies().permits(self.filesystem.mounted_dataset_id, Some(edit.ticket()))
+                || !self.store.import_dependencies().permits(self.filesystem.mounted_dataset_id, Some(edit.ticket()))
             {
                 return Err(FileSystemError::DirtyAdmissionDeferred);
             }
@@ -24705,7 +24723,7 @@ impl PoolDatasetOwner {
         policy: tidefs_inode_attributes::timestamp::TimestampPolicy,
     ) -> Result<()> {
         #[cfg(target_os = "linux")]
-        if self.store.file_dependencies().materializing(self.filesystem.mounted_dataset_id) {
+        if self.store.import_dependencies().materializing(self.filesystem.mounted_dataset_id) {
             return Ok(());
         }
         self.ensure_mutation_allowed("apply deferred mounted timestamp update")?;

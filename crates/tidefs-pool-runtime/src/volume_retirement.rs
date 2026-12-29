@@ -182,7 +182,7 @@ fn select_release_step(runtime: &mut PoolRuntime, limit: usize, protection: &Rel
             }
             if turn.publication_host().is_none() {
                 if keys.is_empty() { return Ok(0); }
-                runtime.publication_requires_reopen = true;
+                runtime.pending_payload.fence();
                 return Err(PoolRuntimeError::PublicationRequiresReopen);
             }
             Some(exclusion)
@@ -218,7 +218,7 @@ fn select_release_step(runtime: &mut PoolRuntime, limit: usize, protection: &Rel
                 return Ok(0);
             }
             if !keys.is_empty() {
-                runtime.publication_requires_reopen = true;
+                runtime.pending_payload.fence();
             }
             return Err(error);
         }

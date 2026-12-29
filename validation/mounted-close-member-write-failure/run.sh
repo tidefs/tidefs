@@ -236,7 +236,7 @@ case "$stage" in
     hold-*|sync-cut) held write ;;
     mirror-fsync-*) mirror_fsync write ;;
     mirror-*) mirror write ;;
-    *) timeout -k 5 35 python3 -I "$src/client.py" "$stage" write "$mountpoint" "$worker" "$work" ;;
+    *) timeout -k 5 35 python3 -I "$src/client.py" "$stage" write "$mountpoint" "$worker" "$work" "$ctl" "$pool" "$service" ;;
 esac
 rc=0; wait "$worker" || rc=$?; worker=
 test "$rc" = 137

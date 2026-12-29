@@ -34,6 +34,11 @@ file's distinctive bytes. The buffered write must succeed in all cases:
   the same operations fail before reopen. Both fresh writable passes
   recover the acknowledged guard.
 
+  For both `barrier` and `tail`, the client waits for the maintenance loop
+  to stop work. It checks `pool status --json` for `ReopenRequired`, the
+  original mount and owner, and the same connected provider before the
+  next file operation. An unmount or a connection abort fails the check.
+
 - `complete-cut` and `torn-cut` first sync an empty target and its parent
   directory. The interposer persists either the entire append including
   its tail, or exactly its first 4,096 bytes. It then kills the owner

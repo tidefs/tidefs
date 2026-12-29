@@ -5030,7 +5030,7 @@ fn pool_status(
             let service = match admin {
                 LiveOwnerAdmin::Fuse { pool_owner, .. } => pool_owner.host_io(),
                 #[cfg(feature = "block-volume")]
-                LiveOwnerAdmin::StandaloneBlock { .. } => None,
+                LiveOwnerAdmin::StandaloneBlock { runtime } => runtime.host_io(),
             };
             if let Some(service) = service {
                 let mut lanes = json!({});

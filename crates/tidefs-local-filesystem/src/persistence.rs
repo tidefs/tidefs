@@ -634,11 +634,11 @@ impl CombinedFilesystemCheckpoint {
             }
             FilesystemIssue::NotApplicable => {
                 if !cut.current() {
-                    return Err(runtime.fence_hosted_filesystem_checkpoint("provider lost during checkpoint planning").into());
+                    return Err(runtime.fence_hosted_publication("provider lost during checkpoint planning").into());
                 }
                 if cut.post_only() { return Err(FileSystemError::DirtyAdmissionDeferred); }
                 if !cut.guarded_current() {
-                    return Err(runtime.fence_hosted_filesystem_checkpoint("guarded filesystem fallback lost its barrier port").into());
+                    return Err(runtime.fence_hosted_publication("guarded filesystem fallback lost its barrier port").into());
                 }
                 return self.select(runtime, queue, pending).map(StatePost::Ready);
             }
@@ -698,7 +698,7 @@ impl PostedState {
     ) -> Result<tidefs_pool_runtime::PostedFilesystemSync<'_>> {
         if self.phase.is_some() {
             self.abort(runtime);
-            return Err(runtime.fence_hosted_filesystem_checkpoint("unjoined filesystem sync").into());
+            return Err(runtime.fence_hosted_publication("unjoined filesystem sync").into());
         }
         Ok(runtime.begin_posted_filesystem_sync(&mut self.job)?)
     }
@@ -711,7 +711,7 @@ impl PostedState {
             || (proposed.is_some() && self.suffix.is_none())
         {
             self.abort(&mut owner.store);
-            return Err(owner.store.fence_hosted_filesystem_checkpoint("hosted checkpoint lost its dataset or derivative scope").into());
+            return Err(owner.store.fence_hosted_publication("hosted checkpoint lost its dataset or derivative scope").into());
         }
         match &self.phase {
             None => return Err(FileSystemError::CorruptState { reason: "hosted filesystem state already joined" }),
@@ -731,7 +731,7 @@ impl PostedState {
         if !queue.shares_version(&self.predecessor) {
             drop(queue);
             self.abort(&mut owner.store);
-            return Err(owner.store.fence_hosted_filesystem_checkpoint("hosted checkpoint lost its reclaim predecessor").into());
+            return Err(owner.store.fence_hosted_publication("hosted checkpoint lost its reclaim predecessor").into());
         }
         let selected = owner.store.finish_combined_filesystem_checkpoint(&mut self.job).inspect_err(|_| {
             self.phase = None;
