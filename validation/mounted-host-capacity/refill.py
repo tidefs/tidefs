@@ -15,6 +15,42 @@ def contents(name, size):
     return hashlib.shake_256(name.encode()).digest(size)
 
 
+def put_frame(media, frame):
+    if frame < 0 or media[frame:frame + 16] != b'VLOSREC1\x03\0\x01\0\x60\0\0\0' or frame + 96 > len(media):
+        return None
+    birth, length = struct.unpack_from('<QQ', media, frame + 16)
+    end = frame + 96 + length
+    if (not birth or end + 128 > len(media) or media[end:end + 8] != b'VLOSEND2'
+            or media[end + 16:end + 24] != b'VLOSINT4'):
+        return None
+    return birth, length, media[frame + 56:frame + 88]
+
+
+def receipt_locations(media):
+    # A retaining fold can move either frame alone. The receipt still
+    # names the exact body key and has the next sequence. Never infer
+    # authority from a nearby frame or choose between competing copies.
+    receipts = {}
+    at = 0
+    while (at := media.find(b'TFSPRCPT', at)) != -1:
+        frame = at - 56
+        at += 8
+        row = put_frame(media, frame)
+        if row is None:
+            continue
+        sequence, count, _ = row
+        body = frame + 96
+        if not 68 <= count <= 4096 or media[body:body + 8] not in (b'TFSPRC2\0', b'TFSPRC3\0'):
+            continue
+        subject = media[body + 8:body + 40], sequence
+        generation, payload_len = struct.unpack_from('<Q4xQ', media, body + 48)
+        if subject in receipts or not generation:
+            receipts[subject] = None
+        else:
+            receipts[subject] = frame, body + count + 128, generation, payload_len
+    return receipts
+
+
 def occupied_pages(trial, expected, cycle, require):
     """Observe the disposable member, not the allocator's counters.
 
@@ -33,6 +69,7 @@ def occupied_pages(trial, expected, cycle, require):
     require(member.stat().st_size == 64 << 20, 'changed refill geometry')
     media = member.read_bytes()
     require(len(media) == 64 << 20, 'short refill image')
+    receipts = receipt_locations(media)
     locations = {}
     at = 0
     while (at := media.find(b'VFSCHNK1\x06\0\0\0', at)) != -1:
@@ -54,30 +91,18 @@ def occupied_pages(trial, expected, cycle, require):
             locations[ino, i] = None
             continue
         locations[ino, i] = None
-        if frame < 0 or media[frame:frame + 16] != b'VLOSREC1\x03\0\x01\0\x60\0\0\0':
+        row = put_frame(media, frame)
+        if row is None:
             continue
-        birth, length = struct.unpack_from('<QQ', media, frame + 16)
-        if (not birth or length != 44 + size or media[end:end + 8] != b'VLOSEND2'
-                or media[end + 16:end + 24] != b'VLOSINT4'):
+        birth, length, key = row
+        receipt = receipts.get((key, birth + 1))
+        if length != 44 + size or receipt is None:
             continue
-        # Skip fragmented, compressed and non-adjacent pairs. Require
-        # the same exact object key, frame length and the next birth.
-        receipt = end + 128
-        body = receipt + 96
-        key = media[frame + 56:frame + 88]
-        if (media[receipt:receipt + 16] != media[frame:frame + 16]
-                or media[receipt + 56:receipt + 64] != b'TFSPRCPT'
-                or media[body:body + 8] not in (b'TFSPRC2\0', b'TFSPRC3\0')
-                or media[body + 8:body + 40] != key or body + 68 > len(media)):
-            continue
-        sequence, count = struct.unpack_from('<QQ', media, receipt + 16)
-        generation, payload_len = struct.unpack_from('<Q4xQ', media, body + 48)
-        stop = body + count
-        if (sequence != birth + 1 or not generation or payload_len != length or not 68 <= count <= 4096
-                or media[stop:stop + 8] != b'VLOSEND2' or media[stop + 16:stop + 24] != b'VLOSINT4'):
+        offset, stop, generation, payload_len = receipt
+        if payload_len != length or (offset < end + 128 and stop > frame):
             continue
         locations[ino, i] = dict(file=name, index=i, ino=ino, version=version, start=start,
-                                 birth=birth, generation=generation, key=key.hex(), sha256=digest.hex())
+                                 receipt=offset, birth=birth, generation=generation, key=key.hex(), sha256=digest.hex())
     pages = {}
     for row in locations.values():
         if row is None:

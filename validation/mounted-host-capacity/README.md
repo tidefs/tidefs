@@ -86,8 +86,10 @@ an earlier fill's survivors toward the 32 MiB minimum for new files.
 
 Read the disposable member before each overwrite and after each fill.
 Locate uncompressed chunks by inode, logical index and the SHA-256 digest
-of the expected bytes. Skip ambiguous locations. Check the record framing,
-the adjacent receipt's key, length and next sequence. Count only whole
+of the expected bytes. Relocation can move the chunk and receipt separately.
+Match the receipt by its subject key and the next record sequence in the
+same image. Check both frames, the payload length and receipt generation.
+Skip ambiguous locations and overlapping records. Count only whole
 4 KiB pages inside file data. For each pair of successive fills, require
 new files to occupy pages held by deleted files. In at least one fill,
 require a file created after `fsync` to occupy a page from the overwritten
