@@ -319,6 +319,13 @@ with no explicit sync. Each must reach the same provider hold. In
 Neither loss case may expose either new name. An older dirty file in the
 original `hold-create` and `hold-stamp` cases still forces publication.
 
+`hold-batch-bitmap` starts with 62 files and the root on a fresh member.
+Create inode 64, write it, set its times and close it. Add two empty files
+in the next bitmap word and sync while both descriptors are still open.
+After killing the owner, check the exact namespace, IDs, new timestamps
+and every file, including the original three with extent maps. This checks
+what the next importer sees, not which encoder prepared the transaction.
+
 ### Mixed reads and two-member close cases
 
 These are source-only additions; no results are recorded yet. The same

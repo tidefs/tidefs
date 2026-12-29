@@ -54,6 +54,8 @@ impl TransactionMetadataStore for LocalObjectStore {
 }
 
 mod checkpoint_edits;
+#[cfg(all(test, target_os = "linux", not(feature = "data-policy")))]
+mod checkpoint_birth_tests;
 mod manifest_pages;
 use checkpoint_edits::{CheckpointEditPlan, RetainedRows};
 pub(crate) use checkpoint_edits::FilesystemCheckpointEdits;
@@ -802,7 +804,7 @@ pub(crate) enum TransactionIdentity<'a> {
     /// A snapshot or foreground commit may skip keys left by interrupted staging.
     VacantSnapshotSource(u64),
     VacantRingSuccessor(u64),
-    /// An owner-guarded edit of existing inode and extent-map runs.
+    /// An owner-guarded edit of inode and extent-map runs, including new bindings.
     InPlaceRingSuccessor(u64, FilesystemCheckpointEdits<'a>),
     FoldedRingSuccessor(u64, crate::intent_log::FoldedRawIntentPrefix),
 }

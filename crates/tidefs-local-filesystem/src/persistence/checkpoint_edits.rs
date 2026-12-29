@@ -28,7 +28,8 @@ use crate::{FileSystemState, RemovedMetadataBinding, Result};
 /// displaced by allocator synchronization; no state-wide clone is needed.
 pub(crate) struct FilesystemCheckpointEdits<'a> {
     pub(crate) predecessor: RootAuthenticationCode,
-    pub(crate) old_inodes: &'a BTreeMap<InodeId, InodeRecord>,
+    pub(crate) first_unissued: u64,
+    pub(crate) old_inodes: &'a BTreeMap<InodeId, Option<InodeRecord>>,
     pub(crate) old_extent_maps: &'a BTreeMap<InodeId, Option<ExtentMap>>,
     pub(crate) removed: &'a BTreeMap<InodeId, RemovedMetadataBinding>,
 }
@@ -59,9 +60,16 @@ impl FilesystemCheckpointEdits<'_> {
                 reason: "in-place checkpoint predecessor is no longer selected",
             });
         }
-        if (state.inodes.len() as u64).checked_add(self.removed.len() as u64) != Some(root.inode_count)
-            || state.next_inode_id_raw() != root.next_inode_id
-            || state.dirty_inodes.iter().chain(&state.dirty_dirs).chain(&state.dirty_content)
+        // The root code binds both the selected namespace and its exact
+        // issuance frontier. Validate the entire suffix before deciding
+        // whether other edits require the complete writer.
+        if root.root_authentication.as_ref().map(|auth| auth.authentication_code) != Some(self.predecessor)
+            || root.next_inode_id != self.first_unissued || state.generation < root.generation
+        {
+            return Err(invalid_run());
+        }
+        let births = self.check_issuance(root, state)?;
+        if state.dirty_inodes.iter().chain(&state.dirty_dirs).chain(&state.dirty_content)
                 .any(|id| !self.old_inodes.contains_key(id))
             || state.dirty_extent_maps.iter().any(|id| !self.old_extent_maps.contains_key(id))
             || self.old_extent_maps.keys().any(|id| !self.old_inodes.contains_key(id))
@@ -79,11 +87,30 @@ impl FilesystemCheckpointEdits<'_> {
             })
             .ok_or_else(invalid_run)?;
 
+        // Canonical import verifies [namespace][maps][superblock][snapshots].
+        // New names come after every old name, not after its extent maps.
+        let namespace_end = if births.is_empty() {
+            superblock
+        } else {
+            let end = rows[..superblock].partition_point(|row| row.role != TransactionExtentMap);
+            if end == 0 || !matches!(rows[end - 1].role, TransactionInode | TransactionDirectory | DirectoryPage)
+                || (end < superblock && rows[end].role != TransactionExtentMap)
+            {
+                return Err(invalid_run());
+            }
+            end
+        };
         let mut namespace = BTreeMap::new();
         let mut retained_content = BTreeSet::new();
         let mut covered = BTreeSet::new();
         let mut last = 0;
         for (&id, old) in self.old_inodes {
+            let Some(old) = old else {
+                if last > namespace_end || covered.contains(&id) { return Err(invalid_run()); }
+                namespace.insert(id, namespace_end..namespace_end);
+                last = namespace_end;
+                continue;
+            };
             if covered.contains(&id) { continue; }
             if state.inodes.get(&id).is_some_and(|current| {
                 old.is_file_like() != current.is_file_like()
@@ -96,7 +123,7 @@ impl FilesystemCheckpointEdits<'_> {
             };
             let position = prior.position(key).ok_or_else(invalid_run)?;
             let entry = &rows[position];
-            if old.inode_id != id || entry.role != TransactionInode || position < last || position >= superblock {
+            if old.inode_id != id || entry.role != TransactionInode || position < last || position >= namespace_end {
                 return Err(invalid_run());
             }
             // A packed row is atomic. Expand just its bounded membership,
@@ -112,7 +139,8 @@ impl FilesystemCheckpointEdits<'_> {
                 }
                 for (i, row) in members.into_iter().enumerate() {
                     let member = row.inode_id;
-                    let before = self.old_inodes.get(&member).or_else(|| state.inodes.get(&member));
+                    let before = self.old_inodes.get(&member)
+                        .map_or_else(|| state.inodes.get(&member), Option::as_ref);
                     if self.inode_key(state, member) != Some(key) || !covered.insert(member)
                         || !before.is_some_and(|before| before == &row)
                         || state.inodes.get(&member).is_some_and(|live| !live.is_file_like()
@@ -160,7 +188,7 @@ impl FilesystemCheckpointEdits<'_> {
                     end += 1;
                 }
             }
-            if start < last || end > superblock {
+            if start < last || end > namespace_end {
                 return Err(invalid_run());
             }
             last = end;
@@ -222,8 +250,8 @@ impl FilesystemCheckpointEdits<'_> {
             }
         }
 
-        // Only a last-link removal can change a bit on this path. An open
-        // replacement remains allocated and retains its content run.
+        // Keep prior holes. Only a proven birth or last-link release may
+        // change a bit. An open replacement remains allocated.
         let bytes = get_pool_transaction_metadata(pool, superblock_key)?.ok_or_else(invalid_run)?;
         let digest = root.root_authentication.as_ref().ok_or_else(invalid_run)?.superblock_digest;
         if checksum64(&bytes) != root.superblock_checksum
@@ -239,12 +267,16 @@ impl FilesystemCheckpointEdits<'_> {
         {
             return Err(invalid_run());
         }
-        for id in self.removed.keys() {
-            let bit = id.get().checked_sub(1).ok_or_else(invalid_run)?;
+        let words = usize::try_from(births.end.div_ceil(64)).map_err(|_| invalid_run())?;
+        old.inode_allocation_bitmap.resize(words, 0);
+        for (number, allocate) in self.removed.keys().map(|id| (id.get(), false))
+            .chain(births.map(|id| (id, true)))
+        {
+            let bit = number.checked_sub(1).ok_or_else(invalid_run)?;
             let word = old.inode_allocation_bitmap.get_mut((bit / 64) as usize).ok_or_else(invalid_run)?;
             let mask = 1u64 << (bit % 64);
-            if *word & mask == 0 { return Err(invalid_run()); }
-            *word &= !mask;
+            if (*word & mask != 0) == allocate { return Err(invalid_run()); }
+            *word ^= mask;
         }
         Ok(Some(CheckpointEditPlan {
             namespace,
@@ -253,6 +285,36 @@ impl FilesystemCheckpointEdits<'_> {
             superblock,
             inode_allocation_bitmap: old.inode_allocation_bitmap,
         }))
+    }
+
+    // BTreeMap order makes the proof independent of allocation distances.
+    // Never allocate or walk a range from an unverified cursor difference.
+    fn check_issuance(&self, root: &RootCommitRecord, state: &FileSystemState) -> Result<Range<u64>> {
+        let mut end = self.first_unissued;
+        let mut count = root.inode_count.checked_sub(self.removed.len() as u64).ok_or_else(invalid_run)?;
+        for (&id, before) in self.old_inodes {
+            if before.is_some() {
+                if id.get() >= self.first_unissued { return Err(invalid_run()); }
+                continue;
+            }
+            let inode = state.inodes.get(&id).ok_or_else(invalid_run)?;
+            if id.get() != end || inode.inode_id != id || !state.known_inode_ids.contains(&id)
+                || inode.generation.get() <= root.generation || inode.generation.get() > state.generation
+                || !state.dirty_inodes.contains(&id) || self.removed.contains_key(&id)
+                || state.committed_inode_keys.contains_key(&id) || state.committed_directory_keys.contains_key(&id)
+                || state.last_extent_map_write_tx.contains_key(&id)
+                || self.old_extent_maps.get(&id).is_some_and(Option::is_some)
+                || inode.carries_child_namespace() != state.directories.contains_key(&id)
+            {
+                return Err(invalid_run());
+            }
+            end = end.checked_add(1).ok_or_else(invalid_run)?;
+            count = count.checked_add(1).ok_or_else(invalid_run)?;
+        }
+        if end != state.next_inode_id_raw() || count != state.inodes.len() as u64 {
+            return Err(invalid_run());
+        }
+        Ok(self.first_unissued..end)
     }
 
     fn inode_key(&self, state: &FileSystemState, id: InodeId) -> Option<tidefs_local_object_store::ObjectKey> {

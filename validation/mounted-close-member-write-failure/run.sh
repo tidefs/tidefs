@@ -25,7 +25,7 @@ case $stage in
     hold-close|hold-sync|hold-mixed|sync-cut) injected= ;;
     hold-preseal|hold-rename|hold-rename-cut|hold-create|hold-create-cut|hold-stamp|hold-stamp-cut)
         injected=; fault_stage=hold-sync ;;
-    hold-batch-file|hold-batch-directory|hold-batch-sync|hold-batch-cut|hold-batch-pressure)
+    hold-batch-file|hold-batch-directory|hold-batch-sync|hold-batch-cut|hold-batch-pressure|hold-batch-bitmap)
         injected=; fault_stage=hold-sync ;;
     hold-batch-error|hold-create-error|hold-stamp-error) injected=S8_INJECTED_MEMBER_BARRIER; fault_stage=hold-sync-error ;;
     hold-rename-marker-error|hold-rename-receipt-cut)

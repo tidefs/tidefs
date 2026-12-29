@@ -41,6 +41,10 @@ def data(label, prefix=b''):
 
 
 seed = {name: data(name) for name in ('older', 'younger', 'cold')}
+if stage == 'hold-batch-bitmap':
+    # Root plus 62 files occupy 1..63 before remount. Keep real maps in
+    # the prefix and unrelated names after them in inode-number order.
+    seed.update({f'seed-{i:02}': b'' for i in range(59)})
 updates = {'older': data('first', marker), 'younger': data('second')}
 if rename:
     seed['victim'] = data('surviving open victim')
@@ -608,6 +612,10 @@ def batch_test():
             assert first_done['write']['install_terminal'] == 0, first_done
         unselected(os.close, handle)
         empty = unselected(create_one, 'empty')
+        if stage == 'hold-batch-bitmap':
+            assert (identities['new'], identities['empty']) == (64, 65), identities
+            peer = unselected(create_one, 'peer')
+            assert identities['peer'] == 66 and os.fstat(peer).st_size == 0
         assert len(set(identities.values())) == len(identities)
         after = status()['lanes']
         # The fresh singleton body takes the combined prefix route,
@@ -667,9 +675,10 @@ if phase == 'seed':
         destination.parent.mkdir()
     for name, image in seed.items():
         with pathname(name).open('xb', buffering=0) as fd:
-            n = os.write(fd.fileno(), image)
-            assert n == len(image), (name, n, len(image))
-            os.fsync(fd.fileno())
+            if image:
+                n = os.write(fd.fileno(), image)
+                assert n == len(image), (name, n, len(image))
+                os.fsync(fd.fileno())
     sync_directory()
 elif batch:
     batch_test()

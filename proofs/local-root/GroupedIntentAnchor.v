@@ -70,3 +70,25 @@ Proof. reflexivity. Qed.
 
 Print Assumptions failed_head_barrier_refuses_further_head_changes.
 Print Assumptions another_barrier_does_not_unfence_head.
+
+(* Mounted namespace and attribute offers now share the same gate. A
+   witness needs a raw singleton. That layout requires the checkpoint
+   route before journal admission, even for an in-memory append. *)
+Module MetadataOffer.
+Inductive route := Checkpoint | Append | Refuse.
+Definition choose (singleton verified : bool) :=
+  if singleton then Checkpoint else if verified then Append else Refuse.
+Theorem no_cached_append singleton verified witness :
+  (witness = true -> singleton = true) ->
+  choose singleton verified = Append -> witness = false /\ verified = true.
+Proof. destruct singleton, verified, witness; simpl; intuition discriminate. Qed.
+Theorem singleton_requires_checkpoint verified :
+  choose true verified = Checkpoint.
+Proof. reflexivity. Qed.
+Theorem damaged_base_is_never_an_append singleton :
+  choose singleton false <> Append.
+Proof. destruct singleton; discriminate. Qed.
+End MetadataOffer.
+Print Assumptions MetadataOffer.no_cached_append.
+Print Assumptions MetadataOffer.singleton_requires_checkpoint.
+Print Assumptions MetadataOffer.damaged_base_is_never_an_append.

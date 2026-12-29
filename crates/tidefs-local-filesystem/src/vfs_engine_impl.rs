@@ -23,8 +23,8 @@ use tidefs_types_reclaim_queue_core::{
 use tidefs_types_vfs_core::{
     DirEntry, DirHandleId, EngineDirHandle, EngineFileHandle, Errno, FileHandleId, Generation,
     InodeAttr, InodeId, LockSpec, NodeKind, RequestCtx, SetAttr, StatFs, FATTR_ATIME,
-    FATTR_ATIME_NOW, FATTR_CTIME, FATTR_FH, FATTR_GID, FATTR_LOCKOWNER, FATTR_MODE, FATTR_MTIME,
-    FATTR_MTIME_NOW, FATTR_SIZE, FATTR_UID, O_APPEND, ROOT_INODE_ID, S_IFBLK, S_IFCHR, S_IFDIR,
+    FATTR_CTIME, FATTR_FH, FATTR_GID, FATTR_LOCKOWNER, FATTR_MODE, FATTR_MTIME,
+    FATTR_SIZE, FATTR_UID, O_APPEND, ROOT_INODE_ID, S_IFBLK, S_IFCHR, S_IFDIR,
     S_IFIFO, S_IFMT, S_IFREG, S_IFSOCK,
 };
 use tidefs_types_vfs_core::{LockRange, LockType};
@@ -56,7 +56,7 @@ use crate::release_dispatch;
 use crate::types::CommittedRootSummary;
 use crate::types::CONTENT_MANIFEST_SPARSE_MAGIC;
 use crate::types::{
-    InodeRecord, IntentLogReplyState, NamespaceEntry, OnlineVerifierIssue, OnlineVerifierIssueKind,
+    InodeRecord, IntentLogReplyState, OnlineVerifierIssue, OnlineVerifierIssueKind,
     OnlineVerifierIssueSeverity, OnlineVerifierOutcome, OnlineVerifierReport,
 };
 use crate::xattr_dispatch;
@@ -794,18 +794,6 @@ impl VfsLocalFileSystem {
         }
     }
 
-    fn metadata_setattr_is_noop(attr: &SetAttr) -> bool {
-        const METADATA_SETATTR_BITS: u32 = FATTR_MODE
-            | FATTR_UID
-            | FATTR_GID
-            | FATTR_ATIME
-            | FATTR_MTIME
-            | FATTR_CTIME
-            | FATTR_ATIME_NOW
-            | FATTR_MTIME_NOW;
-        attr.valid & METADATA_SETATTR_BITS == 0
-    }
-
     fn apply_metadata_setattr_to_inode(
         fs: &mut PoolDatasetOwner,
         inode_id: InodeId,
@@ -825,114 +813,9 @@ impl VfsLocalFileSystem {
         inode_id: InodeId,
         attr: &SetAttr,
     ) -> std::result::Result<Option<IntentLogReplyState>, Errno> {
-        if Self::metadata_setattr_is_noop(attr) {
-            return Ok(None);
-        }
-
-        // Metadata-only setattr must mutate the live inode so it cannot
-        // restore the Pool predecessor's stale size or data version while a
-        // buffered write is pending. Content persistence still belongs to the
-        // write-buffer flush.
-        let record = fs.inode(inode_id).map_err(|e| map_errno(&e))?;
-        let mut updated = record.clone();
-
-        let now_ns = crate::types::current_posix_time_ns();
-        let mut changed = false;
-        // An explicit chmod or chown changes ctime even if the value stays equal.
-        let mut should_bump_ctime = attr.valid & (FATTR_MODE | FATTR_UID | FATTR_GID) != 0;
-
-        if attr.valid & FATTR_MODE != 0 {
-            let mode = (updated.mode & S_IFMT) | (attr.mode & !S_IFMT);
-            if updated.mode != mode {
-                updated.mode = mode;
-                if let Some(raw_acl) = updated.xattrs.get(b"system.posix_acl_access" as &[u8]) {
-                    if let Ok(decoded) = tidefs_posix_acl::decode_posix_acl_xattr(raw_acl) {
-                        if let Ok(sync_plan) =
-                            tidefs_posix_acl::plan_posix_acl_mode_sync(&decoded, mode)
-                        {
-                            updated.xattrs.insert(
-                                b"system.posix_acl_access".to_vec(),
-                                tidefs_posix_acl::encode_posix_acl_xattr(&sync_plan.updated_acl),
-                            );
-                        }
-                    }
-                }
-                changed = true;
-            }
-        }
-        if attr.valid & FATTR_UID != 0 && updated.uid != attr.uid {
-            updated.uid = attr.uid;
-            changed = true;
-        }
-        if attr.valid & FATTR_GID != 0 && updated.gid != attr.gid {
-            updated.gid = attr.gid;
-            changed = true;
-        }
-        if attr.valid & FATTR_ATIME != 0 {
-            if updated.posix_time.atime_ns != attr.atime_ns {
-                updated.posix_time.atime_ns = attr.atime_ns;
-                changed = true;
-                should_bump_ctime = true;
-            }
-        }
-        if attr.valid & FATTR_CTIME != 0 {
-            if updated.posix_time.ctime_ns != attr.ctime_ns {
-                updated.posix_time.ctime_ns = attr.ctime_ns;
-                changed = true;
-            }
-        }
-        if attr.valid & FATTR_ATIME_NOW != 0 {
-            if updated.posix_time.atime_ns != now_ns {
-                updated.posix_time.atime_ns = now_ns;
-                changed = true;
-                should_bump_ctime = true;
-            }
-        }
-        if attr.valid & FATTR_MTIME != 0 {
-            if updated.posix_time.mtime_ns != attr.mtime_ns {
-                updated.posix_time.mtime_ns = attr.mtime_ns;
-                changed = true;
-                should_bump_ctime = true;
-            }
-        }
-        if attr.valid & FATTR_MTIME_NOW != 0 {
-            if updated.posix_time.mtime_ns != now_ns {
-                updated.posix_time.mtime_ns = now_ns;
-                changed = true;
-                should_bump_ctime = true;
-            }
-        }
-        // An explicit ctime overrides the automatic update.
-        if should_bump_ctime && attr.valid & FATTR_CTIME == 0 {
-            let next_ctime = now_ns.max(updated.posix_time.ctime_ns.saturating_add(1));
-            if updated.posix_time.ctime_ns != next_ctime {
-                updated.posix_time.ctime_ns = next_ctime;
-                changed = true;
-            }
-        }
-
-        if !changed {
-            return Ok(None);
-        }
-
-        fs.begin_mutation("set VFS inode attributes")
-            .map_err(|e| map_errno(&e))?;
-        let tick = fs.bump_generation();
-        updated.metadata_version = updated.metadata_version.max(tick);
-        updated.subtree_rev = updated.subtree_rev.saturating_add(1).max(1);
-
-        let intent_state = match fs.metadata_setattr_group_commit_intent(&updated) {
-            Ok(state) => state,
-            Err(err) => {
-                fs.rollback_mutation_delta();
-                return Err(map_errno(&err));
-            }
-        };
-
-        fs.mark_inode_metadata_dirty(inode_id);
-        Arc::make_mut(&mut fs.state.inodes).insert(inode_id, updated);
-        fs.inode_cache.borrow_mut().invalidate(inode_id);
-        Ok(Some(intent_state))
+        if attr.valid & fuse_setattr::METADATA_BITS == 0 { return Ok(None); }
+        fs.stage_inode_attributes(inode_id, attr, crate::MetadataJournal::Grouped)
+            .map_err(|error| map_errno(&error))
     }
 
     fn create_metadata_only_node(
@@ -979,7 +862,7 @@ impl VfsLocalFileSystem {
         fs.ensure_inode_capacity_for_new_inode()
             .map_err(|e| map_errno(&e))?;
 
-        fs.begin_mutation("create VFS metadata node")
+        fs.begin_tracked_mutation("create VFS metadata node")
             .map_err(|e| map_errno(&e))?;
         if !fs.state.inodes.contains_key(&parent_id) {
             fs.rollback_mutation_delta();
@@ -1029,14 +912,6 @@ impl VfsLocalFileSystem {
             subtree_rev: 0,
             rdev,
         };
-        let entry = NamespaceEntry {
-            name: name.clone(),
-            inode_id,
-            generation,
-            facets: kind.to_facets(),
-            mode: new_mode,
-        };
-
         let _ = fs.intent_log_buffer.as_ref().map(|buf| {
             let record = match kind {
                 NodeKind::File => tidefs_intent_log::IntentLogRecord::Create {
@@ -1058,31 +933,8 @@ impl VfsLocalFileSystem {
             };
             let _frame = buf.append(record, 0);
         });
-        let parent_change_time = fs.state.parent_change_time(parent_id);
-        let create_intent_state = match fs.namespace_create_group_commit_intent(
-            parent_id,
-            entry.clone(),
-            &record,
-            parent_change_time,
-        ) {
-                Ok(state) => state,
-                Err(err) => {
-                    fs.rollback_mutation_delta();
-                    return Err(map_errno(&err));
-                }
-            };
-
-        fs.mark_inode_metadata_dirty(inode_id);
-        fs.mark_dir_dirty(parent_id);
-        fs.mark_inode_metadata_dirty(parent_id);
-        Arc::make_mut(&mut fs.state.inodes).insert(inode_id, record.clone());
-        fs.inode_cache.borrow_mut().invalidate(inode_id);
-        if let Err(err) = fs.insert_directory_entry(parent_id, name, entry, tick) {
-            fs.rollback_mutation_delta();
-            return Err(map_errno(&err));
-        }
-        fs.state
-            .apply_parent_change_time(parent_id, tick, parent_change_time);
+        let create_intent_state = fs.bind_new_child(parent_id, name, &record, tick, crate::MetadataJournal::Grouped)
+            .map_err(|error| map_errno(&error))?;
 
         let committed = if create_intent_state == IntentLogReplyState::Refused {
             fs.force_commit(record)
@@ -1122,7 +974,7 @@ impl VfsLocalFileSystem {
         fs.ensure_inode_capacity_for_new_inode()
             .map_err(|e| map_errno(&e))?;
 
-        fs.begin_mutation("create VFS directory")
+        fs.begin_tracked_mutation("create VFS directory")
             .map_err(|e| map_errno(&e))?;
         if !fs.state.inodes.contains_key(&parent_id) {
             fs.rollback_mutation_delta();
@@ -1191,25 +1043,8 @@ impl VfsLocalFileSystem {
                 0,
             );
         });
-        let entry = NamespaceEntry {
-            name: name_vec.clone(),
-            inode_id,
-            generation,
-            facets: NodeKind::Dir.to_facets(),
-            mode: new_mode,
-        };
-
-        fs.mark_inode_metadata_dirty(inode_id);
-        fs.mark_dir_dirty(parent_id);
-        fs.mark_inode_metadata_dirty(parent_id);
-        Arc::make_mut(&mut fs.state.inodes).insert(inode_id, record.clone());
-        fs.inode_cache.borrow_mut().invalidate(inode_id);
-        Arc::make_mut(&mut fs.state.directories).insert(inode_id, Default::default());
-        if let Err(err) = fs.insert_directory_entry(parent_id, name_vec, entry, tick) {
-            fs.rollback_mutation_delta();
-            return Err(map_errno(&err));
-        }
-        fs.update_parent_metadata_for_subdir_add(parent_id, tick);
+        fs.bind_new_child(parent_id, name_vec, &record, tick, crate::MetadataJournal::Root)
+            .map_err(|error| map_errno(&error))?;
 
         let record = fs.commit_mutation(record).map_err(|e| map_errno(&e))?;
         self.path_cache
@@ -1326,7 +1161,7 @@ impl VfsLocalFileSystem {
         fs.ensure_inode_capacity_for_new_inode()
             .map_err(|e| map_errno(&e))?;
 
-        fs.begin_mutation("create VFS file-like node")
+        fs.begin_tracked_mutation("create VFS file-like node")
             .map_err(|e| map_errno(&e))?;
         if !fs.state.inodes.contains_key(&parent_id) {
             fs.rollback_mutation_delta();
@@ -1395,39 +1230,8 @@ impl VfsLocalFileSystem {
                 0,
             );
         });
-        let entry = NamespaceEntry {
-            name: name_vec.clone(),
-            inode_id,
-            generation,
-            facets: NodeKind::File.to_facets(),
-            mode: new_mode,
-        };
-        let parent_change_time = fs.state.parent_change_time(parent_id);
-        let create_intent_state = match fs.namespace_create_group_commit_intent(
-            parent_id,
-            entry.clone(),
-            &record,
-            parent_change_time,
-        ) {
-                Ok(state) => state,
-                Err(err) => {
-                    fs.rollback_mutation_delta();
-                    return Err(map_errno(&err));
-                }
-            };
-
-        fs.mark_inode_metadata_dirty(inode_id);
-        fs.mark_dir_dirty(parent_id);
-        fs.mark_inode_metadata_dirty(parent_id);
-        Arc::make_mut(&mut fs.state.inodes).insert(inode_id, record.clone());
-        fs.inode_cache.borrow_mut().invalidate(inode_id);
-        if let Err(err) = fs.insert_directory_entry(parent_id, name_vec, entry, tick) {
-            fs.rollback_mutation_delta();
-            return Err(map_errno(&err));
-        }
-        fs.state
-            .apply_parent_change_time(parent_id, tick, parent_change_time);
-
+        let create_intent_state = fs.bind_new_child(parent_id, name_vec, &record, tick, crate::MetadataJournal::Grouped)
+            .map_err(|error| map_errno(&error))?;
         Ok((record, inode_ancestors, create_intent_state))
     }
 
@@ -1962,7 +1766,9 @@ impl VfsLocalFileSystem {
 
         let mut fs = self.fs.borrow_mut();
         // This engine holds one mounted dataset's extent maps, not the pool's
-        // other filesystems or their retained snapshots.
+        // other filesystems or their retained snapshots. This explicit
+        // whole-table edit is outside the foreground mutation history.
+        fs.filesystem.metadata_base = None;
         let state = &mut fs.state;
         let mut maps = state.extent_maps.lock().unwrap();
         let mut before = 0;
@@ -8226,17 +8032,7 @@ impl VfsEngine for VfsLocalFileSystem {
     ) -> std::result::Result<InodeAttr, Errno> {
         self.ensure_writable()?;
         self.validate_optional_file_handle(inode, handle)?;
-        const SUPPORTED_SETATTR_BITS: u32 = FATTR_MODE
-            | FATTR_UID
-            | FATTR_GID
-            | FATTR_SIZE
-            | FATTR_ATIME
-            | FATTR_MTIME
-            | FATTR_FH
-            | FATTR_ATIME_NOW
-            | FATTR_MTIME_NOW
-            | FATTR_LOCKOWNER
-            | FATTR_CTIME;
+        const SUPPORTED_SETATTR_BITS: u32 = fuse_setattr::METADATA_BITS | FATTR_SIZE | FATTR_FH | FATTR_LOCKOWNER;
         if attr.valid & !SUPPORTED_SETATTR_BITS != 0 {
             return Err(Errno::EINVAL);
         }
@@ -9813,7 +9609,7 @@ mod tests {
     use std::sync::Arc;
     use tidefs_space_accounting::{DatasetQuotaConfig, DatasetQuotaHierarchy};
     use tidefs_types_vfs_core::{
-        FileHandleId, FATTR_ATIME, FATTR_CTIME, FATTR_GID, FATTR_MODE, FATTR_MTIME, FATTR_SIZE,
+        FileHandleId, FATTR_ATIME, FATTR_ATIME_NOW, FATTR_CTIME, FATTR_GID, FATTR_MODE, FATTR_MTIME, FATTR_MTIME_NOW, FATTR_SIZE,
         FATTR_UID, RENAME_EXCHANGE, RENAME_NOREPLACE, S_IFDIR, S_IFMT, S_ISGID, XATTR_CREATE,
         XATTR_REPLACE,
     };
@@ -22703,7 +22499,7 @@ mod tests {
         let root = engine.get_root_inode(&ctx()).unwrap();
         for i in 0..140u64 {
             let name = format!("bulk_{i:04}.txt").into_bytes();
-            let entry = NamespaceEntry {
+            let entry = crate::types::NamespaceEntry {
                 name: name.clone(),
                 inode_id: InodeId::new(10_000 + i),
                 generation: Generation::new(i + 1),
@@ -22746,7 +22542,7 @@ mod tests {
                 *byte = b'a' + u8::try_from(value % 4).unwrap();
                 value /= 4;
             }
-            let entry = NamespaceEntry {
+            let entry = crate::types::NamespaceEntry {
                 name: name.clone(),
                 inode_id: InodeId::new(30_000 + i),
                 generation: Generation::new(i + 1),
@@ -22794,7 +22590,7 @@ mod tests {
         let root = engine.get_root_inode(&ctx()).unwrap();
         for i in 0..128u64 {
             let name = format!("exact_{i:04}.txt").into_bytes();
-            let entry = NamespaceEntry {
+            let entry = crate::types::NamespaceEntry {
                 name: name.clone(),
                 inode_id: InodeId::new(20_000 + i),
                 generation: Generation::new(i + 1),

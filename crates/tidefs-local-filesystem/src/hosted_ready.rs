@@ -98,7 +98,7 @@ impl Partition {
             || !d.old_directories.is_empty() || !d.removed_bindings.is_empty()
             || d.rename_orphan.is_some() || d.rename_release.is_some() || !d.old_dirty_pages.is_empty()
             || !d.old_buffered_write_base_records.is_empty() || !d.old_write_buffers.as_ref()?.is_empty()
-            || !d.old_direct_replacement_maps.is_empty() || d.hosted_successor || d.old_reclaim.is_none()
+            || !d.old_dirty_extent_maps.is_empty() || d.hosted_successor || d.old_reclaim.is_none()
             || !d.old_extent_allocator.covers_edits(rows.keys().map(|id| id.get()))
             || d.old_space_accounting.has_pending_delta() || state.space_accounting.has_pending_delta()
         { return None; }
@@ -122,7 +122,7 @@ impl Partition {
             return None;
         }
         for (&id, work) in rows {
-            let old = d.old_inodes.get(&id)?;
+            let old = d.old_inodes.get(&id)?.as_ref()?;
             let live = state.inodes.get(&id)?;
             if !state.dirty_inodes.contains(&id) || !state.dirty_content.contains(&id)
                 || !state.dirty_extent_maps.contains(&id) || !fs.pending_permits.contains_key(&id)
@@ -204,7 +204,7 @@ impl OpenSuffix {
         let buffer = take(&mut fs.write_buffers);
         let mut other = Vec::with_capacity(buffer.len() - 1);
         let mut detach = |id| {
-            let old = d.old_inodes.remove(&id).expect("validated preimage");
+            let old = d.old_inodes.remove(&id).flatten().expect("validated preimage");
             let pending = std::mem::replace(table.get_mut(&id).expect("validated edit"), old);
             state.dirty_inodes.remove(&id);
             state.dirty_content.remove(&id);
@@ -281,7 +281,7 @@ impl OpenSuffix {
         for DeferredEdit { inode, pending, work, permit } in std::iter::once(first).chain(other) {
             let Some(row) = table.get_mut(&inode) else { return false; };
             let base = std::mem::replace(row, pending);
-            if delta.old_inodes.insert(inode, base).is_some() || !fs.dirty_set.attach_buffered(inode, work)
+            if delta.old_inodes.insert(inode, Some(base)).is_some() || !fs.dirty_set.attach_buffered(inode, work)
                 || fs.pending_permits.insert(inode, permit).is_some() { return false; }
             state.dirty_inodes.insert(inode);
             state.dirty_content.insert(inode);

@@ -123,6 +123,71 @@ whole extraction through sync and fresh verification with stock and
 OpenZFS. A serial producer closing one file before starting another still
 pays one member wait per dirty close. This change cannot remove that floor.
 
+### Preserve the same change set from creation through sync
+
+At `1d5f2ee657` a regular create discarded the authenticated starting
+point for the whole open group. So did an explicit timestamp update.
+Rollback and the decision to keep a file open treated two zero fields
+as evidence that the file did not exist. The checkpoint writer could
+only accept an unchanged allocation cursor. It visited every live inode,
+directory and extent map even when one new name was the only change.
+Batching more names does not bound that work.
+
+The filesystem records absence when allocating a number, before any
+fallible staging. A subsequent edit cannot change this first observation.
+Install the child, its directory if any, the name and the parent changes
+through one operation for VFS and path callers. Keep permission checks,
+intent requirements and reply obligations at the callers. An existing
+zero-link inode still has a predecessor. A projected overwrite must have
+one; it cannot move a new name into a different group.
+
+Both by-number and mounted setattr apply the requested fields to the
+live inode before replacing it. The caller still chooses whether an
+explicit ownership or mode request is an event and whether to journal
+it. Automatic timestamp transitions use one policy calculation and one
+installation step. Hosted reads cannot fault an inode in or trigger
+publication. An access during selection must survive cancellation of a
+later overwrite. Since its undo row may include that newer access time,
+the next checkpoint cannot use that row as proof of the selected bytes.
+
+Create and setattr have one journal admission rule. A raw singleton
+requires a checkpoint. Other layouts must verify the selected root before
+accepting an intent and again before flushing queued entries. The old
+memory-only shortcut could never supply a witness: it required a raw
+singleton, the very layout excluded from this admission. Remove it rather
+than inventing a second way to admit changes. This does not enable any
+new intent kind or change head selection or replay.
+
+Under the original selected root, require every newly allocated number
+in order, one live row each, no prior binding or allocation bit, and exact
+new counts. Insert the new runs after the old namespace and **before**
+the first extent row. Recovery already checks this partition. Extend the
+bitmap and change only the proven bits. Expand an old pack as a unit;
+its unchanged members may not come from a new inode. An authenticated
+contradiction is an error. An unsupported operation, a pending intent or
+an independently mutable map still requires the complete writer.
+
+Keep displaced maps in the checkpoint attempt, not in two more snapshots
+made at write admission and successor handoff. A clean refusal restores
+the previous maps, including absence, but leaves the accepted group live.
+Aborting a group also restores its allocation state and the parents'
+change streams. Never undo a selected root. An uncertain transfer or a
+failure that would undo an already returned name fences the owner.
+
+This bounds live namespace visits by changed rows and pack neighbors. It
+does not bound a large changed directory's page list, the dense bitmap,
+the existing manifest index or the two flat commitments. Those still cost
+RAM and CPU on small machines and serialize preparation on a busy Pool.
+There is no new media format, recovery step, host queue or close policy.
+
+Compare the candidate to the full writer on the same state, including
+neighbors in a packed inode object, map insertion, a bitmap word crossing
+and a refused selection. Require exact recovery on real FUSE after create,
+write, timestamp and sync. Reject the design if an unrelated live inode is
+encoded, if a stale binding is accepted, or if a refused edit leaks a name,
+map or directory revision. Compare extraction through sync and cold reads
+with stock and OpenZFS; fewer visits alone cannot qualify the workload.
+
 ### Admission must survive the handoff
 
 The unit of admission is a proposed semantic edit, not a queued FUSE

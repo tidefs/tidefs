@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Lists.List Arith.PeanoNat.
+From Stdlib Require Import Lists.List Arith.PeanoNat Bool.Bool.
 Import ListNotations.
 
 Section Checkpoint.
@@ -149,3 +149,82 @@ Proof. unfold insert_before. now rewrite app_assoc with (l := a). Qed.
 End NewExtent.
 Print Assumptions new_extent_keeps_neighbors.
 Print Assumptions consecutive_new_extents.
+
+(* The allocated suffix belongs to the same group as its parent edits.
+   Distinguish an uncaptured key from a captured absence. A later write,
+   timestamp, or link count change must not replace the first observation. *)
+Module BirthHistory.
+Section Before.
+Context {RecordValue : Type}.
+Definition remember (prior : option (option RecordValue)) (live : option RecordValue) :=
+  match prior with None => Some live | Some _ => prior end.
+Definition restore (prior : option (option RecordValue)) (live : option RecordValue) :=
+  match prior with None => live | Some before => before end.
+
+Theorem first_observation_owns_rollback original first last :
+  restore (remember (remember None original) first) last = original.
+Proof. reflexivity. Qed.
+
+Theorem absent_only_on_birth before current :
+  remember (remember None before) current = Some None <-> before = None.
+Proof. cbn. split; intro H; [now inversion H | now subst]. Qed.
+
+(* A clean refusal undoes only the projection made for this attempt.
+   Selection consumes the old map; uncertainty confers no readable view. *)
+Definition map_after (outcome : selection) (before proposed : option RecordValue) :=
+  match outcome with
+  | NotSelected => Some before
+  | Selected => Some proposed
+  | Uncertain => None
+  end.
+Theorem refusal_and_retry before first last :
+  map_after NotSelected before first = Some before /\
+  map_after Selected before last = Some last /\
+  map_after Uncertain before first = None.
+Proof. auto. Qed.
+End Before.
+
+(* Check the actual sorted IDs, not just the count. next is exclusive.
+   `occupied` includes all prior bindings as well as the allocation bit. *)
+Fixpoint consume (occupied : nat -> bool) (next : nat) (ids : list nat) : option nat :=
+  match ids with
+  | [] => Some next
+  | id :: more => if Nat.eqb id next && negb (occupied id)
+                  then consume occupied (S next) more else None
+  end.
+
+Theorem exact_suffix occupied ids first last :
+  consume occupied first ids = Some last ->
+  ids = seq first (length ids) /\ last = first + length ids /\
+  Forall (fun id => occupied id = false) ids.
+Proof.
+  revert first. induction ids as [|id ids IH]; intros first OK; cbn in OK.
+  - inversion OK. rewrite Nat.add_0_r. repeat split; constructor.
+  - destruct (Nat.eqb id first) eqn:E; cbn in OK; [|discriminate].
+    destruct (occupied id) eqn:H; cbn in OK; [discriminate|].
+    apply Nat.eqb_eq in E. subst id.
+    destruct (IH _ OK) as [Order [Limit Clear]].
+    cbn. rewrite Nat.add_succ_r. split; [now f_equal|].
+    split; [exact Limit|now constructor].
+Qed.
+
+Definition allocated (old : nat -> bool) (ids : list nat) (i : nat) :=
+  if in_dec Nat.eq_dec i ids then true else old i.
+Theorem suffix_bits old ids i :
+  (In i ids -> allocated old ids i = true) /\
+  (~ In i ids -> allocated old ids i = old i).
+Proof. unfold allocated. destruct (in_dec Nat.eq_dec i ids); intuition. Qed.
+
+(* The imported prefix excludes extent rows. The new inode objects can
+   pack several zero-length files. Maps remain downstream of every name. *)
+Theorem namespace_before_maps {Row : Type} (names fresh maps other : list Row) :
+  assemble scoped [Keep names names; Replace (Some fresh); Keep maps maps; Replace (Some other)] =
+  Some ((names ++ fresh) ++ (maps ++ other)).
+Proof. cbn. now rewrite app_nil_r, app_assoc. Qed.
+End BirthHistory.
+Print Assumptions BirthHistory.first_observation_owns_rollback.
+Print Assumptions BirthHistory.absent_only_on_birth.
+Print Assumptions BirthHistory.refusal_and_retry.
+Print Assumptions BirthHistory.exact_suffix.
+Print Assumptions BirthHistory.suffix_bits.
+Print Assumptions BirthHistory.namespace_before_maps.

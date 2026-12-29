@@ -200,6 +200,7 @@ fn attr(ino: u64) -> FileAttr {
 fn capture(
     fs: &mut LocalFileSystem,
     prepared: &mut PreparedMountedCommit,
+    attempt: &MountedCommitAttempt,
 ) -> Result<CombinedFilesystemCheckpoint> {
     let checkpoint = prepared.checkpoint.as_mut().expect("dirty checkpoint");
     assert!(checkpoint.queue_with_root && checkpoint.checkpoint_retirement);
@@ -211,8 +212,8 @@ fn capture(
     let result = stage_filesystem_checkpoint(
         &mut fs.store,
         &fs.filesystem.state,
-        checkpoint.intent_fold.map_or(TransactionIdentity::VacantRingSuccessor(checkpoint.transaction_id),
-            |fold| TransactionIdentity::FoldedRingSuccessor(checkpoint.transaction_id, fold)),
+        attempt.identity(checkpoint.transaction_id, checkpoint.intent_fold, checkpoint.predecessor,
+            fs.filesystem.mutation_delta.as_ref(), CheckpointPurpose::Ordinary),
         fs.filesystem.root_authentication_key,
         &fs.filesystem.pending_snapshot_root_rewrites,
         Some(&fs.filesystem.reclaim_queue),
@@ -717,7 +718,7 @@ impl Filesystem for ReclaimMount {
         let boundary = fs.store.local_file_sync_start();
         let mut attempt = fs.begin_mounted_commit();
         let mut prepared = fs.prepare_mounted_commit(&mut attempt, false).unwrap();
-        let checkpoint = capture(fs, &mut prepared).unwrap();
+        let checkpoint = capture(fs, &mut prepared, &attempt).unwrap();
         let live_queue = fs.filesystem.reclaim_queue.lock().unwrap().clone();
         let mut credit = self.exact_read_credit.as_ref().map_or(
             ReplacementReadCredit {

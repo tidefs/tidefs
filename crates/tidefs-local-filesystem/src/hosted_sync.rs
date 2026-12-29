@@ -120,7 +120,7 @@ impl HostedAccess<'_> {
     /// A refusal by the ordinary automatic-timestamp policy is not a read
     /// error. In particular it must not consume a later forced relatime.
     pub fn finish(mut self) -> bool {
-        use tidefs_inode_attributes::timestamp::{apply_timestamp_rules, TimestampUpdate};
+        use tidefs_inode_attributes::timestamp::TimestampUpdate;
         // Deliver data without changing the open group captured by the
         // drain. Keep any forced relatime hint armed for the successor.
         if self.draining { return false; }
@@ -131,29 +131,26 @@ impl HostedAccess<'_> {
             || owner.filesystem.recovery_policy == RecoveryPolicy::ReadOnly
             || owner.check_write_admission(0).is_err()
         { return false; }
-        let Some(record) = owner.filesystem.state.inodes.get(&inode) else { return false; };
-        let mut posix = record.to_inode_attr().posix;
-        if !apply_timestamp_rules(TimestampUpdate::Read, &mut posix, self.policy) { return false; }
-        let dataset = owner.filesystem.mounted_dataset_id;
-        if let Some(cut) = owner.selecting.as_mut().filter(|cut| cut.dataset == dataset) {
-            cut.accessed.insert(inode);
-            // A later first edit will capture the updated live row itself.
-            // If one was captured earlier, retain just this newer field.
-            if let Some(base) = owner.filesystem.mutation_delta.as_mut()
-                .and_then(|delta| delta.old_inodes.get_mut(&inode))
-            {
-                base.posix_time.atime_ns = posix.atime_ns;
-            }
-        } else {
-            owner.mark_inode_metadata_dirty(inode);
+        let Some(time) = owner.resident_inode_time(inode, TimestampUpdate::Read, self.policy) else {
+            return false;
+        };
+        owner.install_inode_time(inode, TimestampUpdate::Read, time);
+        true
+    }
+}
+
+impl PoolDatasetOwner {
+    pub(super) fn retain_access_across_selection(&mut self, id: InodeId, atime_ns: i64) -> bool {
+        let Some(cut) = &mut self.selecting else { return false; };
+        if cut.dataset != self.filesystem.mounted_dataset_id { return false; }
+        cut.accessed.insert(id);
+        // A later first edit will see the new atime. If the speculative
+        // overwrite came first, keep the access even if that write aborts.
+        if let Some(base) = self.filesystem.mutation_delta.as_mut()
+            .and_then(|delta| delta.old_inodes.get_mut(&id)?.as_mut())
+        {
+            base.posix_time.atime_ns = atime_ns;
         }
-        let fs = &mut *owner.filesystem;
-        let updated = Arc::make_mut(&mut fs.state.inodes).get_mut(&inode).expect("resident read inode");
-        updated.posix_time = crate::types::PosixTimeRecord::new(
-            posix.atime_ns, posix.mtime_ns, posix.ctime_ns, posix.btime_ns,
-        );
-        updated.metadata_version = updated.metadata_version.max(fs.state.generation);
-        fs.inode_cache.borrow_mut().invalidate(inode);
         true
     }
 }
@@ -702,8 +699,7 @@ impl PoolDatasetOwner {
             // Never scan the whole dirty set. Only a bounded roster born in
             // this undo base may remain open across a metadata reply. Live
             // content, base and grant must still name exactly those files.
-            let born = |id: &InodeId| delta.old_inodes.get(id)
-                .is_some_and(|before| before.nlink == 0 && before.metadata_version == 0);
+            let born = |id: &InodeId| matches!(delta.old_inodes.get(id), Some(None));
             if group.commit_group_elapsed() >= std::time::Duration::from_secs(2)
                 || fs.write_buffers.len() >= OPS as usize || !self.buffered_keys_match()
                 || !fs.write_buffers.keys().all(born)
@@ -1060,16 +1056,8 @@ impl PoolDatasetOwner {
             // Neither case may rewind allocator identities at the join.
             delta.old_extent_allocator.advance_issuance_floor(&fs.extent_allocator);
             delta.bind_selected_reclaim(fs);
-            // Buffered ingress changed only the allocator. A later failed
-            // preparation may also have replaced the published extent map.
-            // Keep the selected image, including a missing old map.
-            {
-                let maps = fs.state.extent_maps.lock().unwrap();
-                for &id in &cut.maps {
-                    delta.old_direct_replacement_maps.entry(id)
-                        .or_insert_with(|| (false, maps.get(&id).cloned()));
-                }
-            }
+            // These are dirty allocator entries, not displaced maps. The
+            // successor will capture the selected maps if it projects them.
             let pool = delta.old_dataset_capacity.committed_accounting.pool_counters()
                 .ok_or(FileSystemError::CorruptState { reason: "selected checkpoint lacks capacity counters" })?;
             accounting.update_pool_counters(*pool);
@@ -1089,6 +1077,11 @@ impl PoolDatasetOwner {
         // that arrived under it was visible before the acknowledgement,
         // but synchronizing it must take a later cut.
         if !accessed.is_empty() {
+            // A read accepted during selection survives rollback of a
+            // speculative successor. Its rollback image contains the new
+            // atime, not the authenticated row this publication installed.
+            // Never use that image as proof of the selected bytes.
+            self.filesystem.metadata_base = None;
             for id in accessed {
                 if self.filesystem.state.inodes.contains_key(&id) { self.mark_inode_metadata_dirty(id); }
             }

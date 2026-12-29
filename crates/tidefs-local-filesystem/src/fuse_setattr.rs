@@ -76,7 +76,7 @@ impl From<&FileSystemError> for SetattrDispatchError {
 // ---------------------------------------------------------------------------
 
 /// Setattr bits that this metadata engine implementation supports.
-const SUPPORTED_SETATTR_BITS: u32 = FATTR_MODE
+pub(super) const METADATA_BITS: u32 = FATTR_MODE
     | FATTR_UID
     | FATTR_GID
     | FATTR_ATIME
@@ -101,7 +101,7 @@ const SUPPORTED_SETATTR_BITS: u32 = FATTR_MODE
 /// - `FATTR_MODE` — file-type bits are preserved; only permission bits change.
 /// - `FATTR_UID` / `FATTR_GID` — owner/group.
 /// - `FATTR_ATIME` / `FATTR_MTIME` — explicit nanosecond timestamps.
-/// - `FATTR_ATIME_NOW` / `FATTR_MTIME_NOW` — set to current generation tick.
+/// - `FATTR_ATIME_NOW` / `FATTR_MTIME_NOW` — use the current wall clock.
 /// - `FATTR_CTIME` — explicit ctime value.
 ///
 /// Ctime is automatically advanced when any metadata field changes and no
@@ -127,132 +127,98 @@ pub fn engine_setattr(
     let inode_id = InodeId(ino);
 
     // Reject unsupported valid bits.
-    if set.valid & !SUPPORTED_SETATTR_BITS != 0 {
+    if set.valid & !METADATA_BITS != 0 {
         return Err(SetattrDispatchError::InvalidArg);
     }
 
     // No-op for empty mask.
-    if set.valid & SUPPORTED_SETATTR_BITS == 0 {
+    if set.valid & METADATA_BITS == 0 {
         return crate::fuse_getattr::engine_getattr(fs, ino).map_err(|e| match e {
             crate::fuse_getattr::GetattrDispatchError::NoEntry => SetattrDispatchError::NoEntry,
             crate::fuse_getattr::GetattrDispatchError::Io => SetattrDispatchError::Io,
         });
     }
 
-    // Read current record.
-    let record = fs
-        .inode(inode_id)
-        .map_err(|e| SetattrDispatchError::from(&e))?;
-    let mut updated = record.clone();
+    if fs.stage_inode_attributes(inode_id, set, crate::MetadataJournal::Root)
+        .map_err(|e| SetattrDispatchError::from(&e))?.is_some()
+    {
+        fs.commit_mutation(()).map_err(|e| SetattrDispatchError::from(&e))?;
+    }
+    fs.inode(inode_id).map(|row| row.to_inode_attr()).map_err(|e| SetattrDispatchError::from(&e))
+}
 
-    let now_ns = crate::types::current_posix_time_ns();
-    let mut changed = false;
-    let mut should_bump_ctime = false;
-
-    if set.valid & FATTR_MODE != 0 {
-        let mode = (updated.mode & S_IFMT) | (set.mode & !S_IFMT);
-        if updated.mode != mode {
-            updated.mode = mode;
-            changed = true;
-            should_bump_ctime = true;
-        }
-
-        // ACL mode synchronization: when chmod changes mode and the inode has
-        // a POSIX access ACL, update the ACL entries to match the new mode
-        // bits via plan_posix_acl_mode_sync.  The updated ACL is stored back
-        // so that subsequent permission checks see consistent ACL + mode.
-        const ACL_ACCESS: &[u8] = b"system.posix_acl_access";
-        if let Some(acl_raw) = updated.xattrs.get(ACL_ACCESS) {
-            if let Ok(acl_entries) = tidefs_posix_acl::decode_posix_acl_xattr(acl_raw) {
-                if let Ok(sync_plan) =
-                    tidefs_posix_acl::plan_posix_acl_mode_sync(&acl_entries, updated.mode)
-                {
-                    updated.xattrs.insert(
-                        ACL_ACCESS.to_vec(),
-                        tidefs_posix_acl::encode_posix_acl_xattr(&sync_plan.updated_acl),
-                    );
-                }
+impl crate::PoolDatasetOwner {
+    // The local by-number interface only changes values. The mounted
+    // interface also records explicit chmod/chown events, advances the
+    // subtree revision and offers an intent. Both edit the live overlay,
+    // with one capture point before replacing the row.
+    pub(super) fn stage_inode_attributes(
+        &mut self, id: InodeId, set: &SetAttr, journal: crate::MetadataJournal,
+    ) -> crate::Result<Option<crate::IntentLogReplyState>> {
+        let grouped = matches!(journal, crate::MetadataJournal::Grouped);
+        let mut row = self.inode(id)?;
+        let now = crate::types::current_posix_time_ns();
+        let mut changed = false;
+        if set.valid & FATTR_MODE != 0 {
+            let mode = (row.mode & S_IFMT) | (set.mode & !S_IFMT);
+            let adjust_acl = !grouped || row.mode != mode;
+            changed |= row.mode != mode;
+            row.mode = mode;
+            const ACL: &[u8] = b"system.posix_acl_access";
+            if let Some(plan) = row.xattrs.get(ACL).filter(|_| adjust_acl)
+                .and_then(|bytes| tidefs_posix_acl::decode_posix_acl_xattr(bytes).ok())
+                .and_then(|acl| tidefs_posix_acl::plan_posix_acl_mode_sync(&acl, mode).ok())
+            {
+                row.xattrs.insert(ACL.to_vec(), tidefs_posix_acl::encode_posix_acl_xattr(&plan.updated_acl));
             }
         }
-    }
-    if set.valid & FATTR_UID != 0 {
-        if updated.uid != set.uid {
-            updated.uid = set.uid;
-            changed = true;
-            should_bump_ctime = true;
-        }
-    }
-    if set.valid & FATTR_GID != 0 {
-        if updated.gid != set.gid {
-            updated.gid = set.gid;
-            changed = true;
-            should_bump_ctime = true;
-        }
-    }
-    if set.valid & FATTR_ATIME != 0 {
-        if updated.posix_time.atime_ns != set.atime_ns {
-            updated.posix_time.atime_ns = set.atime_ns;
-            changed = true;
-            should_bump_ctime = true;
-        }
-    }
-    if set.valid & FATTR_CTIME != 0 {
-        if updated.posix_time.ctime_ns != set.ctime_ns {
-            updated.posix_time.ctime_ns = set.ctime_ns;
+        if set.valid & FATTR_UID != 0 && row.uid != set.uid {
+            row.uid = set.uid;
             changed = true;
         }
-    }
-    if set.valid & FATTR_ATIME_NOW != 0 {
-        if updated.posix_time.atime_ns != now_ns {
-            updated.posix_time.atime_ns = now_ns;
-            changed = true;
-            should_bump_ctime = true;
-        }
-    }
-    if set.valid & FATTR_MTIME != 0 {
-        if updated.posix_time.mtime_ns != set.mtime_ns {
-            updated.posix_time.mtime_ns = set.mtime_ns;
-            changed = true;
-            should_bump_ctime = true;
-        }
-    }
-    if set.valid & FATTR_MTIME_NOW != 0 {
-        if updated.posix_time.mtime_ns != now_ns {
-            updated.posix_time.mtime_ns = now_ns;
-            changed = true;
-            should_bump_ctime = true;
-        }
-    }
-
-    // POSIX: advance ctime when any metadata field changed and no explicit
-    // ctime was provided by the caller.
-    if should_bump_ctime && set.valid & FATTR_CTIME == 0 {
-        if updated.posix_time.ctime_ns != now_ns {
-            updated.posix_time.ctime_ns = now_ns;
+        if set.valid & FATTR_GID != 0 && row.gid != set.gid {
+            row.gid = set.gid;
             changed = true;
         }
+        let time = &mut row.posix_time;
+        for (field, value, explicit, current) in [
+            (&mut time.atime_ns, set.atime_ns, FATTR_ATIME, FATTR_ATIME_NOW),
+            (&mut time.mtime_ns, set.mtime_ns, FATTR_MTIME, FATTR_MTIME_NOW),
+        ] {
+            if set.valid & explicit != 0 && *field != value {
+                *field = value;
+                changed = true;
+            }
+            if set.valid & current != 0 && *field != now {
+                *field = now;
+                changed = true;
+            }
+        }
+        let explicit_owner_or_mode = grouped && set.valid & (FATTR_MODE | FATTR_UID | FATTR_GID) != 0;
+        let ctime = if set.valid & FATTR_CTIME != 0 {
+            set.ctime_ns
+        } else if changed || explicit_owner_or_mode {
+            if grouped { now.max(time.ctime_ns.saturating_add(1)) } else { now }
+        } else { time.ctime_ns };
+        if !changed && ctime == time.ctime_ns { return Ok(None); }
+        time.ctime_ns = ctime;
+        self.begin_tracked_mutation("set inode attributes")?;
+        row.metadata_version = row.metadata_version.max(self.bump_generation());
+        let intent = if grouped {
+            Self::advance_subtree_revision(&mut row);
+            match self.metadata_setattr_group_commit_intent(&row) {
+                Ok(intent) => intent,
+                Err(error) => {
+                    self.rollback_mutation_delta();
+                    return Err(error);
+                }
+            }
+        } else {
+            crate::IntentLogReplyState::Refused
+        };
+        self.mark_inode_metadata_dirty(id);
+        std::sync::Arc::make_mut(&mut self.filesystem.state.inodes).insert(id, row);
+        self.filesystem.inode_cache.borrow_mut().invalidate(id);
+        Ok(Some(intent))
     }
-
-    if !changed {
-        return Ok(record.to_inode_attr());
-    }
-
-    fs.begin_mutation("set inode attributes")
-        .map_err(|e| SetattrDispatchError::from(&e))?;
-    let tick = fs.bump_generation();
-    updated.metadata_version = updated.metadata_version.max(tick);
-
-    // Write back through mutation machinery.
-    fs.mark_inode_metadata_dirty(inode_id);
-    use std::sync::Arc;
-    Arc::make_mut(&mut fs.state.inodes).insert(inode_id, updated);
-    fs.inode_cache.borrow_mut().invalidate(inode_id);
-    fs.commit_mutation(())
-        .map_err(|e| SetattrDispatchError::from(&e))?;
-
-    // Re-read to return the committed state.
-    let result = fs
-        .inode(inode_id)
-        .map_err(|e| SetattrDispatchError::from(&e))?;
-    Ok(result.to_inode_attr())
 }

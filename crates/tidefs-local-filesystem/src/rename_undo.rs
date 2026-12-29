@@ -39,13 +39,8 @@ impl Attr {
 
     fn restore(self, fs: &mut FilesystemDatasetEngine) -> Option<()> {
         let id = self.id;
+        fs.state.rewind_directory_changes(id, self.dir);
         let record = Arc::make_mut(&mut fs.state.inodes).get_mut(&id)?;
-        if let Some(changes) = fs.state.change_streams.get_mut(&id) {
-            // Exactly the removals and insertions made by this edit.
-            while changes.last_key_value().is_some_and(|(&rev, _)| rev > self.dir) {
-                changes.pop_last();
-            }
-        }
         record.size = self.size;
         record.nlink = self.nlink;
         record.metadata_version = self.version;

@@ -5,7 +5,7 @@
 use super::*;
 use tidefs_vfs_engine::{LocalRename, RenameParent};
 
-fn open(root: &std::path::Path, policy: RecoveryPolicy) -> LocalFileSystem {
+pub(super) fn open(root: &std::path::Path, policy: RecoveryPolicy) -> LocalFileSystem {
     let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
         root,
         &[root.join("member.img")],
@@ -20,7 +20,7 @@ fn open(root: &std::path::Path, policy: RecoveryPolicy) -> LocalFileSystem {
     fs
 }
 
-fn seeded() -> (tempfile::TempDir, LocalFileSystem) {
+pub(super) fn seeded() -> (tempfile::TempDir, LocalFileSystem) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::File::create(dir.path().join("member.img")).unwrap().set_len(64 << 20).unwrap();
     let mut fs = open(dir.path(), RecoveryPolicy::default());

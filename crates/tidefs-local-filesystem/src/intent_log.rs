@@ -1320,12 +1320,6 @@ impl IntentLog {
         })
     }
 
-    /// Reusing prior root verification is safe only when this append does
-    /// not touch storage. Use the same boundaries as `append`.
-    pub(crate) fn next_append_is_memory_only(&self) -> bool {
-        !self.has_log_device() && !self.at_entry_pressure() && !self.next_entry_fills_batch()
-    }
-
     fn at_entry_pressure(&self) -> bool {
         self.entries.len() >= self.config.pressure_depth_threshold
     }

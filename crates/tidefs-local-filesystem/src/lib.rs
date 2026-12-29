@@ -1367,7 +1367,9 @@ struct MutationDelta {
     rename_release: Option<InodeId>,
     #[cfg(target_os = "linux")]
     hosted_successor: bool,
-    old_inodes: BTreeMap<InodeId, InodeRecord>,
+    // No entry: untouched. None: born in this group. Some: the first
+    // real record, even when it has no links and no metadata revision.
+    old_inodes: BTreeMap<InodeId, Option<InodeRecord>>,
     removed_bindings: BTreeMap<InodeId, RemovedMetadataBinding>,
     old_directories: BTreeMap<InodeId, DirectoryTable>,
     old_snapshots: snapshot_table::Snapshots,
@@ -1386,7 +1388,9 @@ struct MutationDelta {
     old_obligation_ledger: Box<ObligationLedger>,
     old_dirty_pages: BTreeMap<InodeId, Vec<DirtyRange>>,
     old_extent_allocator: ExtentAllocatorUndo,
-    old_direct_replacement_maps: BTreeMap<InodeId, (bool, Option<tidefs_extent_map::ExtentMap>)>,
+    // The allocator owns unsealed edits. Committed maps only change at
+    // checkpoint preparation, which has its own, shorter rollback scope.
+    old_dirty_extent_maps: BTreeSet<InodeId>,
     // Absent only while a younger buffered write is behind a posted cut.
     // It cannot seal content or change reclaim debt before that cut joins.
     old_reclaim: Option<ReclaimUndo>,
@@ -1525,6 +1529,14 @@ pub(crate) struct FileSystemState {
 }
 
 impl FileSystemState {
+    fn rewind_directory_changes(&mut self, id: InodeId, revision: u64) {
+        if let Some(changes) = self.change_streams.get_mut(&id) {
+            while changes.last_key_value().is_some_and(|(&rev, _)| rev > revision) {
+                changes.pop_last();
+            }
+        }
+    }
+
     fn parent_change_time(&self, id: InodeId) -> i64 {
         let now = crate::types::current_posix_time_ns();
         self.inodes.get(&id).map_or(now, |parent| {
@@ -2627,8 +2639,18 @@ struct MountedCommitAttempt {
     #[cfg(target_os = "linux")]
     volatile_metadata_end: u32,
     replay_undo: Option<intent_log::LivePoolReplayUndo>,
+    // Move the displaced map here once. This serves both the checkpoint
+    // comparison and the undo of a clean pre-selection refusal.
+    projected: BTreeMap<InodeId, Option<tidefs_extent_map::ExtentMap>>,
     replayed_data_inodes: Vec<InodeId>,
     published: bool,
+}
+
+// Grouped operations offer the metadata intent before exposing the
+// new row. Root-only callers retain their original publication policy.
+enum MetadataJournal {
+    Root,
+    Grouped,
 }
 
 struct PreparedMountedCommit {
@@ -2639,16 +2661,34 @@ struct PreparedMountedCommit {
 
 struct PreparedMountedCheckpoint {
     transaction_id: u64,
-    metadata_edits: Option<PreparedMetadataEdits>,
+    predecessor: Option<crate::types::RootAuthenticationCode>,
     intent_fold: Option<intent_log::FoldedRawIntentPrefix>,
     accounting: SpaceAccounting,
     queue_with_root: bool,
     checkpoint_retirement: bool,
 }
 
-struct PreparedMetadataEdits {
-    predecessor: crate::types::RootAuthenticationCode,
-    old_extent_maps: BTreeMap<InodeId, Option<tidefs_extent_map::ExtentMap>>,
+impl MountedCommitAttempt {
+    fn identity<'a>(
+        &'a self, transaction: u64, intent: Option<intent_log::FoldedRawIntentPrefix>,
+        predecessor: Option<crate::types::RootAuthenticationCode>, delta: Option<&'a MutationDelta>,
+        purpose: persistence::CheckpointPurpose,
+    ) -> persistence::TransactionIdentity<'a> {
+        use persistence::TransactionIdentity;
+        match (intent, predecessor, delta) {
+            (Some(fold), _, _) => TransactionIdentity::FoldedRingSuccessor(transaction, fold),
+            (None, Some(predecessor), Some(delta)) if purpose == persistence::CheckpointPurpose::Ordinary => {
+                TransactionIdentity::InPlaceRingSuccessor(transaction, persistence::FilesystemCheckpointEdits {
+                    predecessor,
+                    first_unissued: delta.old_inode_authority.next_inode_id_raw(),
+                    old_inodes: &delta.old_inodes,
+                    old_extent_maps: &self.projected,
+                    removed: &delta.removed_bindings,
+                })
+            }
+            _ => TransactionIdentity::VacantRingSuccessor(transaction),
+        }
+    }
 }
 
 /// Membership through a set of exact, immutable, canonical roots. Never
@@ -2846,14 +2886,6 @@ pub struct IdleReclaimSlice {
     pub preparing: bool,
 }
 
-/// A live verified base for memory-only intent admission, never publication.
-#[derive(Debug)]
-struct GroupedIntentAnchor {
-    root: DatasetRootRef,
-    birth: RawReceiptIdentity,
-    anchor: IntentLogRootAnchor,
-}
-
 #[derive(Debug)]
 pub struct FilesystemDatasetEngine {
     mounted_reclaim_cursor: Option<ReclaimObjectKey>,
@@ -2905,7 +2937,8 @@ pub struct FilesystemDatasetEngine {
     state_before_transaction: Option<FileSystemState>,
     mutation_delta: Option<MutationDelta>,
     // Installed root whose remaining changes are covered by the active
-    // mutation's before-images. Consumed before projecting extent changes.
+    // mutation's before-images. The owner keeps this through a clean
+    // refusal, but not a post, a selection or an untracked change.
     metadata_base: Option<crate::types::RootAuthenticationCode>,
     mutation_recorded_commit_group_write: bool,
     domain_registry: SpaceDomainRegistry,
@@ -2928,7 +2961,6 @@ pub struct FilesystemDatasetEngine {
     /// Per-mutation delta recording old values of modified objects.
     /// Used for O(dirty) rollback instead of O(all) state clone.
     intent_log: IntentLog,
-    grouped_intent_anchor: Option<GroupedIntentAnchor>,
     /// Latest local write/barrier ack receipts emitted for sync-style callers.
     ack_receipts: LocalAckReceiptLedger,
     /// Metadata-level intent-log buffer for crash-safe namespace operations
@@ -6281,32 +6313,6 @@ impl<'a> MountedMetadataIntentRawStateAuthority<'a> {
         timestamp_ns: u64,
     ) -> Result<bool> {
         self.append_and_sync(
-            IntentLogEntryKind::MetadataSetattrIntent(updated_inode),
-            root_anchor,
-            timestamp_ns,
-        )
-    }
-
-    fn append_create_for_group_commit(
-        &mut self,
-        intent: NamespaceCreateIntentRecord,
-        root_anchor: IntentLogRootAnchor,
-        timestamp_ns: u64,
-    ) -> Result<IntentLogReplyState> {
-        self.append_for_group_commit(
-            IntentLogEntryKind::NamespaceCreateIntent(intent),
-            root_anchor,
-            timestamp_ns,
-        )
-    }
-
-    fn append_setattr_for_group_commit(
-        &mut self,
-        updated_inode: InodeRecord,
-        root_anchor: IntentLogRootAnchor,
-        timestamp_ns: u64,
-    ) -> Result<IntentLogReplyState> {
-        self.append_for_group_commit(
             IntentLogEntryKind::MetadataSetattrIntent(updated_inode),
             root_anchor,
             timestamp_ns,
@@ -10070,7 +10076,6 @@ impl PoolDatasetOwner {
             staged_checkpoint: None,
             dirty_set: DirtySet::default(),
             intent_log,
-            grouped_intent_anchor: None,
             ack_receipts: LocalAckReceiptLedger::new(),
             intent_log_buffer: None,
             commit_group: CommitGroupStateMachine::with_starting_commit_group(
@@ -14295,6 +14300,7 @@ impl PoolDatasetOwner {
     pub fn alloc_inode_id(&mut self, mut record: InodeRecord) -> Result<InodeId> {
         self.ensure_mutation_allowed("allocate namespace inode")?;
         self.filesystem.metadata_base = None;
+        self.ensure_inode_capacity_for_new_inode()?;
         let id = self.allocate_inode_id();
         record.inode_id = id;
         Arc::make_mut(&mut self.filesystem.state.inodes).insert(id, record);
@@ -14514,8 +14520,7 @@ impl PoolDatasetOwner {
             .get(ACL_DEFAULT)
             .and_then(|raw| tidefs_posix_acl::decode_posix_acl_xattr(raw).ok());
 
-        self.begin_mutation("create directory")?; // was: let previous_state = self.filesystem.state.clone()
-                                                  // Re-verify parent exists after lock acquisition
+        self.begin_tracked_mutation("create directory")?;
         if !self.filesystem.state.inodes.contains_key(&parent_id) {
             self.rollback_mutation_delta();
             return Err(FileSystemError::NotFound {
@@ -14561,13 +14566,6 @@ impl PoolDatasetOwner {
             dir_rev: 0,
             subtree_rev: 0,
         };
-        let entry = NamespaceEntry {
-            name: name.clone(),
-            inode_id,
-            generation,
-            facets: NodeKind::Dir.to_facets(),
-            mode: new_mode,
-        };
         // ── Intent-log: record mkdir before mutation for crash recovery ──
         let _ = self.filesystem.intent_log_buffer.as_ref().map(|buf| {
             let _frame = buf.append(
@@ -14581,21 +14579,7 @@ impl PoolDatasetOwner {
             );
         });
 
-        // Capture old state in mutation delta BEFORE mutating
-        self.mark_inode_metadata_dirty(inode_id);
-        self.mark_dir_dirty(parent_id);
-        self.mark_inode_metadata_dirty(parent_id);
-        Arc::make_mut(&mut self.filesystem.state.inodes).insert(inode_id, record.clone());
-        self.filesystem
-            .inode_cache
-            .borrow_mut()
-            .invalidate(inode_id);
-        Arc::make_mut(&mut self.filesystem.state.directories).insert(inode_id, DirectoryTable::new());
-        if let Err(err) = self.insert_directory_entry(parent_id, name, entry, tick) {
-            self.rollback_mutation_delta();
-            return Err(err);
-        }
-        self.update_parent_metadata_for_subdir_add(parent_id, tick);
+        self.bind_new_child(parent_id, name, &record, tick, MetadataJournal::Root)?;
         self.commit_mutation(record)
     }
 
@@ -14685,7 +14669,7 @@ impl PoolDatasetOwner {
                 reason: "hard links require a regular file, symlink, FIFO, or socket",
             });
         }
-        self.begin_mutation("create hard link")?;
+        self.begin_tracked_mutation("create hard link")?;
         // Re-verify parent exists after lock acquisition
         if !self.filesystem.state.inodes.contains_key(&parent_id) {
             self.rollback_mutation_delta();
@@ -14871,29 +14855,8 @@ impl PoolDatasetOwner {
             return Err(err);
         }
 
-        Arc::make_mut(&mut self.filesystem.state.inodes).insert(inode_id, dest_record.clone());
-        self.filesystem
-            .inode_cache
-            .borrow_mut()
-            .invalidate(inode_id);
-        let entry = NamespaceEntry {
-            name: name.clone(),
-            inode_id,
-            generation: dest_record.generation,
-            facets: NodeKind::File.to_facets(),
-            mode: dest_record.mode,
-        };
-        if let Err(err) = self.insert_directory_entry(parent_id, name, entry, tick) {
-            self.rollback_mutation_delta();
-            return Err(err);
-        }
-        self.update_parent_metadata_timestamps(parent_id, tick);
-
+        self.bind_new_child(parent_id, name, &dest_record, tick, MetadataJournal::Root)?;
         self.mark_inode_content_dirty(inode_id);
-        self.mark_inode_metadata_dirty(inode_id);
-        self.mark_dir_dirty(parent_id);
-        self.mark_inode_metadata_dirty(parent_id);
-
         let record = self.commit_mutation(dest_record)?;
         self.filesystem
             .state
@@ -15350,13 +15313,6 @@ impl PoolDatasetOwner {
             .mutation_delta
             .as_mut()
             .expect("replacement mutation");
-        delta
-            .old_direct_replacement_maps
-            .entry(inode)
-            .or_insert_with(|| {
-                let old = state.extent_maps.lock().unwrap().get(&inode).cloned();
-                (state.dirty_extent_maps.contains(&inode), old)
-            });
         delta.old_extent_allocator.edit_inode(&mut self.filesystem.extent_allocator, inode.get())
             .install_inode_edits(replacement.extents, [inode.get()]);
         state.dirty_extent_maps.insert(inode);
@@ -15555,7 +15511,6 @@ impl PoolDatasetOwner {
         // commit-group charge. Preparing immutable content must not roll
         // that group back on refusal. A direct write still owns its rollback.
         if !uses_pending_version {
-            self.ensure_immediate_edit_capacity()?;
             self.begin_tracked_mutation("rewrite file content")?;
             Self::advance_subtree_revision(&mut planned_record);
         }
@@ -19626,10 +19581,8 @@ impl PoolDatasetOwner {
 
         // Both parents, the source and any replacement are captured before
         // their first change. Last-link removal also captures the old keys.
-        if let Err(error) = self.begin_tracked_mutation("rename namespace entry") {
-            self.release_optional_metadata_admission_permit(rename_md_permit.take())?;
-            return Err(error);
-        }
+        // The admission check preceded the rename permit and savepoint.
+        self.capture_tracked_mutation();
         let result = self.apply_resolved_rename(pre, flags, retained_overwrite_inode, checked.is_some(),
             #[cfg(target_os = "linux")] undo.as_deref_mut().and_then(Option::as_mut));
         if let Err(error) = result {
@@ -20410,8 +20363,7 @@ impl PoolDatasetOwner {
             handle.commit();
         }
 
-        self.begin_mutation("create file-like inode")?; // was: let previous_state = self.filesystem.state.clone()
-                                                        // Re-verify parent exists after lock acquisition.
+        self.begin_tracked_mutation("create file-like inode")?;
         if !self.filesystem.state.inodes.contains_key(&parent_id) {
             self.rollback_mutation_delta();
             return Err(FileSystemError::NotFound {
@@ -20503,27 +20455,7 @@ impl PoolDatasetOwner {
                 .space_accounting
                 .track_physical_write(size);
         }
-        // Capture old state in mutation delta BEFORE mutating
-        self.mark_inode_metadata_dirty(inode_id);
-        self.mark_dir_dirty(parent_id);
-        self.mark_inode_metadata_dirty(parent_id);
-        Arc::make_mut(&mut self.filesystem.state.inodes).insert(inode_id, record.clone());
-        self.filesystem
-            .inode_cache
-            .borrow_mut()
-            .invalidate(inode_id);
-        let entry = NamespaceEntry {
-            name: name.clone(),
-            inode_id,
-            generation: record.generation,
-            facets: kind.to_facets(),
-            mode: record.mode,
-        };
-        if let Err(err) = self.insert_directory_entry(parent_id, name, entry, tick) {
-            self.rollback_mutation_delta();
-            return Err(err);
-        }
-        self.update_parent_metadata_timestamps(parent_id, tick);
+        self.bind_new_child(parent_id, name, &record, tick, MetadataJournal::Root)?;
         self.mark_inode_content_dirty(inode_id);
         let record = self.commit_mutation(record)?;
         self.filesystem
@@ -21414,27 +21346,12 @@ impl PoolDatasetOwner {
         inode: &InodeRecord,
         parent_change_time: i64,
     ) -> Result<IntentLogReplyState> {
-        self.ensure_mutation_allowed("record grouped namespace create intent")?;
-        if self.store.pool().has_single_raw_filesystem_intent_lane() {
-            // Namespace/metadata changes use the caller's full-root commit.
-            return Ok(IntentLogReplyState::Refused);
-        }
-        let root_anchor = self.grouped_intent_anchor()?;
-        // The create entry header carries the exact parent mtime and ctime.
-        let timestamp_ns = parent_change_time as u64;
-        MountedMetadataIntentRawStateAuthority::raw_metadata_only(
-            &mut self.filesystem.intent_log,
-            self.store.pool_mut(),
-        )
-        .append_create_for_group_commit(
-            NamespaceCreateIntentRecord {
-                parent_inode_id,
-                entry,
-                inode: inode.clone(),
-            },
-            root_anchor,
-            timestamp_ns,
-        )
+        self.offer_metadata_intent(|| {
+            // The entry header carries the exact parent mtime and ctime.
+            (IntentLogEntryKind::NamespaceCreateIntent(NamespaceCreateIntentRecord {
+                parent_inode_id, entry, inode: inode.clone(),
+            }), parent_change_time as u64)
+        })
     }
 
     #[cfg(test)]
@@ -21466,21 +21383,27 @@ impl PoolDatasetOwner {
         &mut self,
         updated_inode: &InodeRecord,
     ) -> Result<IntentLogReplyState> {
-        self.ensure_mutation_allowed("record grouped metadata setattr intent")?;
+        self.offer_metadata_intent(|| {
+            let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default().as_nanos() as u64;
+            (IntentLogEntryKind::MetadataSetattrIntent(updated_inode.clone()), time)
+        })
+    }
+
+    fn offer_metadata_intent(
+        &mut self, build: impl FnOnce() -> (IntentLogEntryKind, u64),
+    ) -> Result<IntentLogReplyState> {
+        self.ensure_mutation_allowed("record grouped metadata intent")?;
         if self.store.pool().has_single_raw_filesystem_intent_lane() {
-            // Namespace/metadata changes use the caller's full-root commit.
+            // Both operations require a funded checkpoint on this layout.
             return Ok(IntentLogReplyState::Refused);
         }
-        let root_anchor = self.grouped_intent_anchor()?;
-        let timestamp_ns = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos() as u64;
+        let root = self.selected_committed_root_summary()?;
+        let anchor = IntentLogRootAnchor::from_committed_root_summary(&root);
+        let (entry, timestamp) = build();
         MountedMetadataIntentRawStateAuthority::raw_metadata_only(
-            &mut self.filesystem.intent_log,
-            self.store.pool_mut(),
-        )
-        .append_setattr_for_group_commit(updated_inode.clone(), root_anchor, timestamp_ns)
+            &mut self.filesystem.intent_log, self.store.pool_mut(),
+        ).append_for_group_commit(entry, anchor, timestamp)
     }
 
     /// Flush the intent log if the adaptive flush interval has elapsed
@@ -22242,7 +22165,7 @@ impl PoolDatasetOwner {
     }
     /// Sync the extent allocator's in-memory state into FileSystemState so
     /// dirty extent maps are included in the next transaction commit.
-    fn sync_extent_allocator_to_state(&mut self, edits: &mut Option<PreparedMetadataEdits>) -> Result<()> {
+    fn sync_extent_allocator_to_state(&mut self, attempt: &mut MountedCommitAttempt) -> Result<()> {
         for inode_id in &self.filesystem.state.dirty_extent_maps {
             let entries =
                 self.filesystem
@@ -22260,10 +22183,9 @@ impl PoolDatasetOwner {
                 .lock()
                 .unwrap()
                 .insert(*inode_id, emap);
-            if let Some(changes) = edits {
-                // Record absence as well as replacement. A first map can
-                // be inserted at a known boundary without restaging peers.
-                changes.old_extent_maps.insert(*inode_id, old);
+            // Replay already detached the map table and owns its undo.
+            if attempt.replay_undo.is_none() {
+                attempt.projected.insert(*inode_id, old);
             }
         }
         Ok(())
@@ -22300,6 +22222,7 @@ impl PoolDatasetOwner {
             #[cfg(target_os = "linux")]
             volatile_metadata_end: 0,
             replay_undo: None,
+            projected: BTreeMap::new(),
             replayed_data_inodes: Vec::new(),
             published: false,
         }
@@ -22316,6 +22239,11 @@ impl PoolDatasetOwner {
             } else if !self.mutation_requires_reopen() {
                 if let Some(undo) = attempt.replay_undo {
                     undo.restore(&mut self.filesystem.state, Arc::make_mut(&mut self.filesystem.extent_allocator));
+                } else if !attempt.projected.is_empty() {
+                    let mut maps = self.filesystem.state.extent_maps.lock().unwrap();
+                    for (id, old) in attempt.projected {
+                        if let Some(old) = old { maps.insert(id, old); } else { maps.remove(&id); }
+                    }
                 }
                 self.invalidate_mounted_replay_cache(&attempt.replayed_data_inodes);
                 // Keep accepted work in the same group without signaling durability.
@@ -22542,22 +22470,16 @@ impl PoolDatasetOwner {
             }
         }
         let checkpoint = if let Some(transaction_id) = transaction_id {
-            // Consume before changing any maps. A failed preparation can
-            // leave the live projection ahead of the installed predecessor.
-            let mut metadata_edits = self.filesystem.metadata_base.take()
-                .filter(|_| self.filesystem.mutation_delta.is_some()
-                    && !had_intent_log_entries && !held && !protect_snapshot_append
-                    && self.filesystem.pending_snapshot_root_rewrites.is_empty())
-                .map(|predecessor| PreparedMetadataEdits {
-                    predecessor,
-                    old_extent_maps: BTreeMap::new(),
-                });
-            self.sync_extent_allocator_to_state(&mut metadata_edits)?;
+            let predecessor = self.filesystem.metadata_base.filter(|_| {
+                !had_intent_log_entries && !held && !protect_snapshot_append
+                    && self.filesystem.pending_snapshot_root_rewrites.is_empty()
+            });
+            self.sync_extent_allocator_to_state(attempt)?;
             let queue_with_root = canonical_reclaim_evidence_enabled(self.store.pool());
             let checkpoint_retirement = checkpoint_retirement_enabled(self.store.pool());
             Some(PreparedMountedCheckpoint {
                 transaction_id,
-                metadata_edits,
+                predecessor,
                 intent_fold,
                 accounting: self.prepare_checkpoint_accounting(replayed_usage)?,
                 queue_with_root,
@@ -22630,7 +22552,7 @@ impl PoolDatasetOwner {
         if post_only && checkpoint.is_none() { return Err(FileSystemError::DirtyAdmissionDeferred); }
         if let Some(PreparedMountedCheckpoint {
             transaction_id,
-            metadata_edits,
+            predecessor,
             intent_fold,
             accounting,
             queue_with_root,
@@ -22685,19 +22607,8 @@ impl PoolDatasetOwner {
             // Only our own checkpoint can spend this row. Keep peer claims
             // visible while the exclusive owner prices the actual closure.
             let staged = self.filesystem.staged_checkpoint.as_mut().map(|row| row.replacing());
-            use persistence::TransactionIdentity;
-            let identity = match (intent_fold, metadata_edits.as_ref(), &self.filesystem.mutation_delta) {
-                (Some(fold), _, _) => TransactionIdentity::FoldedRingSuccessor(transaction_id, fold),
-                (None, Some(edits), Some(delta)) if purpose == persistence::CheckpointPurpose::Ordinary => {
-                    TransactionIdentity::InPlaceRingSuccessor(transaction_id, persistence::FilesystemCheckpointEdits {
-                        predecessor: edits.predecessor,
-                        old_inodes: &delta.old_inodes,
-                        old_extent_maps: &edits.old_extent_maps,
-                        removed: &delta.removed_bindings,
-                    })
-                }
-                _ => TransactionIdentity::VacantRingSuccessor(transaction_id),
-            };
+            let identity = attempt.identity(transaction_id, intent_fold, predecessor,
+                self.filesystem.mutation_delta.as_ref(), purpose);
             // The serial writer also carries the queue through canonical
             // selection. Physical hosting eligibility does not authorize an
             // independent mutable queue write during checkpoint preparation.
@@ -22716,7 +22627,13 @@ impl PoolDatasetOwner {
                 );
                 drop(staged);
                 let result = match result {
-                    Ok(persistence::StatePost::Posted(post)) => return Ok(MountedIssue::Pending(post)),
+                    Ok(persistence::StatePost::Posted(post)) => {
+                        // Every failure from here fences the owner. Never keep
+                        // the predecessor or its undo live for a younger edit.
+                        self.filesystem.metadata_base = None;
+                        attempt.projected.clear();
+                        return Ok(MountedIssue::Pending(post));
+                    }
                     Ok(persistence::StatePost::Ready(publication)) => Ok(publication),
                     Err(error) => Err(error),
                 };
@@ -22755,6 +22672,7 @@ impl PoolDatasetOwner {
         // The Pool selected this root before returning success. Revoke
         // rollback before the extra filesystem readback can fail.
         attempt.published = true;
+        attempt.projected.clear();
         self.install_selected_filesystem_root(publication, &attempt.replayed_data_inodes)?;
         Ok(())
     }
@@ -23117,42 +23035,19 @@ impl PoolDatasetOwner {
     }
 
     fn mark_inode_metadata_dirty(&mut self, inode_id: InodeId) {
-        // Save the old inode record if a mutation delta is active
-        // so we can roll back to it on commit failure.
-        if let Some(ref mut delta) = self.filesystem.mutation_delta {
-            delta.old_inodes.entry(inode_id).or_insert_with(|| {
-                self.filesystem
-                    .state
-                    .inodes
-                    .get(&inode_id)
-                    .cloned()
-                    .unwrap_or_else(|| {
-                        // Newly-created inode: record a sentinel so the
-                        // rollback path knows to remove it.
-                        InodeRecord {
-                            rdev: 0,
-                            inode_id,
-                            generation: Generation::new(0),
-                            facets: NodeKind::File.to_facets(),
-                            mode: 0,
-                            uid: 0,
-                            gid: 0,
-                            nlink: 0,
-                            size: 0,
-                            data_version: 0,
-                            metadata_version: 0,
-                            posix_time: PosixTimeRecord::now(),
-                            xattrs: BTreeMap::new(),
-                            dir_storage_kind: 0,
-                            xattr_storage_kind: 0,
-                            dir_rev: 0,
-                            subtree_rev: 0,
-                        }
-                    })
-            });
-        }
-        if self.filesystem.mutation_delta.is_none() {
-            self.filesystem.metadata_base = None;
+        let fs = &mut *self.filesystem;
+        if let Some(delta) = &mut fs.mutation_delta {
+            if let std::collections::btree_map::Entry::Vacant(slot) = delta.old_inodes.entry(inode_id) {
+                // Only allocate_inode_id can establish a birth. A missing
+                // unallocated row is not a new inode or a checkpoint proof.
+                if let Some(old) = fs.state.inodes.get(&inode_id) {
+                    slot.insert(Some(old.clone()));
+                } else {
+                    fs.metadata_base = None;
+                }
+            }
+        } else {
+            fs.metadata_base = None;
         }
         self.filesystem.dirty_set.record_metadata_op(inode_id);
         self.filesystem.state.dirty_inodes.insert(inode_id);
@@ -23187,12 +23082,14 @@ impl PoolDatasetOwner {
     /// is created or moved in.  Directories start with nlink ≥ 2 (. and ..);
     /// adding a child increments that count.
     fn update_parent_metadata_for_subdir_add(&mut self, parent_id: InodeId, tick: u64) {
-        if let Some(parent) =
-            std::sync::Arc::make_mut(&mut self.filesystem.state.inodes).get_mut(&parent_id)
-        {
+        self.increment_parent_links(parent_id);
+        self.update_parent_metadata_timestamps(parent_id, tick);
+    }
+
+    fn increment_parent_links(&mut self, parent_id: InodeId) {
+        if let Some(parent) = Arc::make_mut(&mut self.filesystem.state.inodes).get_mut(&parent_id) {
             parent.nlink = parent.nlink.saturating_add(1);
         }
-        self.update_parent_metadata_timestamps(parent_id, tick);
     }
 
     /// Drop parent directory nlink, mtime, and ctime when a subdirectory
@@ -23526,17 +23423,17 @@ impl PoolDatasetOwner {
     }
 
     fn begin_mutation(&mut self, operation: &'static str) -> Result<()> {
-        self.ensure_mutation_allowed(operation)?;
-        self.ensure_immediate_edit_capacity()?;
+        self.begin_tracked_mutation(operation)?;
         // Other operations may capture their undo after an edit or replace
         // an entire state. They must use the full writer even if they join
         // a group opened by a tracked edit.
         self.filesystem.metadata_base = None;
-        self.begin_tracked_mutation(operation)
+        Ok(())
     }
 
     fn begin_tracked_mutation(&mut self, operation: &'static str) -> Result<()> {
         self.ensure_mutation_allowed(operation)?;
+        self.ensure_immediate_edit_capacity()?;
         self.capture_tracked_mutation();
         Ok(())
     }
@@ -23584,7 +23481,7 @@ impl PoolDatasetOwner {
                 old_obligation_ledger: self.filesystem.obligation_ledger.clone(),
                 old_dirty_pages,
                 old_extent_allocator: ExtentAllocatorUndo::begin(&self.filesystem.extent_allocator),
-                old_direct_replacement_maps: BTreeMap::new(),
+                old_dirty_extent_maps: self.filesystem.state.dirty_extent_maps.clone(),
                 old_reclaim: (!hosted_successor).then(|| self.filesystem.reclaim_undo()),
                 intent_log_seq_at_begin: self.filesystem.intent_log.next_entry_id(),
             });
@@ -23612,6 +23509,12 @@ impl PoolDatasetOwner {
     }
 
     fn rollback_mutation_delta(&mut self) {
+        if self.mutation_requires_reopen() {
+            // An indeterminate publication may have consumed this edit.
+            // Only a new import can choose the authoritative state.
+            self.discard_mutation_delta();
+            return;
+        }
         #[cfg(target_os = "linux")]
         if self.filesystem.staged_checkpoint.as_ref().is_some_and(|row| row.funds_metadata_group()) {
             // This undo base includes a name already returned to the
@@ -23643,25 +23546,29 @@ impl PoolDatasetOwner {
                 *group = clean;
             }
             // Restore inode/directory/snapshot metadata.
-            for (id, inode) in delta.old_inodes {
-                if inode.nlink == 0 && inode.metadata_version == 0 {
-                    // Newly created inode — remove entirely.
-                    Arc::make_mut(&mut self.filesystem.state.inodes).remove(&id);
-                    Arc::make_mut(&mut self.filesystem.state.directories).remove(&id);
-                    self.filesystem.state.known_inode_ids.remove(&id);
-                    // Also remove any write buffer for this inode.
-                    self.filesystem.write_buffers.remove(&id);
+            for (id, before) in delta.old_inodes {
+                let state = &mut self.filesystem.state;
+                if let Some(inode) = before {
+                    if inode.carries_child_namespace() {
+                        state.rewind_directory_changes(id, inode.dir_rev);
+                    }
+                    Arc::make_mut(&mut state.inodes).insert(id, inode);
+                    state.known_inode_ids.insert(id);
                 } else {
-                    Arc::make_mut(&mut self.filesystem.state.inodes).insert(id, inode);
-                    self.filesystem.state.known_inode_ids.insert(id);
-                    self.filesystem.inode_cache.borrow_mut().invalidate(id);
+                    Arc::make_mut(&mut state.inodes).remove(&id);
+                    if state.directories.contains_key(&id) {
+                        Arc::make_mut(&mut state.directories).remove(&id);
+                    }
+                    state.change_streams.remove(&id);
+                    state.known_inode_ids.remove(&id);
+                    self.filesystem.write_buffers.remove(&id);
                 }
             }
-            for (id, dir) in delta.old_directories {
-                if dir.is_empty() && !self.filesystem.state.inodes.contains_key(&id) {
-                    Arc::make_mut(&mut self.filesystem.state.directories).remove(&id);
-                } else {
-                    Arc::make_mut(&mut self.filesystem.state.directories).insert(id, dir);
+            for (id, directory) in delta.old_directories {
+                // A directory born in this group may already have children
+                // at its first directory edit. It has no row to restore.
+                if self.filesystem.state.inodes.contains_key(&id) {
+                    Arc::make_mut(&mut self.filesystem.state.directories).insert(id, directory);
                 }
             }
             for (id, binding) in delta.removed_bindings {
@@ -23714,22 +23621,7 @@ impl PoolDatasetOwner {
                 self.filesystem.obligation_ledger = delta.old_obligation_ledger;
             }
             delta.old_extent_allocator.rollback(&mut self.filesystem.extent_allocator);
-            if !delta.old_direct_replacement_maps.is_empty() {
-                let state = &mut self.filesystem.state;
-                let mut maps = state.extent_maps.lock().unwrap();
-                for (inode, (was_dirty, old)) in delta.old_direct_replacement_maps {
-                    if let Some(map) = old {
-                        maps.insert(inode, map);
-                    } else {
-                        maps.remove(&inode);
-                    }
-                    if was_dirty {
-                        state.dirty_extent_maps.insert(inode);
-                    } else {
-                        state.dirty_extent_maps.remove(&inode);
-                    }
-                }
-            }
+            self.filesystem.state.dirty_extent_maps = delta.old_dirty_extent_maps;
             // Restore dirty-page tracker ranges.
             if let Ok(mut tracker) = self.filesystem.writeback_range_tracker.lock() {
                 tracker.restore_ranges(delta.old_dirty_pages);
@@ -23762,38 +23654,8 @@ impl PoolDatasetOwner {
         }
     }
 
-    fn grouped_intent_anchor(&mut self) -> Result<IntentLogRootAnchor> {
-        let dataset = DatasetId::from_bytes(self.filesystem.mounted_dataset_id);
-        let witness = self.store.dataset_root(dataset).and_then(|root| {
-            self.store
-                .pool()
-                .raw_receipt_identity(DeviceIoClass::Data, root.object_key)
-                .map(|birth| (root, birth))
-        });
-        let cached = self.filesystem.grouped_intent_anchor.take();
-        if self.filesystem.intent_log.next_append_is_memory_only() {
-            if let Some(cached) =
-                cached.filter(|cached| witness == Some((cached.root, cached.birth)))
-            {
-                let anchor = cached.anchor.clone();
-                self.filesystem.grouped_intent_anchor = Some(cached);
-                return Ok(anchor);
-            }
-        }
-        let root = self.selected_committed_root_summary()?;
-        let anchor = IntentLogRootAnchor::from_committed_root_summary(&root);
-        self.filesystem.grouped_intent_anchor = witness.map(|(root, birth)| GroupedIntentAnchor {
-            root,
-            birth,
-            anchor: anchor.clone(),
-        });
-        Ok(anchor)
-    }
-
     fn flush_mounted_intents(&mut self, sync: bool) -> Result<()> {
-        // A raw birth is not a new disk read. Recheck the selected base
-        // before making any memory-only admission durable.
-        self.filesystem.grouped_intent_anchor = None;
+        // Before making a memory-only admission durable, recheck its base.
         if self.filesystem.intent_log.pending_flush_count() != 0 {
             self.selected_committed_root_summary()?;
         }
@@ -23826,6 +23688,14 @@ impl PoolDatasetOwner {
     }
 
     fn ensure_inode_capacity_for_new_inode(&self) -> Result<()> {
+        let state = &self.filesystem.state;
+        let next = state.next_inode_id();
+        if next.get() == u64::MAX {
+            return Err(FileSystemError::SizeOverflow { requested: u64::MAX });
+        }
+        if state.known_inode_ids.contains(&next) || state.inodes.contains_key(&next) {
+            return Err(FileSystemError::CorruptState { reason: "next inode number is already in use" });
+        }
         let allocated = self.filesystem.state.inodes.len() as u64;
         if allocated >= self.filesystem.allocator_policy.inode_capacity {
             return Err(FileSystemError::NoSpace {
@@ -24604,6 +24474,51 @@ impl PoolDatasetOwner {
         Ok(())
     }
 
+    /// Install one fresh binding. File, directory, reflink and VFS creation
+    /// use identical before-images, even when the caller must publish now.
+    /// A grouped intent must describe exactly the parent time installed here.
+    fn bind_new_child(
+        &mut self, parent: InodeId, name: Vec<u8>, record: &InodeRecord, tick: u64,
+        journal: MetadataJournal,
+    ) -> Result<IntentLogReplyState> {
+        let id = record.inode_id;
+        let entry = NamespaceEntry {
+            name: name.clone(), inode_id: id, generation: record.generation,
+            facets: record.facets, mode: record.mode,
+        };
+        let change_time = self.filesystem.state.parent_change_time(parent);
+        let intent = match journal {
+            MetadataJournal::Root => IntentLogReplyState::Refused,
+            MetadataJournal::Grouped => match self.namespace_create_group_commit_intent(
+                parent, entry.clone(), record, change_time,
+            ) {
+                Ok(intent) => intent,
+                Err(error) => {
+                    self.rollback_mutation_delta();
+                    return Err(error);
+                }
+            },
+        };
+        self.mark_inode_metadata_dirty(id);
+        self.mark_dir_dirty(parent);
+        self.mark_inode_metadata_dirty(parent);
+        let state = &mut self.filesystem.state;
+        Arc::make_mut(&mut state.inodes).insert(id, record.clone());
+        if record.carries_child_namespace() {
+            Arc::make_mut(&mut state.directories).insert(id, DirectoryTable::new());
+        }
+        self.filesystem.inode_cache.borrow_mut().invalidate(id);
+        if let Err(error) = self.insert_directory_entry(parent, name, entry, tick) {
+            self.rollback_mutation_delta();
+            return Err(error);
+        }
+        if record.carries_child_namespace() {
+            self.increment_parent_links(parent);
+        }
+        self.filesystem.state.apply_parent_change_time(parent, tick, change_time);
+        Ok(intent)
+    }
+
     fn insert_directory_entry(
         &mut self,
         parent_id: InodeId,
@@ -24664,7 +24579,14 @@ impl PoolDatasetOwner {
     }
 
     fn allocate_inode_id(&mut self) -> InodeId {
-        self.filesystem.state.allocate_inode_id()
+        let fs = &mut *self.filesystem;
+        let id = fs.state.allocate_inode_id();
+        // The allocator also inserts the known ID. An intent or data
+        // write may fail before the live record is inserted.
+        if let Some(delta) = &mut fs.mutation_delta {
+            delta.old_inodes.entry(id).or_insert(None);
+        }
+        id
     }
 
     fn bump_generation(&mut self) -> u64 {
@@ -24741,51 +24663,10 @@ impl PoolDatasetOwner {
         policy: tidefs_inode_attributes::timestamp::TimestampPolicy,
     ) -> Result<()> {
         self.ensure_mutation_allowed("update inode timestamp")?;
-        if !self.filesystem.state.inodes.contains_key(&inode_id) {
-            if !self.filesystem.state.known_inode_ids.contains(&inode_id)
-                && inode_id != ROOT_INODE_ID
-            {
-                return Ok(());
-            }
-            self.ensure_inode_loaded_for_write(inode_id)?;
-        }
-        let record = self.filesystem.state.inodes.get(&inode_id).cloned();
-        let record = match record {
-            Some(r) => r,
-            None => return Ok(()),
-        };
-
-        let mut posix = record.to_inode_attr().posix;
-        let changed =
-            tidefs_inode_attributes::timestamp::apply_timestamp_rules(update, &mut posix, policy);
-
-        if !changed {
-            return Ok(());
-        }
-
-        self.begin_mutation("update inode timestamp")?;
-        let mut updated = record.clone();
-        updated.posix_time = crate::types::PosixTimeRecord::new(
-            posix.atime_ns,
-            posix.mtime_ns,
-            posix.ctime_ns,
-            posix.btime_ns,
-        );
-        updated.metadata_version = updated
-            .metadata_version
-            .max(self.filesystem.state.generation);
-        if Self::timestamp_update_advances_subtree_revision(update) {
-            Self::advance_subtree_revision(&mut updated);
-        }
-
-        self.mark_inode_metadata_dirty(inode_id);
-        Arc::<BTreeMap<InodeId, InodeRecord>>::make_mut(&mut self.filesystem.state.inodes)
-            .insert(inode_id, updated);
-        self.filesystem
-            .inode_cache
-            .borrow_mut()
-            .invalidate(inode_id);
-        self.commit_mutation(()).map(|_| ())
+        let Some(time) = self.plan_inode_time(inode_id, update, policy)? else { return Ok(()); };
+        self.begin_tracked_mutation("update inode timestamp")?;
+        self.install_inode_time(inode_id, update, time);
+        self.commit_mutation(())
     }
 
     pub(crate) fn apply_deferred_timestamp_update(
@@ -24799,50 +24680,55 @@ impl PoolDatasetOwner {
             return Ok(());
         }
         self.ensure_mutation_allowed("apply deferred mounted timestamp update")?;
-        if !self.filesystem.state.inodes.contains_key(&inode_id) {
-            if !self.filesystem.state.known_inode_ids.contains(&inode_id)
-                && inode_id != ROOT_INODE_ID
-            {
-                return Ok(());
-            }
-            self.ensure_inode_loaded_for_write(inode_id)?;
+        if let Some(time) = self.plan_inode_time(inode_id, update, policy)? {
+            self.install_inode_time(inode_id, update, time);
         }
-        let record = self.filesystem.state.inodes.get(&inode_id).cloned();
-        let record = match record {
-            Some(r) => r,
-            None => return Ok(()),
-        };
-
-        let mut posix = record.to_inode_attr().posix;
-        let changed =
-            tidefs_inode_attributes::timestamp::apply_timestamp_rules(update, &mut posix, policy);
-
-        if !changed {
-            return Ok(());
-        }
-
-        let mut updated = record;
-        updated.posix_time = crate::types::PosixTimeRecord::new(
-            posix.atime_ns,
-            posix.mtime_ns,
-            posix.ctime_ns,
-            posix.btime_ns,
-        );
-        updated.metadata_version = updated
-            .metadata_version
-            .max(self.filesystem.state.generation);
-        if Self::timestamp_update_advances_subtree_revision(update) {
-            Self::advance_subtree_revision(&mut updated);
-        }
-
-        self.mark_inode_metadata_dirty(inode_id);
-        Arc::<BTreeMap<InodeId, InodeRecord>>::make_mut(&mut self.filesystem.state.inodes)
-            .insert(inode_id, updated);
-        self.filesystem
-            .inode_cache
-            .borrow_mut()
-            .invalidate(inode_id);
         Ok(())
+    }
+
+    fn plan_inode_time(
+        &mut self, id: InodeId, update: tidefs_inode_attributes::timestamp::TimestampUpdate,
+        policy: tidefs_inode_attributes::timestamp::TimestampPolicy,
+    ) -> Result<Option<PosixTimeRecord>> {
+        let state = &self.filesystem.state;
+        if !state.inodes.contains_key(&id) {
+            if !state.known_inode_ids.contains(&id) && id != ROOT_INODE_ID { return Ok(None); }
+            self.ensure_inode_loaded_for_write(id)?;
+        }
+        Ok(self.resident_inode_time(id, update, policy))
+    }
+
+    // Hosted READ has already validated a resident inode. It may not
+    // fault an inode into memory or initiate a new member operation here.
+    fn resident_inode_time(
+        &self, id: InodeId, update: tidefs_inode_attributes::timestamp::TimestampUpdate,
+        policy: tidefs_inode_attributes::timestamp::TimestampPolicy,
+    ) -> Option<PosixTimeRecord> {
+        let mut posix = self.filesystem.state.inodes.get(&id)?.to_inode_attr().posix;
+        tidefs_inode_attributes::timestamp::apply_timestamp_rules(update, &mut posix, policy)
+            .then(|| PosixTimeRecord::new(posix.atime_ns, posix.mtime_ns, posix.ctime_ns, posix.btime_ns))
+    }
+
+    fn install_inode_time(
+        &mut self, id: InodeId, update: tidefs_inode_attributes::timestamp::TimestampUpdate,
+        time: PosixTimeRecord,
+    ) {
+        // A read during a posted selection belongs to the next group. A
+        // write/truncate admitted there already has its own before-image.
+        #[cfg(target_os = "linux")]
+        let handoff = matches!(update, tidefs_inode_attributes::timestamp::TimestampUpdate::Read)
+            && self.retain_access_across_selection(id, time.atime_ns);
+        #[cfg(not(target_os = "linux"))]
+        let handoff = false;
+        if !handoff { self.mark_inode_metadata_dirty(id); }
+        let fs = &mut *self.filesystem;
+        let live = Arc::make_mut(&mut fs.state.inodes).get_mut(&id).expect("planned resident inode");
+        live.posix_time = time;
+        live.metadata_version = live.metadata_version.max(fs.state.generation);
+        if Self::timestamp_update_advances_subtree_revision(update) {
+            Self::advance_subtree_revision(live);
+        }
+        fs.inode_cache.borrow_mut().invalidate(id);
     }
 
     /// Trim (DISCARD/UNMAP) explicit byte ranges on pool devices that
@@ -30522,11 +30408,24 @@ mod recovery_integration_tests {
         ));
     }
 
+    fn intent_mirror(dir: &TempDir) -> (LocalFileSystem, [std::path::PathBuf; 2]) {
+        let images = [dir.path().join("member-a.img"), dir.path().join("member-b.img")];
+        for path in &images {
+            std::fs::File::create(path).unwrap().set_len(24 << 20).unwrap();
+        }
+        let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+            dir.path().join("meta"), &images, "tidefs", PoolRedundancyPolicy::Replicated { copies: 2 },
+            StoreOptions::durable(), RootAuthenticationKey::demo_key(), RecoveryPolicy::default(),
+        ).unwrap();
+        fs.stop_background_scheduler();
+        assert!(fs.store.pool().has_complete_raw_protection_mirror());
+        (fs, images)
+    }
+
     #[test]
     fn mounted_metadata_intent_raw_state_authority_groups_ordinary_vfs_intents() {
         let tmp = TempDir::new().expect("tempdir");
-        let mut fs = LocalFileSystem::open_with_options(tmp.path(), StoreOptions::durable())
-            .expect("open filesystem");
+        let (mut fs, _) = intent_mirror(&tmp);
         fs.set_auto_commit(false)
             .expect("test setup mutation must be admitted");
         let (entry, inode) = namespace_create_fixture(&mut fs, "grouped-metadata");
@@ -30568,22 +30467,25 @@ mod recovery_integration_tests {
         assert_eq!(fs.filesystem.intent_log.pending_flush_count(), 0);
     }
 
+    #[test]
+    fn singleton_create_and_setattr_both_require_a_checkpoint() {
+        let tmp = TempDir::new().unwrap();
+        let mut fs = LocalFileSystem::open_with_options(tmp.path(), StoreOptions::durable()).unwrap();
+        assert!(fs.store.pool().has_single_raw_filesystem_intent_lane());
+        let (entry, inode) = namespace_create_fixture(&mut fs, "checkpoint-only");
+        fs.set_auto_commit(false).unwrap();
+        assert_eq!(fs.namespace_create_group_commit_intent(ROOT_INODE_ID, entry, &inode, 1).unwrap(),
+            IntentLogReplyState::Refused);
+        assert_eq!(fs.metadata_setattr_group_commit_intent(&inode).unwrap(), IntentLogReplyState::Refused);
+        assert!(fs.filesystem.intent_log.is_empty());
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
-    fn cached_grouped_intent_anchor_does_not_authorize_a_durable_flush() {
+    fn damaged_grouped_intent_anchor_blocks_append_and_durable_flush() {
         use std::os::unix::fs::FileExt;
-
         let tmp = TempDir::new().unwrap();
-        let image = tmp.path().join("member.img");
-        let disk = std::fs::File::create(&image).unwrap();
-        disk.set_len(64 << 20).unwrap();
-        drop(disk);
-        let mut fs = LocalFileSystem::open_with_block_devices(
-            tmp.path().join("meta"),
-            std::slice::from_ref(&image),
-            StoreOptions::durable(),
-            RootAuthenticationKey::demo_key(),
-        ).unwrap();
+        let (mut fs, paths) = intent_mirror(&tmp);
         let (entry, inode) = namespace_create_fixture(&mut fs, "buffered-anchor");
         fs.set_auto_commit(false).unwrap();
         fs.filesystem.intent_log = IntentLog::with_config(IntentLogConfig {
@@ -30591,31 +30493,30 @@ mod recovery_integration_tests {
             pressure_depth_threshold: 4,
             ..IntentLogConfig::default()
         });
-        assert_eq!(fs.namespace_create_group_commit_intent(
-            ROOT_INODE_ID, entry.clone(), &inode, 1,
-        ).unwrap(), IntentLogReplyState::ReplyEligible);
-        let cached = fs.filesystem.grouped_intent_anchor.as_ref().unwrap();
-        let key = cached.root.object_key;
-        let offset = fs.store.pool().raw_primary_store().location_of(key).unwrap().payload_offset;
-        let disk = std::fs::OpenOptions::new().read(true).write(true).open(image).unwrap();
-        let mut original = [0];
-        disk.read_exact_at(&mut original, offset).unwrap();
-        disk.write_all_at(&[original[0] ^ 1], offset).unwrap();
-        disk.sync_data().unwrap();
-
-        // The live index has not observed the media fault. The second
-        // request can be buffered, but cannot create durable replay state.
-        assert_eq!(fs.namespace_create_group_commit_intent(
-            ROOT_INODE_ID, entry.clone(), &inode, 2,
-        ).unwrap(), IntentLogReplyState::ReplyEligible);
-        assert_eq!(fs.filesystem.intent_log.pending_flush_count(), 2);
-        assert!(fs.namespace_create_group_commit_intent(ROOT_INODE_ID, entry, &inode, 3).is_err());
+        let root = fs.store.load_dataset_root(fs.state.dataset_id(), DatasetRootKind::Filesystem).unwrap();
+        assert_eq!(fs.namespace_create_group_commit_intent(ROOT_INODE_ID, entry.clone(), &inode, 1)
+            .unwrap(), IntentLogReplyState::ReplyEligible);
+        // Do not assume both members allocated the root at the same offset.
+        // Damage only the unique, exact signed payload in each test image.
+        let copies = paths.map(|path| {
+            let bytes = std::fs::read(&path).unwrap();
+            let mut offsets = bytes.windows(root.len()).enumerate()
+                .filter_map(|(i, row)| (row == root.as_slice()).then_some(i as u64));
+            let offset = offsets.next().expect("selected root on member");
+            assert_eq!(offsets.next(), None);
+            let disk = std::fs::OpenOptions::new().read(true).write(true).open(path).unwrap();
+            disk.write_all_at(&[root[0] ^ 1], offset).unwrap();
+            disk.sync_data().unwrap();
+            (disk, offset)
+        });
+        assert!(fs.namespace_create_group_commit_intent(ROOT_INODE_ID, entry, &inode, 2).is_err());
+        assert!(fs.metadata_setattr_group_commit_intent(&inode).is_err());
         assert!(fs.flush_mounted_intents(true).is_err());
-        assert_eq!(fs.filesystem.intent_log.pending_flush_count(), 2);
-        assert!(fs.filesystem.grouped_intent_anchor.is_none());
-
-        disk.write_all_at(&original, offset).unwrap();
-        disk.sync_data().unwrap();
+        assert_eq!(fs.filesystem.intent_log.pending_flush_count(), 1);
+        for (disk, offset) in copies {
+            disk.write_all_at(&root[..1], offset).unwrap();
+            disk.sync_data().unwrap();
+        }
         fs.flush_mounted_intents(true).unwrap();
         assert_eq!(fs.filesystem.intent_log.pending_flush_count(), 0);
     }
