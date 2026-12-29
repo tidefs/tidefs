@@ -75,9 +75,12 @@ def u64(raw, offset):
 
 
 def root_refs(member, choice):
+    return root_at_receipt(member, u64(choice, 8))
+
+
+def root_at_receipt(member, birth):
     # Structural witness only. The fresh importer authenticates the selected
     # Pool and dataset roots for the cold byte comparison.
-    birth = u64(choice, 8)
     root = receipt = None
     with member.open('rb') as binary, mmap.mmap(binary.fileno(), 0, access=mmap.ACCESS_READ) as media:
         at = 294912
@@ -116,16 +119,20 @@ def root_refs(member, choice):
     return u64(body, 10), receipt[2], receipt[3], rows, queues
 
 
+def require_reclaim(birth, previous, current):
+    old_gen, _, _, old_roots, old_queues = previous
+    gen, parent, _, roots, queues = current
+    require(gen == old_gen + 1 and parent == birth and roots == old_roots and queues != old_queues,
+            'unrelated dataset change or missing predecessor in idle reclaim window')
+
+
 def same_or_reclaim(member, prior, current):
     if current == prior:
         return
     # Idle reclaim can publish a queue-only successor independently of a
     # clean FSYNC. No other change, history search or skipped parent qualifies.
-    old_gen, _, _, old_roots, old_queues = root_refs(member, prior)
-    gen, parent, _, roots, queues = root_refs(member, current)
-    require(u64(current, 0) == u64(prior, 0) + 1 and gen == old_gen + 1
-            and parent == u64(prior, 8) and roots == old_roots and queues != old_queues,
-            'unrelated dataset change or missing predecessor in idle reclaim window')
+    require(u64(current, 0) == u64(prior, 0) + 1, 'skipped selector in idle reclaim window')
+    require_reclaim(u64(prior, 8), root_refs(member, prior), root_refs(member, current))
 
 
 def install_receipt_generations(image):
@@ -784,9 +791,17 @@ class Trial:
         if self.case == 'service-cut':
             return self.fail_service(a, sibling, writer)
         if self.case == 'owner-cut':
-            # B's root includes the younger buffer written before fsync.
-            # Overwrite it again *after* that frontier and witness the live
-            # edit. Only the acknowledged group can survive the owner cut.
+            # Acknowledging B/older cannot spend B/younger just because
+            # its WRITE arrived first. Require both versions to survive
+            # their own sync, but not a subsequent unsynced overwrite.
+            member = self.members['b']
+            fixture = runpy.run_path(str(CLIENT))['contents']
+            with member.open('rb') as binary, mmap.mmap(binary.fileno(), 0, access=mmap.ACCESS_READ) as media:
+                require(media.find(fixture('b', 'older', 'new')) >= 0 and
+                        media.find(fixture('b', 'younger', 'new')) == -1,
+                        'independent file sync did not isolate the requested install')
+            writer['b'].do('sync', 6)
+            self.sample_hold(a)
             writer['b'].do('revert')
             observers['b'].do('base')
             self.sample_hold(a)
@@ -1140,6 +1155,7 @@ class Trial:
 
         install.release()
         child.complete(10)
+        acknowledged = selectors(member) if not self.same_install else None
         rejoined = self.status('a')
         installed = read_at(member, a_offset, a_length)
         a_receipt_gens = install_receipt_generations(installed)
@@ -1165,15 +1181,30 @@ class Trial:
         # must still select before close replies, not let a later FSYNC
         # rescue an early acknowledgement. The old/new byte oracle alone
         # cannot distinguish those two cases.
-        final, left, right = selectors(member)
-        require(final == left == right and u64(final, 0) == u64(prepared, 0) + 1 and
-                not rejoined['selecting'], 'attachment acknowledged close without its own settled successor')
-        final_gen, final_parent, _, final_rows, final_queues = root_refs(member, final)
+        final, left, right = acknowledged
+        steps = u64(final, 0) - u64(prepared, 0)
+        require(final == left == right and steps in (1, 2) and not rejoined['selecting'],
+                'attachment acknowledged close without its own settled successor')
+        selected = root_refs(member, final)
+        # A queue-only publication can race the first sample after CLOSE,
+        # not just the subsequent clean FSYNC. Walk one exact parent at
+        # most, never hunt for a suitable dataset version in raw history.
+        if steps == 2:
+            parent = selected[1]
+            require(u64(prepared, 8) < parent < u64(final, 8), 'invalid close receipt order')
+            close = root_at_receipt(member, parent)
+            require_reclaim(parent, close, selected)
+            require(selected[4].get(ROOT_DATASET) == b_queues.get(ROOT_DATASET),
+                    'attachment reclaim changed root queue')
+        else:
+            close = selected
+        final_gen, final_parent, _, final_rows, final_queues = close
         require(final_gen == new_gen + 1 and final_parent == u64(prepared, 8) and
                 final_rows.keys() == b_rows.keys() and final_rows[ROOT_DATASET] == b_rows[ROOT_DATASET] and
                 final_queues.get(ROOT_DATASET) == b_queues.get(ROOT_DATASET) and final_rows[child_id] != b_rows[child_id],
                 'attachment selection did not preserve the acknowledged root dataset')
-        self.record('sibling-a-close-durable', choice=final.hex(), child_row=final_rows[child_id].hex(),
+        self.record('sibling-a-close-durable', choice=final.hex(), close_generation=final_gen,
+                    child_row=final_rows[child_id].hex(),
                     install_receipt_gens=a_receipt_gens, root_receipt_gen=b_receipt_gen)
         child.do('sync', 8)
         self.record('sibling-following-sync', expected=final.hex(), observed=selectors(member)[0].hex(),
@@ -1182,6 +1213,7 @@ class Trial:
         current, left, right = selectors(member)
         require(current == left == right and read_at(member, a_offset, a_length) == installed,
                 'post-close fsync left an incomplete selection or rebuilt the original install')
+        require(steps == 1 or current == final, 'multiple reclaim selections after attachment close')
         same_or_reclaim(member, final, current)
         self.sibling_cold_choice = current
         return {'a': ('older',), 'c': ('older',)}

@@ -123,7 +123,7 @@ client cache hit alone is not evidence that the peer ran the request.
 | `close-1`, `sync-1` | B holds its own port but its close or fsync cannot finish on the occupied worker. | Both finish. Explicit sync of both file versions on both Pools must survive owner loss. |
 | `close-2`, `sync-2` | B completes the chosen syscall and advances its barrier counter while A still waits. | Both acknowledged images on each Pool must survive. |
 | `service-cut-1` | Kill the service with A held and B queued. | Both calls must fail, both imports must report loss and reject further sync. Expect the original files. |
-| `owner-cut-2` | Kill A, not the service. A new foreground importer must fail specifically because of delegated member I/O. | The exact record must become available after service drain. B retains both images present at its acknowledged group sync, not the later unsynced rewrite. A recovers the original. |
+| `owner-cut-2` | Sync B’s files separately while A waits. Only the requested new body may be on media after the first sync. Kill A, not the service. A new foreground importer must fail specifically because of delegated member I/O. | The exact record must become available after service drain. B retains both explicitly synced images, not the later unsynced rewrite. A recovers the original. |
 
 ## Native READ and physical WRITE cases
 
@@ -342,8 +342,11 @@ bytes from the captured choice. The **rejoin** case resumes A's original
 install. Because the named attachment retains auto-commit, A must select
 its successor before replying to the close. A later explicit `fsync`
 must succeed without changing either dataset root or replacing the original
-install. A single adjacent queue-only reclaim selection is allowed only
-with an exact parent, identical dataset rows and a changed queue.
+install. At most one adjacent queue-only reclaim selection may occur
+between close and the owner cut. If it precedes the first sample, use
+its exact parent receipt to verify the close before issuing `fsync`.
+Require consecutive generations, identical dataset rows and a changed
+queue. No skipped or unrelated root can satisfy the close check.
 The successor must preserve B's dataset/queue references, and A's
 original placement receipt generations must be older than B's. After
 the owner cut, fresh read-only mounts must recover both new versions.
