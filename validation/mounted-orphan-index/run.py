@@ -105,7 +105,20 @@ def run(cli, scratch, expected, fault):
             while not point.is_mount():
                 assert owner.poll() is None and time.monotonic() < until, log.name
                 time.sleep(.025)
-            ctl('status', name)
+            # FUSE can already be visible while the live owner is busy.
+            # Only startup status is retryable, never an I/O or a sync.
+            while True:
+                left = until - time.monotonic()
+                assert owner.poll() is None and point.is_mount() and left > 0, log.name
+                status = sp.run([cli, 'pool', 'status', name, '--json'], env=env,
+                                stdin=sp.DEVNULL, capture_output=True, timeout=left)
+                if status.returncode == 0:
+                    break
+                refusal = json.loads(status.stdout)
+                if not (status.returncode == 1 and refusal.get('kind') == 'owner_busy'
+                        and refusal.get('retryable') is True):
+                    status.check_returncode()
+                time.sleep(.025)
 
         def export():
             nonlocal owner
