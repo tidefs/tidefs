@@ -306,7 +306,7 @@ class Trial:
         self.members = {k: directory / f'{k}.img' for k in 'ab'}
         self.mounts = {k: directory / f'mnt-{k}' for k in 'ab'}
         self.slot_case = case in ('auto-slots', 'explicit-slots', 'primitive-slots')
-        self.same_install = case in ('same-fsync-cut', 'same-fsync-rejoin', 'same-fsync-ordered', 'same-fsync-loss')
+        self.same_install = case in ('same-fsync-cut', 'same-fsync-rejoin', 'same-fsync-ordered', 'same-fsync-reverse', 'same-fsync-loss')
         self.sibling_case = case in ('sibling-fsync-cut', 'sibling-fsync-rejoin') or self.same_install
         self.ro_sibling_case = case == 'ro-sibling-held'
         self.wb_case = case == 'writeback-native'
@@ -963,8 +963,8 @@ class Trial:
         self.record('TIO5', provider=self.provider.pid)
 
     def exercise_sibling_fsync(self):
-        # B is always the earlier root write. A is the outstanding
-        # disjoint install on another inode or on the attached dataset.
+        # B always reaches the physical prefix first. A may have been
+        # admitted before B and still own the disjoint WRITE ticket.
         self.require_tio5()
         member = self.members['a']
         root = Handle(self, 'a', 'older', 'dup-writer')
@@ -987,9 +987,10 @@ class Trial:
                     queues={k.hex(): v.hex() for k, v in before_queues.items()})
 
         accepted = self.status('a')
-        reverse = self.case == 'same-fsync-ordered'
+        ordered = self.case == 'same-fsync-ordered'
+        reverse = ordered or self.case == 'same-fsync-reverse'
         for handle in ((child, root) if reverse else (root, child)):
-            handle.do('write', 5)
+            handle.do('patch' if ordered and handle is child else 'write', 5)
         posted = self.status('a')
         require(not posted['selecting'] and not posted['installing'] and
                 self.terminal(posted, 'write_input') == self.terminal(accepted, 'write_input') + 2 and
@@ -1034,7 +1035,7 @@ class Trial:
             require(read_at(member, a_offset, a_length) == unchanged_a, 'second file install spent its range early')
 
         prior_still_held()
-        protected = None if reverse else WorkerGate(self, 'Barrier', 'p', member)
+        protected = None if ordered else WorkerGate(self, 'Barrier', 'p', member)
         root.begin('sync')
         if self.same_install:
             chan = self.fuse_ack(start, 25, pid=root.proc.pid)  # FLUSH of B's duplicate
@@ -1043,9 +1044,9 @@ class Trial:
                   3, 'no same-session FSYNC across disjoint FLUSH')
             prior_still_held()
             self.record('same-install-sync-received', channel=chan)
-        if reverse:
-            # The first mutation is still in WRITE: no ready prefix. A
-            # cold read must get through this session behind the FSYNC.
+        if ordered:
+            # The earlier partial buffer cannot prove independent coverage.
+            # A cold read must still get through behind the waiting FSYNC.
             observers[0].do('base', 4)
             self.fuse_ack(start, 15, pid=observers[0].proc.pid, fd=chan)
             prior_still_held()
@@ -1053,7 +1054,7 @@ class Trial:
             stalled = self.status('a')
             require(not stalled['selecting'] and stalled['lanes']['barrier']['held'] == 0 and
                     self.terminal(stalled, 'barrier') == self.terminal(after_seal, 'barrier') and
-                    selectors(member) == (before_choice,) * 3, 'sync skipped an older overwrite')
+                    selectors(member) == (before_choice,) * 3, 'sync skipped an incomplete buffer')
             install.release()
             child.complete(10)
             root.complete(10)
@@ -1063,7 +1064,7 @@ class Trial:
             current, left, right = selectors(member)
             require(current == left == right and current != before_choice, 'ordered sync did not select')
             self.sibling_cold_choice = current
-            return {'a': ('older', 'younger'), 'c': ()}
+            return {'a': ('older', 'younger:patched'), 'c': ()}
         protected.arrived()
         self.wait_port('a', 'barrier', after_seal, root, selecting=True)
         prior_still_held()
@@ -1993,7 +1994,8 @@ MATRIX = [('close', 1), ('close', 2), ('sync', 1), ('sync', 2),
           ('service-cut', 1), ('owner-cut', 2), ('read-cold', 1), ('read-cold', 2),
           ('read-hot', 1), ('read-hot', 2), ('write', 1), ('write', 2), ('read-vs-write', 1),
           ('sync-vs-input', 1), ('sync-vs-input', 2),
-          ('same-fsync-cut', 1), ('same-fsync-rejoin', 1), ('same-fsync-ordered', 1), ('same-fsync-loss', 1),
+          ('same-fsync-cut', 1), ('same-fsync-rejoin', 1), ('same-fsync-ordered', 1),
+          ('same-fsync-reverse', 1), ('same-fsync-loss', 1),
           ('sibling-fsync-cut', 1), ('sibling-fsync-rejoin', 1), ('ro-sibling-held', 1), ('writeback-native', 1),
           ('auto-slots', 1), ('auto-slots', 2), ('explicit-slots', 1), ('explicit-slots', 2),
           ('primitive-slots', 2),

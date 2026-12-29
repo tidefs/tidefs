@@ -35,7 +35,11 @@ pub(crate) struct InodeWork {
     pub base_size: u64,
     pub first_version: u64,
     pub last_version: u64,
-    pub materialized_version: Option<u64>,
+    pub materialized_version: Option<std::num::NonZeroU64>,
+    // Already accepted before the last handoff. These writes still own
+    // bytes and permits but no longer advance the open group's clock.
+    #[cfg(target_os = "linux")]
+    pub inherited: u32,
 }
 
 /// Centralised dirty-state index for the writeback layer.
@@ -183,7 +187,7 @@ impl DirtySet {
     /// Keep a close-materialization witness until the owning group retires.
     pub fn record_materialized(&mut self, inode: InodeId) {
         if let Some(row) = self.dirty_inodes.get_mut(&inode) {
-            if row.buffered != 0 { row.materialized_version = Some(row.last_version); }
+            if row.buffered != 0 { row.materialized_version = std::num::NonZeroU64::new(row.last_version); }
         }
     }
 

@@ -297,7 +297,9 @@ impl SharedPoolDatasetOwner {
             || held.is_none() && !owner.isolated_file_checkpoint()
         { return Ok(None); }
         let Some((dataset, installing, key)) = owner.preparing_file.as_ref() else { return Ok(None); };
-        if (*dataset == self.dataset).then_some(*installing) != held { return Ok(None); }
+        if (*dataset == self.dataset).then_some(*installing) != held
+            || held.is_some_and(|id| !fs.write_buffers.contains_key(&id))
+        { return Ok(None); }
         let prior = (*dataset, *installing);
         if *retry.prior.get_or_insert(prior) != prior { return Ok(None); }
         let mut barrier = (0, 0);
@@ -317,16 +319,16 @@ impl SharedPoolDatasetOwner {
         if retry.declined == Some(progress) { return Ok(None); }
         let Some(turn) = owner.store.pool().try_host_checkpoint(host, Some(key))
             else { return Ok(Some(HostedStep::Busy)); };
-        let flight = self.try_ready_file(owner, &turn, inode, held)?;
+        let flight = self.try_ready_file(owner, &turn, inode)?;
         if flight.is_none() { retry.declined = Some(progress); }
         Ok(flight.map(|flight| self.posted_sync(flight, turn)))
     }
 
     fn try_ready_file(&self, owner: PoolOwnerTurn<'_>, turn: &CheckpointTurn,
-        inode: InodeId, held: Option<InodeId>) -> Reply<Option<Box<Flight>>>
+        inode: InodeId) -> Reply<Option<Box<Flight>>>
     {
         let post = self.scoped_file_change_locked(owner, Some(inode), false, false,
-            |owner| owner.post_ready_prefix(turn, inode, held));
+            |owner| owner.post_ready(turn, Obligation::File(inode)));
         match post {
             Ok(Some(flight)) => Ok(Some(flight)),
             Err(FileSystemError::DirtyAdmissionDeferred) => Ok(None),
@@ -387,8 +389,7 @@ impl SharedPoolDatasetOwner {
             if let (true, Target::File(inode, false)) = (projected, &target) {
                 if !owner.has_buffered_file_state(*inode) && owner.inode_has_pending_sync_work(*inode) {
                     turn = guard.into_checkpoint(host).ok_or(Errno::EIO)?;
-                    let held = owner.filesystem.write_buffers.keys().next().copied();
-                    if let Some(flight) = self.try_ready_file(owner, &turn, *inode, held)? {
+                    if let Some(flight) = self.try_ready_file(owner, &turn, *inode)? {
                         return Ok(self.posted_sync(flight, turn));
                     }
                     // The projection has been restored in full. There is

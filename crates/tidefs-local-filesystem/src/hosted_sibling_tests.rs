@@ -747,6 +747,11 @@ fn pressure_selector_keeps_its_group_while_a_paid_disjoint_overwrite_enters_the_
 #[test]
 #[ignore = "requires isolated Linux root and a running production tidefs-io provider"]
 fn declined_same_root_cut_restores_both_overwrites_before_retry() {
+    for reverse in [false, true] { refuse_then_post(reverse); }
+}
+
+#[cfg(not(feature = "policy-observation"))]
+fn refuse_then_post(reverse: bool) {
     let dir = tempfile::tempdir().unwrap();
     let member = dir.path().join("member.img");
     File::create(&member).unwrap().set_len(64 << 20).unwrap();
@@ -762,6 +767,9 @@ fn declined_same_root_cut_restores_both_overwrites_before_retry() {
     fs.write_file("/first", 0, &vec![0x31; len]).unwrap();
     fs.write_file("/last", 0, &vec![0x32; len]).unwrap();
     fs.sync_all().unwrap();
+    // The local FUSE service drives bounded idle reclaim. Without it
+    // this fixture has mandatory foreground queue work even on retry.
+    fs.enable_idle_reclaim();
     let root = SharedPoolDatasetOwner::new(fs);
     let fence = File::create(dir.path().join("provider-claim")).unwrap();
     flock(&fence, FlockOperation::LockShared).unwrap();
@@ -772,8 +780,12 @@ fn declined_same_root_cut_restores_both_overwrites_before_retry() {
     let engine = crate::vfs_engine_impl::VfsLocalFileSystem::from_shared_filesystem(root.clone());
     let b = engine.open(first, 0o2, &ctx).unwrap();
     let a = engine.open(last, 0o2, &ctx).unwrap();
-    assert_eq!(engine.write(&b, 0, &vec![0x41; len], &ctx).unwrap() as usize, len);
-    assert_eq!(engine.write(&a, 0, &vec![0x42; len], &ctx).unwrap() as usize, len);
+    let mut writes = [(&b, 0x41), (&a, 0x42)];
+    if reverse { writes.reverse(); }
+    for (handle, byte) in writes {
+        assert_eq!(engine.write(handle, 0, &vec![byte; len], &ctx).unwrap() as usize, len);
+    }
+    let ready_version = root.borrow().filesystem.state.inodes[&first].data_version;
     let HostedClosePost::Posted(mut prefix) = root.post_hosted_close(first).unwrap() else { panic!("missing prefix"); };
     // Existing files need predecessor reads before the two installs.
     // Leave the prefix terminal with the caller until both have posted.
@@ -847,7 +859,7 @@ fn declined_same_root_cut_restores_both_overwrites_before_retry() {
     assert!(!frontier.is_finished());
     *root.borrow().filesystem.reclaim_queue.lock().unwrap() = old_queue;
     let HostedStep::Pending(mut sync) = propose().unwrap()
-        else { panic!("retry did not post the same prefix"); };
+        else { panic!("retry did not post the same dependency set"); };
     assert!(matches!(root.collect_hosted_close(&mut later, true).unwrap(), HostedClosePoll::Busy));
     for selected in [false, true] {
         await_fd(sync.readiness().unwrap());
@@ -862,7 +874,12 @@ fn declined_same_root_cut_restores_both_overwrites_before_retry() {
     assert_eq!(fs.state.inodes[&last], admitted.5);
     assert!(fs.mutation_delta.as_ref().unwrap().old_extent_allocator.covers_edits([last.get()].into_iter()));
     assert_eq!(fs.commit_group.commit_group_start, admitted.2);
-    assert_eq!(fs.dirty_set.dirty_inodes[&last], admitted.4);
+    let mut carried = admitted.4;
+    carried.inherited = carried.buffered;
+    assert_eq!(fs.dirty_set.dirty_inodes[&last], carried);
+    assert_eq!(carried.last_version < ready_version, reverse);
+    assert_eq!(fs.mutation_delta.as_ref().unwrap().old_generation, ready_version);
+    assert_eq!(fs.state.generation, before.5.max(ready_version + 1));
     assert_eq!(fs.uncommitted_mutation_count, 0, "an unmaterialized image has no close tick");
     assert!(!frontier.is_finished(), "the selecting root did not cover the held file");
     assert_eq!(fs.buffered_space[&last].claim.reserved_bytes(), before.7);

@@ -1366,7 +1366,10 @@ struct MutationDelta {
     // writeback state are disposed of only after the cut has joined.
     rename_release: Option<InodeId>,
     #[cfg(target_os = "linux")]
-    hosted_successor: bool,
+    // None for the original group. Some records the issuance floor
+    // immediately after a handoff, before any new admissions. It need
+    // not equal old_generation, the selected rollback image.
+    successor_issued: Option<u64>,
     // No entry: untouched. None: born in this group. Some: the first
     // real record, even when it has no links and no metadata revision.
     old_inodes: BTreeMap<InodeId, Option<InodeRecord>>,
@@ -23461,7 +23464,7 @@ impl PoolDatasetOwner {
                 rename_orphan: None,
                 rename_release: None,
                 #[cfg(target_os = "linux")]
-                hosted_successor,
+                successor_issued: hosted_successor.then_some(self.filesystem.state.generation),
                 old_inodes: BTreeMap::new(),
                 removed_bindings: BTreeMap::new(),
                 old_directories: BTreeMap::new(),
@@ -23531,7 +23534,7 @@ impl PoolDatasetOwner {
         if let Some(delta) = self.filesystem.mutation_delta.take() {
             self.filesystem.sync_gate.abort_group(CommitGroupId(self.filesystem.commit_group.current_commit_group().0));
             #[cfg(target_os = "linux")]
-            if delta.hosted_successor {
+            if delta.successor_issued.is_some() {
                 // This epoch began empty, even if the group it followed
                 // was still being selected. Do not retain its staged root
                 // or let its dirty tick force a spurious follow-up commit.
@@ -23633,7 +23636,7 @@ impl PoolDatasetOwner {
                 // A failed admission cannot roll back the older selection.
                 // A missing image after that selection is a lost boundary.
                 #[cfg(target_os = "linux")]
-                if !delta.hosted_successor || self.selecting.is_none() {
+                if delta.successor_issued.is_none() || self.selecting.is_none() {
                     self.arm_mutation_reopen_fence();
                 }
                 #[cfg(not(target_os = "linux"))]

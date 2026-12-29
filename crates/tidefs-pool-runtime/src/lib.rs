@@ -28,7 +28,10 @@ mod hosted_repair;
 pub use hosted_repair::HostedRepair;
 pub use pending_payload::{PayloadCut, PayloadSeal, PayloadClaim, StagedFileCheckpoint};
 #[cfg(target_os = "linux")]
-pub use pending_payload::{DrainEdit, FileAdmission, FileDependencies, FileDrain, FileDrainHandoff, FileVersion};
+pub use pending_payload::{
+    DrainEdit, FileAdmission, FileBatch, FileDependencies, FileDrain, FileDrainHandoff, FileEdit,
+    FilePartition, FileVersion,
+};
 use pending_payload::PendingPayload;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -5592,10 +5595,12 @@ impl PoolRuntime {
     /// catalog membership. This is not permission for split publication,
     /// reclaim of another dataset's queue, or a post-selection derivative.
     pub fn can_project_filesystem(&self, id: DatasetId) -> bool {
-        self.can_protect_ordinary_root() && self.pending_metadata.is_none()
-            && self.dataset_root(id).is_some_and(|row| {
-                row.dataset_id == id && row.kind == DatasetRootKind::Filesystem
-            })
+        self.projection_source(id).is_some()
+    }
+
+    fn projection_source(&self, id: DatasetId) -> Option<DatasetRootRef> {
+        if !self.can_protect_ordinary_root() || self.pending_metadata.is_some() { return None; }
+        self.dataset_root(id).filter(|row| row.dataset_id == id && row.kind == DatasetRootKind::Filesystem)
     }
 
     /// One coupled dependency and selector plan can protect pending data on
@@ -11768,6 +11773,59 @@ mod tests {
                 .unwrap(),
             [3; 4096]
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn projected_files_require_exact_funding_and_an_explained_issuance_clock() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = runtime(dir.path());
+        pool.create_dataset_with_root(
+            "root", ROOT_DATASET_ID, DatasetType::Filesystem, Vec::new(),
+            DatasetFlags::NONE, SyncGuarantee::Local, 9, b"predecessor",
+        ).unwrap();
+        let mut file = pool.payload_claim();
+        let price = pool.canonical_root_append_cost() + 4096;
+        file.replace_filesystem(&pool, ROOT_DATASET_ID, 0, std::iter::empty(), price, true).unwrap();
+        let before = pool.pool().raw_member_next_records();
+        // B was accepted before the previous checkpoint and overwritten
+        // again after C. C is ready. B alone still owns its grant.
+        let batch = || FileBatch { selected: 9, issued: 10, live: 12, writes: 3, bytes: 8192,
+            pending: 1, close_ticks: 1, successor_limit: 2 };
+        fn edits(paid: &PayloadClaim) -> [Option<FileEdit<'_>>; 2] {
+            [Some(FileEdit { file: FileVersion { inode: 3, birth: 1, base: 6, version: 12 },
+                first: 7, writes: 2, inherited: 1, bytes: 4096, pending: Some(paid) }),
+             Some(FileEdit { file: FileVersion { inode: 4, birth: 1, base: 5, version: 11 },
+                first: 11, writes: 1, inherited: 0, bytes: 4096, pending: None })]
+        }
+        let plan = pool.partition_files(ROOT_DATASET_ID, batch(), edits(&file).into_iter()).unwrap();
+        assert_eq!(plan.deferred(), &[3]);
+        assert_eq!((plan.selected(), plan.successor()), (11, 12));
+        assert_eq!((plan.pending_writes(), plan.pending_bytes()), (2, 4096));
+        assert!(plan.retains(&pool, &file));
+        for bad in [FileBatch { selected: 8, ..batch() }, FileBatch { live: 13, ..batch() },
+            FileBatch { issued: 9, ..batch() }, FileBatch { close_ticks: 2, ..batch() },
+            FileBatch { writes: 4, ..batch() }, FileBatch { bytes: 4096, ..batch() },
+            FileBatch { successor_limit: 1, ..batch() }, FileBatch { live: u64::MAX, ..batch() }]
+        {
+            assert!(pool.partition_files(ROOT_DATASET_ID, bad, edits(&file).into_iter()).is_none());
+        }
+        let mut duplicate = edits(&file);
+        duplicate[1].as_mut().unwrap().file.inode = 3;
+        assert!(pool.partition_files(ROOT_DATASET_ID, batch(), duplicate.into_iter()).is_none());
+        let mut stale = edits(&file);
+        stale[0].as_mut().unwrap().inherited = 0;
+        assert!(pool.partition_files(ROOT_DATASET_ID, batch(), stale.into_iter()).is_none());
+        let unpriced = pool.payload_claim();
+        assert!(pool.partition_files(ROOT_DATASET_ID, batch(), edits(&unpriced).into_iter()).is_none());
+        let other_dir = tempfile::tempdir().unwrap();
+        let other = runtime(other_dir.path());
+        assert!(!plan.retains(&other, &file));
+        file.replace_filesystem(&pool, ROOT_DATASET_ID, 0, std::iter::empty(), price + 4096, true).unwrap();
+        assert!(!plan.retains(&pool, &file));
+        drop(file);
+        assert_eq!(pool.pending_payload.total(), 0);
+        assert_eq!(pool.pool().raw_member_next_records(), before);
     }
 
     #[cfg(target_os = "linux")]

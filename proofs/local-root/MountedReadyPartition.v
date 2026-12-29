@@ -1,37 +1,37 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
 From Stdlib Require Import Arith Bool Lia List.
 
-(* The closure contains N independent funded rows. Each row carries the
-   first and final accepted versions and the work it still owes. A wait
-   follows its row, not the group that happened to be open at registration. *)
+(* The owner has proved distinct, same-size, singly linked overwrites.
+   A verified installation and an unspent buffered grant are disjoint.
+   The admission interval is NOT a test for membership in a root. *)
 Module MountedReadyPartition.
-Record Row := Edit { first : nat; last : nat; ticks : nat; charge : nat }.
-Definition fits (through : nat) (r : Row) :=
-  first r <= last r /\ (last r <= through \/ through < first r).
-Definition obligation (through epoch : nat) (r : Row) :=
-  if last r <=? through then epoch else S epoch.
-Definition covered (verified : bool) (done needed : nat) := verified && (needed <=? done).
-Theorem suffix_waits cut epoch row : fits cut row -> cut < first row ->
-  covered true epoch (obligation cut epoch row) = false.
-Proof. unfold fits, covered, obligation. intros H K. destruct (last row <=? cut) eqn:E.
-  - apply Nat.leb_le in E. lia.
-  - change ((S epoch <=? epoch) = false).
-    apply Nat.leb_gt. lia.
-Qed.
-Theorem redirty_preserves_wait cut epoch a b :
-  last a <= cut -> cut < first b -> fits cut b ->
-  covered true epoch (obligation cut epoch a) = true /\
-  covered true epoch (obligation cut epoch b) = false.
-Proof. intros A B C. split.
-  - unfold covered, obligation. rewrite (proj2 (Nat.leb_le _ _) A). simpl. apply Nat.leb_refl.
-  - now apply suffix_waits.
+Record Row := Edit { base : nat; first : nat; last : nat; ticks : nat;
+                     inherited : nat; charge : nat; installed : bool }.
+Definition fits issued (r : Row) :=
+  base r < first r /\ first r <= last r /\ inherited r <= ticks r /\
+  (inherited r = 0 -> issued < first r) /\
+  (ticks r = inherited r -> last r <= issued) /\
+  (inherited r < ticks r -> issued + (ticks r - inherited r) <= last r).
+Definition obligation epoch r := if installed r then epoch else S epoch.
+Definition covered (verified : bool) done need := verified && (need <=? done).
+Definition recover (posted : bool) r := if posted && installed r then last r else base r.
+Theorem earlier_is_not_coverage epoch ready pending :
+  installed ready = true -> installed pending = false ->
+  last pending <= last ready ->
+  covered true epoch (obligation epoch ready) = true /\
+  covered true epoch (obligation epoch pending) = false /\
+  recover true ready = last ready /\ recover true pending = base pending.
+Proof. intros A B _. unfold covered, obligation, recover. rewrite A, B.
+  cbn [andb]. rewrite Nat.leb_refl. repeat split. apply Nat.leb_gt. lia.
 Qed.
 Theorem failure_not_coverage g h : covered false g h = false.
 Proof. reflexivity. Qed.
-Definition frontier cut epoch rows := fold_right Nat.max epoch (map (obligation cut epoch) rows).
-Theorem global_requires_every_row cut epoch rows r done :
-  In r rows -> covered true done (frontier cut epoch rows) = true ->
-  covered true done (obligation cut epoch r) = true.
+Theorem refusal_unchanged r : recover false r = base r.
+Proof. reflexivity. Qed.
+Definition frontier epoch rows := fold_right Nat.max epoch (map (obligation epoch) rows).
+Theorem global_requires_every_row epoch rows r done :
+  In r rows -> covered true done (frontier epoch rows) = true ->
+  covered true done (obligation epoch r) = true.
 Proof. unfold covered, frontier. simpl. rewrite !Nat.leb_le.
   induction rows as [|x xs IH]; simpl; [tauto|].
   intros [E|H] K.
@@ -40,14 +40,65 @@ Proof. unfold covered, frontier. simpl. rewrite !Nat.leb_le.
 Qed.
 Fixpoint cost (f : Row -> nat) (rows : list Row) :=
   match rows with nil => 0 | cons r rs => f r + cost f rs end.
-Theorem exact_split f cut rows :
-  cost f (filter (fun r => last r <=? cut) rows) +
-  cost f (filter (fun r => negb (last r <=? cut)) rows) = cost f rows.
+Definition deferred r := negb (installed r).
+Theorem exact_split f rows :
+  cost f (filter installed rows) + cost f (filter deferred rows) = cost f rows.
 Proof. induction rows as [|r rs IH]; simpl; [reflexivity|].
-  destruct (last r <=? cut); simpl; lia.
+  unfold deferred in *. destruct (installed r); simpl; lia.
 Qed.
-Theorem rollback_floor selected live : selected <= live -> Nat.max selected live = live.
-Proof. apply Nat.max_r. Qed.
+Definition fresh r := ticks r - inherited r.
+Theorem no_second_charge rows :
+  Forall (fun r => inherited r <= ticks r) rows ->
+  cost ticks rows = cost inherited rows + cost fresh rows.
+Proof. intro H. induction H; simpl; unfold fresh in *; lia. Qed.
+
+(* Membership precedes the observer iff the first registration of the
+   key has a rank at most the observer's cut. A later write on that key
+   does not change this rank. Only the moved keys can delay the wait. *)
+Definition waits_for cut (ranks : list nat) := exists k, In k ranks /\ k <= cut.
+Definition minimum k ranks := fold_right Nat.min k ranks.
+Theorem move_only_intersecting cut k ks :
+  waits_for cut (k :: ks) <-> minimum k ks <= cut.
+Proof.
+  unfold waits_for, minimum. induction ks as [|x xs IH].
+  - simpl. split.
+    + intros [y [[E|H] K]]; [lia | contradiction].
+    + intros. exists k. auto.
+  - simpl in *. rewrite Nat.min_le_iff. rewrite <- IH. firstorder subst; auto.
+Qed.
+Theorem later_key_cannot_extend first_wait late_wait new_key :
+  first_wait < new_key -> new_key <= late_wait ->
+  ~waits_for first_wait (new_key :: nil) /\ waits_for late_wait (new_key :: nil).
+Proof. rewrite !move_only_intersecting. unfold minimum. simpl. lia. Qed.
+Print Assumptions move_only_intersecting.
+Print Assumptions later_key_cannot_extend.
+
+(* Advance semantic generations even when the last installed version is
+   older than the root. Preserve every per-file version verbatim. *)
+Definition select_generation prior highest := Nat.max (S prior) highest.
+Definition next_generation selected issued := Nat.max (S selected) issued.
+Definition carry r := Edit (base r) (first r) (last r) (ticks r) (ticks r) (charge r) false.
+Theorem strict_progress prior highest issued :
+  prior < select_generation prior highest /\
+  highest <= select_generation prior highest /\
+  select_generation prior highest < next_generation (select_generation prior highest) issued /\
+  issued <= next_generation (select_generation prior highest) issued.
+Proof. unfold select_generation, next_generation. lia. Qed.
+Theorem repeated_handoff epoch issued selected r :
+  fits issued r -> last r <= issued -> 0 < ticks r ->
+  fits (next_generation selected issued) (carry r) /\ fresh (carry r) = 0 /\
+  last (carry r) = last r /\ charge (carry r) = charge r /\
+  covered true (S epoch) (obligation (S epoch) (carry r)) = false.
+Proof. unfold fits, next_generation, fresh, obligation, covered, carry.
+  cbn [installed andb inherited base first last ticks charge].
+  intros; repeat split; try lia. apply Nat.leb_gt. lia.
+Qed.
+Print Assumptions earlier_is_not_coverage.
+Print Assumptions global_requires_every_row.
+Print Assumptions exact_split.
+Print Assumptions no_second_charge.
+Print Assumptions strict_progress.
+Print Assumptions repeated_handoff.
 End MountedReadyPartition.
 
 (* Same-version mtime and ctime belong to write acceptance. A separate

@@ -245,3 +245,20 @@ End Groups.
 Print Assumptions conservation.
 Print Assumptions no_split_waiter.
 End FilePartition.
+
+(* Pool availability is resampled by the mounted authority at selection.
+   Keeping the old sample on just one side of the join breaks the next
+   decomposition even if no user-visible counter is lost. *)
+Module SelectedCapacity.
+Definition add (base : nat * nat) (bytes : nat) := (fst base + bytes, snd base).
+Definition rebase (base : nat * nat) (sample : nat) := (fst base, sample).
+Theorem next_partition base sample kept spent :
+  rebase (add base (kept + spent)) sample =
+  add (add (rebase base sample) spent) kept.
+Proof. unfold add, rebase. simpl. f_equal. lia. Qed.
+Theorem stale_undo_rejects base sample bytes :
+  snd base <> sample -> rebase (add base bytes) sample <> add base bytes.
+Proof. unfold add, rebase. simpl. intros H E. inversion E. congruence. Qed.
+Print Assumptions next_partition.
+Print Assumptions stale_undo_rejects.
+End SelectedCapacity.

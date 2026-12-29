@@ -1,27 +1,27 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
 From Coq Require Import Bool Arith Lia.
 
-(* Buffered edits have not paid a materialization tick. Every actual
-   closer must be in the materialized prefix; range waiters must move
-   with the excluded suffix. The original force lasts until selection. *)
-Definition separated epoch forced front oldest deferred witness :=
-  (epoch =? forced) && (front <? oldest) && deferred && witness.
-Definition covers epoch selected through version :=
-  (epoch =? selected) && (version <=? through).
-Theorem all_forced_closers e f c s d w v : separated e f c s d w = true ->
-  v <= c -> covers f e c v = true.
-Proof. unfold separated, covers. rewrite !andb_true_iff, !Nat.eqb_eq, Nat.leb_le. intuition lia. Qed.
-Theorem no_deferred_success e f c s d w v : separated e f c s d w = true ->
-  s <= v -> covers f e c v = false.
-Proof. unfold separated, covers. rewrite !andb_true_iff, Nat.ltb_lt. intros.
-  rewrite andb_false_iff, Nat.leb_gt. right. lia. Qed.
-Theorem overlapping_stays_joined e f c s d w : s <= c -> separated e f c s d w = false.
-Proof. unfold separated. rewrite !andb_false_iff, Nat.ltb_ge. tauto. Qed.
+(* Close debt follows the materialization of a row, not its logical
+   arrival time. Partitioning requires every charged row to be installed
+   and forbids transfer of a buffer with an older close witness. *)
+Definition subset (paid installed : nat -> bool) :=
+  forall id, paid id = true -> installed id = true.
+Definition covers epoch selected (installed : nat -> bool) id :=
+  (epoch =? selected) && installed id.
+Theorem all_forced_closers e f paid installed id :
+  e = f -> subset paid installed -> paid id = true -> covers f e installed id = true.
+Proof. intros E H P. subst f. unfold covers. rewrite Nat.eqb_refl, (H id P). reflexivity. Qed.
+Theorem no_deferred_success e f installed id :
+  installed id = false -> covers e f installed id = false.
+Proof. intros D. unfold covers. rewrite D, andb_false_r. reflexivity. Qed.
+Theorem materialized_buffer_cannot_move paid installed id :
+  paid id = true -> installed id = false -> ~subset paid installed.
+Proof. intros P D H. rewrite (H id P) in D. discriminate. Qed.
 Theorem charge_conserved paid younger : (paid + younger) - paid = younger.
 Proof. lia. Qed.
 Print Assumptions all_forced_closers.
 Print Assumptions no_deferred_success.
-Print Assumptions overlapping_stays_joined.
+Print Assumptions materialized_buffer_cannot_move.
 Print Assumptions charge_conserved.
 
 (* The live fallback owns the original epoch, not whatever schedule a

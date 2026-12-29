@@ -577,30 +577,79 @@ unchanged catalog and one protected raw roster. A named filesystem uses
 its own scoped keys, reclaim evidence and reservation, never the default
 filesystem's. The same check governs the held file, the projected
 checkpoint and the next private install. A projected refusal restores
-its suffix without staging a split fallback. A named or mirrored guarded
-checkpoint remains coupled. No named scope acquires permission to issue
-a root-only orphan tail, perform a split fallback, or retire the root's
-queue by qualifying for a projected sync.
+the open group without staging a split fallback. A named or mirrored
+guarded checkpoint remains coupled. No named scope acquires permission
+to issue a root-only orphan tail, perform a split fallback, or retire the
+root's queue by qualifying for a projected sync.
 
+### Publish a dependency set, not an arrival prefix
 
-A file sync may find a ready prefix and a newer set of independently
-funded overwrites. These sets come from the dirty rows, not a count of
-requests in the receiver. Keep byte, write and metadata charges with the
-inode in one dirty index. The earlier group must contain the requested
-version. No inode can occur in both groups. A generation or charge that
-cannot be attributed, a namespace edge, shared accounting change, whole
-allocator rewrite, active intent or pressure cut requires ordinary order.
+Suppose A, B and C are open. Overwrite A, then B, then C. Sync C. If
+only C has a verified body and A and B have independent, fully funded
+buffers, the selected root can contain old A, old B and new C. Sync B
+next and A must still be readable but need not have reached the device.
+A mount-wide waiter registered before the first sync still waits for A.
+This rule concerns logical writes only. It never lets a new physical
+write jump a member ticket or lets recovery skip part of a raw span.
 
-Under the owner, project the preimages of the later inodes for the encoder.
-Keep their data, permits and quotations alive. On a refusal restore the
-same group without re-admitting anything. On a post move their rollback
-images and unsignalled waiters together to the new group. The allocator
-must never roll back an identifier consumed by a selected map. Once a
-selector is posted, disjoint overwrites can enter that new group subject
-to the same residual Pool budget, including every earlier grant, even if
-another inode has already entered. Losing the posting or the exact join
-fences the import. Reopening sees only the selected prefix, never this
-in-memory projection or speculative work.
+The filesystem proves which edits are independent. Require existing,
+singly linked files with unchanged lengths and exact write histories.
+Match each buffered row to its selected preimage, full dirty range and
+live permit. Require identical namespace, allocation authority, quota
+and shared accounting apart from the outstanding physical charges. A
+rebuilt allocator, snapshot, intent, separate attribute change or an
+unassigned edit prevents the split. Data-only sync keeps its scoped
+validation and completion. A mount drain keeps its entire captured set.
+
+The Pool checks the selected dataset, sorted identities, exact funding
+and partition totals. Include every materialized row, including the
+requested file or the entire forced obligation. Defer only uninstalled
+rows. The same key list moves allocator undo and waiters. Never infer a
+held physical install from the first dirty key. No extra list of writes,
+payload clone or per-request lookup in the receiver is needed.
+
+The sync gate tracks when each inode first joined the outstanding set.
+This local order records membership, not durability. A global wait covers
+exactly the dirty keys already present at registration. Move it only if
+the earliest deferred key was already present. Repeated edits of one key
+keep its place. If A and B were dirty at registration, selecting B and
+then A must release that wait after sync even if a newer C stays open.
+A later wait covering C must stay pending. On rollback fail only waits
+whose obligations were discarded. On import loss fail every unresolved
+wait. Do not copy the dirty key set per observer. Without observers the
+index holds just a word per key, with no barrier allocations.
+
+A file version identifies an edit, not a durability frontier. Keep it
+unchanged through repeated splits. The selected filesystem generation
+must advance past its predecessor and cover the included versions. The
+open group's clock must cover all issued versions and remain strictly
+above that selection. If necessary reserve one tick for that group, not
+one per file. Record how many writes it inherited and where new issuance
+starts. Every subsequent tick must be explained by another admission.
+Neither an inherited write nor a reserved tick earns a second charge.
+The Pool transaction and member receipts still determine recovery order.
+
+Test both admission orders behind a stopped member WRITE. Also reverse
+three open overwrites and kill the owner after each acknowledged root.
+Reject skipped partial buffers, new unsynced data on media, false release
+or a lost waiter. Measure through the last sync and cold recovery against
+stock TideFS and OpenZFS. If repeated scans of a shrinking dirty set cost
+more than materializing it once, revisit the group representation. This
+rule cannot reduce the media floor of a serial series of dirty closes.
+
+Project the deferred files' preimages only while preparing the root.
+On refusal restore the original clock, accounting and group without
+readmission. On post move the original buffers, grants, rollback images
+and unsignalled waiters together. Retain the age of outstanding work and
+the allocator's issued identifiers. Rebase undo on the exact selected
+root at join. Use the same mounted capacity observation on both sides
+of that join. Only the open group keeps the younger physical charge.
+Otherwise a second sync can mistake a stale free-space estimate for a
+new dependency and install unrelated data. Owners without idle reclaim
+still drain the full group when the selected queue needs synchronous
+service. Writes during selection spend only residual Pool credit.
+Loss of custody or an uncertain join fences the import. Recovery sees the
+selected dependencies, never the transient group or its clock reservation.
 
 When a drain releases its physical turn to place bodies, its dependency
 set does not disappear. The Pool keeps the sorted IDs and admission
@@ -628,14 +677,12 @@ catalog staging. Validate filesystem-only obligations against the same
 checked identities at publication and recovery, before treating a root as
 eligible for an independent replacement.
 
-A forced close covers every materialized edit in the group that requested
-publication. An unmaterialized buffer has not paid a close tick. Only a
-proved later suffix with exact held grants and movable waiters may move
-to the next group. This is the same prefix decision as explicit file sync,
-not an inode-local claim that any other dirty inode may be skipped. All
-closers keep the original forced epoch until the selector joins. A
-nonseparable group, including an older buffered edit, still commits as a
-unit. A refusal must restore the exact suffix before taking that route.
+Forced close and explicit file sync ask for the same dependency check.
+A buffered write has not yet earned a close tick. A file that was already
+materialized and then dirtied again cannot transfer a previous close tick.
+Keep all closers bound to the original forced epoch until selection joins.
+If independence cannot be proved, commit the whole group. Never turn a
+failed member write or barrier into a refusal or a successful close.
 
 ### A member descriptor belongs to an import, not a lane
 
@@ -689,8 +736,8 @@ all its in-memory ownership to the same group, without staging any of the
 candidate. The ordinary guarded writer can only see the full live state,
 never the temporary image with a successor detached.
 
-A request can publish a ready file ahead of a funded suffix even when
-no other caller has started transferring that suffix. The proof is the
+A request can publish a ready file ahead of independent paid buffers
+even when no other caller has started transferring them. The proof is the
 same as for an outstanding install: changed versions, permits, extents,
 waiters and capacity partition together or none of them move. Do not start
 unrelated transfers just to make the prior-install rule applicable.

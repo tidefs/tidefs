@@ -8,7 +8,13 @@ use std::time::Duration;
 
 #[test]
 #[ignore = "requires isolated Linux root and a running production tidefs-io provider"]
-fn forced_close_selects_materialized_prefix_without_releasing_suffix_waiter() {
+fn forced_close_selects_only_installed_files_in_either_admission_order() {
+    for earlier in [false, true] { forced_cut(earlier, true); }
+    // Without an idle consumer the synchronous service is mandatory.
+    forced_cut(true, false);
+}
+
+fn forced_cut(earlier: bool, idle: bool) {
     let dir = tempfile::tempdir().unwrap();
     let member = dir.path().join("member.img");
     File::create(&member).unwrap().set_len(64 << 20).unwrap();
@@ -27,6 +33,7 @@ fn forced_close_selects_materialized_prefix_without_releasing_suffix_waiter() {
     fs.write_file("/a", 0, &old).unwrap();
     fs.write_file("/b", 0, &old).unwrap();
     fs.sync_all().unwrap();
+    if idle { fs.enable_idle_reclaim(); }
     let root = SharedPoolDatasetOwner::new(fs);
     let claim = File::create(dir.path().join("provider-claim")).unwrap();
     flock(&claim, FlockOperation::LockShared).unwrap();
@@ -34,11 +41,18 @@ fn forced_close_selects_materialized_prefix_without_releasing_suffix_waiter() {
     root.join_host_io(Some(1), true).unwrap();
     let (group, waiter) = {
         let mut owner = root.borrow_mut();
-        owner.write_file("/a", 0, &vec![0x31; len]).unwrap();
-        owner.write_file("/b", 0, &vec![0x41; len]).unwrap();
+        let mut writes = [("/a", 0x31), ("/b", 0x41)];
+        if earlier { writes.reverse(); }
+        for (path, byte) in writes { owner.write_file(path, 0, &vec![byte; len]).unwrap(); }
         owner.set_max_uncommitted_mutations(1).unwrap();
         (owner.filesystem.commit_group.current_commit_group().0, owner.filesystem.sync_gate.prepare_syncfs())
     };
+    let (version, installed, clock) = {
+        let owner = root.borrow();
+        let state = &owner.filesystem.state;
+        (state.inodes[&b].data_version, state.inodes[&a].data_version, state.generation)
+    };
+    assert_eq!(version < installed, earlier);
     let HostedClosePost::Posted(mut close) = root.post_hosted_close(a).unwrap() else { panic!("expected a hosted close"); };
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
@@ -57,11 +71,31 @@ fn forced_close_selects_materialized_prefix_without_releasing_suffix_waiter() {
     assert!(owner.filesystem.forced_group.is_none());
     assert_eq!(owner.filesystem.commit_group.last_commit_log.as_ref().unwrap().commit_group.0, group);
     assert!(!owner.has_buffered_file_state(a));
-    assert!(owner.has_buffered_file_state(b), "the accepted later file must not join this cut");
+    if !idle {
+        assert!(!owner.has_buffered_file_state(b), "a hard reclaim turn cannot be deferred");
+        assert_eq!(owner.read_file("/b").unwrap(), vec![0x41; len]);
+        assert!(!waiter.is_finished(), "the forced cut does not acknowledge the final member sync");
+        owner.fsync_all().unwrap();
+        assert!(waiter.is_finished());
+        waiter.wait().unwrap();
+        return;
+    }
+    assert!(owner.has_buffered_file_state(b), "a file without a close tick must stay open");
+    let fs = &owner.filesystem;
+    let delta = fs.mutation_delta.as_ref().unwrap();
+    assert_eq!(delta.old_generation, installed);
+    assert_eq!(delta.old_space_accounting, delta.old_dataset_capacity.committed_accounting);
+    let mut live = delta.old_space_accounting.clone();
+    live.track_physical_write(len as u64);
+    assert_eq!(fs.state.space_accounting, live);
+    assert_eq!(delta.successor_issued, Some(clock.max(installed + 1)));
+    assert_eq!(fs.state.generation, clock.max(installed + 1));
+    assert_eq!(fs.state.inodes[&b].data_version, version);
+    assert_eq!(fs.dirty_set.dirty_inodes[&b].inherited, 1);
+    assert_eq!(fs.commit_group.dirty_ops, 1);
+    assert_eq!(fs.commit_group.dirty_bytes, len as u64);
     assert_eq!(owner.read_file("/b").unwrap(), vec![0x41; len]);
     assert!(!waiter.is_finished(), "the preexisting mount waiter still covers b");
-    assert!(owner.filesystem.mutation_delta.as_ref().is_some_and(|delta| delta.hosted_successor),
-        "the deferred buffer keeps its rebased rollback");
     owner.fsync_all().unwrap();
     assert!(waiter.is_finished());
     waiter.wait().unwrap();

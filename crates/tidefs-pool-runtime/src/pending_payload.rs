@@ -450,8 +450,8 @@ impl PoolRuntime {
     }
 
     pub fn funded_at(&self, cut: &PayloadCut, claim: &PayloadClaim) -> bool {
-        Arc::ptr_eq(&self.pending_payload, &cut.import) && Arc::ptr_eq(&self.pending_payload, &claim.owner)
-            && claim.rooted && claim.revision.is_some_and(|version| version.get() <= cut.through)
+        Arc::ptr_eq(&self.pending_payload, &cut.import)
+            && file_revision(&cut.import, claim).is_some_and(|version| version.get() <= cut.through)
     }
 }
 
@@ -486,6 +486,119 @@ pub struct FileVersion {
     pub base: u64,
 }
 
+/// A live grant can cover only one import and kind. A drain remembers
+/// its exact revision across turns. A partition moves the grant itself.
+fn file_revision(owner: &Arc<PendingPayload>, claim: &PayloadClaim) -> Option<NonZeroU64> {
+    if claim.volume || !claim.rooted || !Arc::ptr_eq(&claim.owner, owner) { return None; }
+    claim.revision
+}
+
+/// The filesystem has verified the preimage, length and dependency edges.
+/// A remaining grant means the file has not spent a close tick. An installed
+/// row has converted that debit and must be included in this publication.
+#[cfg(target_os = "linux")]
+pub struct FileEdit<'a> {
+    pub file: FileVersion,
+    pub first: u64,
+    pub writes: u32,
+    pub inherited: u32,
+    pub bytes: u64,
+    pub pending: Option<&'a PayloadClaim>,
+}
+
+/// Two clocks, even when they have the same value: the selected base and
+/// the issuance floor at the last handoff. No per-request history is kept.
+#[cfg(target_os = "linux")]
+pub struct FileBatch {
+    pub selected: u64,
+    pub issued: u64,
+    pub live: u64,
+    pub writes: u64,
+    pub bytes: u64,
+    pub pending: usize,
+    pub close_ticks: u64,
+    pub successor_limit: u64,
+}
+
+/// Prepared under publication exclusion. Only the deferred keys are saved;
+/// both the allocator and the sync gate use this same sorted move plan.
+#[cfg(target_os = "linux")]
+pub struct FilePartition {
+    funding: PayloadCut,
+    ids: Vec<u64>,
+    selected: u64,
+    successor: u64,
+    writes: u64,
+    bytes: u64,
+}
+
+#[cfg(target_os = "linux")]
+impl FilePartition {
+    pub fn deferred(&self) -> &[u64] { &self.ids }
+    pub fn selected(&self) -> u64 { self.selected }
+    pub fn successor(&self) -> u64 { self.successor }
+    pub fn pending_writes(&self) -> u64 { self.writes }
+    pub fn pending_bytes(&self) -> u64 { self.bytes }
+
+    pub fn retains(&self, runtime: &PoolRuntime, claim: &PayloadClaim) -> bool {
+        runtime.funded_at(&self.funding, claim)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl PoolRuntime {
+    /// A root covers installed versions, not an interval of arrival times.
+    /// Every other edit must still be paid for and independently movable.
+    /// Fail before the owner gives up any preimage, grant or waiter.
+    pub fn partition_files<'a>(&self, dataset: DatasetId, batch: FileBatch,
+        rows: impl ExactSizeIterator<Item = Option<FileEdit<'a>>>,
+    ) -> Option<FilePartition> {
+        if batch.pending == 0 || batch.pending >= rows.len() || batch.issued < batch.selected
+            || batch.live < batch.issued || batch.live == u64::MAX
+            || batch.close_ticks > (rows.len() - batch.pending) as u64
+            || self.projection_source(dataset)?.semantic_generation != batch.selected
+        { return None; }
+        let mut plan = FilePartition {
+            funding: self.payload_cut(), ids: Vec::with_capacity(batch.pending),
+            selected: batch.selected.checked_add(1)?, successor: batch.live, writes: 0, bytes: 0,
+        };
+        let mut prior = None;
+        let (mut writes, mut bytes, mut issued) = (0u64, 0u64, batch.issued);
+        for row in rows {
+            let FileEdit { file, first, writes: n, inherited, bytes: len, pending } = row?;
+            let fresh = u64::from(n.checked_sub(inherited)?);
+            if prior.is_some_and(|id| id >= file.inode) || len == 0 || n == 0 || n == u32::MAX
+                || file.base > batch.selected || file.base >= first || file.version > batch.live
+                || first.checked_add(u64::from(n) - 1)? > file.version
+                || (inherited == 0 && first <= batch.issued)
+                || (inherited != 0 && first.checked_add(u64::from(inherited) - 1)? > batch.issued)
+                || (fresh == 0 && file.version > batch.issued)
+                || (fresh != 0 && batch.issued.checked_add(fresh)? > file.version)
+            { return None; }
+            prior = Some(file.inode);
+            issued = issued.checked_add(fresh)?;
+            writes = writes.checked_add(u64::from(n))?;
+            bytes = bytes.checked_add(len)?;
+            if let Some(claim) = pending {
+                if plan.ids.len() == batch.pending || !plan.retains(self, claim) { return None; }
+                plan.ids.push(file.inode);
+                plan.writes = plan.writes.checked_add(u64::from(n))?;
+                plan.bytes = plan.bytes.checked_add(len)?;
+            } else {
+                plan.selected = plan.selected.max(file.version);
+            }
+        }
+        if plan.ids.len() != batch.pending || plan.writes > batch.successor_limit
+            || writes != batch.writes || bytes != batch.bytes || issued != batch.live
+            || plan.selected > batch.live
+        { return None; }
+        // If the latest write is installed, advance the next root's floor,
+        // not an already prepared file's version or its grant revision.
+        plan.successor = batch.live.max(plan.selected.checked_add(1)?);
+        (plan.successor < u64::MAX).then_some(plan)
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[derive(Debug)]
 struct DrainRow {
@@ -502,8 +615,7 @@ impl DrainRow {
             return false;
         }
         if self.joined { return claim.is_none(); }
-        displayed.base == file.base && claim.is_some_and(|c| Arc::ptr_eq(&c.owner, owner)
-            && c.rooted && !c.volume && c.revision == Some(self.revision))
+        displayed.base == file.base && claim.and_then(|c| file_revision(owner, c)) == Some(self.revision)
     }
 }
 
@@ -566,10 +678,9 @@ impl DrainEdit {
     pub fn accept(&self, runtime: &PoolRuntime, file: FileVersion, claim: &PayloadClaim) -> bool {
         if runtime.publication_requires_reopen() || !runtime.publisher.idle()
             || !Arc::ptr_eq(&runtime.pending_payload, &self.import)
-            || !Arc::ptr_eq(&self.import, &claim.owner) || !claim.rooted || claim.volume
             || self.generation.checked_add(1) != Some(file.version) || file.base >= file.version
         { return false; }
-        let Some(revision) = claim.revision else { return false; };
+        let Some(revision) = file_revision(&self.import, claim) else { return false; };
         let mut ledger = self.import.lock();
         if ledger.attached(claim.seal) { return false; }
         let Some(active) = &mut ledger.drains[self.slot] else { return false; };
@@ -757,7 +868,7 @@ impl FileDrain {
         expected == live
     }
 
-    pub fn ready_prefix(&self) -> bool {
+    pub fn all_installed(&self) -> bool {
         self.rows.iter().all(|row| row.joined)
     }
 
@@ -804,10 +915,9 @@ impl PoolRuntime {
         let mut rows = Vec::with_capacity(claims.len());
         for entry in claims {
             let (file, claim) = entry.ok_or_else(invalid)?;
-            if !Arc::ptr_eq(&self.pending_payload, &claim.owner) || !claim.rooted || claim.volume
-                || rows.last().is_some_and(|last: &DrainRow| last.file.inode >= file.inode)
-            { return Err(invalid()); }
-            rows.push(DrainRow { file, revision: claim.revision.ok_or_else(invalid)?, joined: false });
+            let revision = file_revision(&self.pending_payload, claim).ok_or_else(invalid)?;
+            if rows.last().is_some_and(|last: &DrainRow| last.file.inode >= file.inode) { return Err(invalid()); }
+            rows.push(DrainRow { file, revision, joined: false });
         }
         if rows.is_empty() { return Err(invalid()); }
         let mut ledger = self.pending_payload.lock();

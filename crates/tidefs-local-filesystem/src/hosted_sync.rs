@@ -13,6 +13,7 @@ use tidefs_types_vfs_core::Errno;
 mod drain;
 #[path = "hosted_ready.rs"]
 mod ready;
+use ready::Obligation;
 pub(super) use drain::{Drain, DrainStamp, ready_for_join};
 #[cfg(all(test, not(feature = "data-policy")))]
 pub(crate) use drain::ProjectionRetry;
@@ -370,7 +371,7 @@ impl SharedPoolDatasetOwner {
         let Some(turn) = demand.await_forced_commit() else { return Ok(HostedStep::Busy); };
         if !turn.belongs_to(host) { return Err(Errno::EIO); }
         self.open_file_reads.lock().unwrap().fill(None);
-        let flight = guard.post_forced_prefix(&turn, group).map_err(|error| map_errno(&error))?;
+        let flight = guard.post_forced_group(&turn, group).map_err(|error| map_errno(&error))?;
         Ok(match flight {
             Some(flight) => HostedStep::Pending(Selection { owner: self.clone(), flight: Some(flight), _turn: turn }),
             None => HostedStep::Complete,
@@ -383,19 +384,16 @@ impl SharedPoolDatasetOwner {
     {
         let preserve = !owner.has_buffered_file_state(inode) && !owner.inode_has_pending_sync_work(inode);
         let flight = self.scoped_file_change_locked(owner, Some(inode), true, preserve, |owner| {
-            if !datasync {
-                if let Some(held) = drain.as_deref().filter(|cut| cut.ready_prefix())
-                    .and_then(|_| owner.filesystem.write_buffers.keys().next().copied())
-                {
-                    match owner.post_ready_prefix(turn, inode, Some(held)) {
-                        Ok(Some(flight)) => return Ok(Some(flight)),
-                        // No post; the predecessor and every younger
-                        // permit have been restored. With the turn still
-                        // held the finite validated union is now closed.
-                        Err(FileSystemError::DirtyAdmissionDeferred) => (),
-                        Err(error) => return Err(error),
-                        Ok(None) => return Err(FileSystemError::CorruptState { reason: "empty ready prefix" }),
-                    }
+            if !datasync && drain.as_deref().is_some_and(FileDrain::all_installed)
+                && !owner.filesystem.write_buffers.is_empty()
+            {
+                match owner.post_ready(turn, Obligation::File(inode)) {
+                    Ok(Some(flight)) => return Ok(Some(flight)),
+                    // The original drain has joined. Only a restored, unposted
+                    // group may now include its finite successor set.
+                    Err(FileSystemError::DirtyAdmissionDeferred) if !owner.mutation_requires_reopen() => (),
+                    Err(error) => return Err(error),
+                    Ok(None) => return Err(FileSystemError::CorruptState { reason: "empty ready checkpoint" }),
                 }
             }
             let (started, prior) = if datasync {
@@ -989,7 +987,8 @@ impl PoolDatasetOwner {
         });
         let selected_generation = publication.0.root.generation;
         if cut.delta.as_ref().is_some_and(|delta| {
-            !delta.hosted_successor || delta.old_reclaim.is_some() || delta.old_generation != selected_generation
+            delta.old_reclaim.is_some() || delta.old_generation != selected_generation
+                || !delta.successor_issued.is_some_and(|floor| (selected_generation..=fs.state.generation).contains(&floor))
         }) {
             return Err(FileSystemError::CorruptState { reason: "successor has a different rollback generation" });
         }
@@ -1050,17 +1049,18 @@ impl PoolDatasetOwner {
             let delta = cut.delta.as_mut().expect("successor mutation");
             delta.old_dataset_capacity = fs.dataset_capacity.retain_successor_bytes(newer)
                 .ok_or(FileSystemError::CorruptState { reason: "successor capacity does not fit the selected base" })?;
-            delta.old_space_accounting = fs.state.space_accounting.clone();
-            // Projection verified the quota and range ledgers against its
-            // saved base. Fresh successor ingress captured its own preimage.
-            // Neither case may rewind allocator identities at the join.
-            delta.old_extent_allocator.advance_issuance_floor(&fs.extent_allocator);
-            delta.bind_selected_reclaim(fs);
-            // These are dirty allocator entries, not displaced maps. The
-            // successor will capture the selected maps if it projects them.
-            let pool = delta.old_dataset_capacity.committed_accounting.pool_counters()
+            // The mounted capacity authority just sampled the selected
+            // Pool. Use that single sample for rollback and live admission.
+            // Only the latter carries the uncommitted physical charges.
+            let selected = &delta.old_dataset_capacity.committed_accounting;
+            let pool = selected.pool_counters()
                 .ok_or(FileSystemError::CorruptState { reason: "selected checkpoint lacks capacity counters" })?;
             accounting.update_pool_counters(*pool);
+            delta.old_space_accounting = selected.clone();
+            // Keep issued allocator identities, not the earlier high-water
+            // mark. Reclaim undo likewise belongs to the selected root.
+            delta.old_extent_allocator.advance_issuance_floor(&fs.extent_allocator);
+            delta.bind_selected_reclaim(fs);
             fs.state.space_accounting = accounting;
             fs.state.generation = live_generation;
             cut.exchange(fs);
@@ -1096,7 +1096,7 @@ impl MutationDelta {
     // The installed queue includes the older checkpoint's new debt;
     // never snapshot its predecessor for the younger group.
     fn bind_selected_reclaim(&mut self, fs: &FilesystemDatasetEngine) {
-        debug_assert!(self.hosted_successor && self.old_reclaim.is_none());
+        debug_assert!(self.successor_issued.is_some() && self.old_reclaim.is_none());
         self.old_reclaim = Some(fs.reclaim_undo());
     }
 }

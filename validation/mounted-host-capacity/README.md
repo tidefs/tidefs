@@ -278,8 +278,8 @@ in B's dependency set, a same-inode request, or a mount-wide sync.
 
 ## Full fsync while another file on the same mount is closing
 
-Use `--only same-fsync-cut-1`, `same-fsync-rejoin-1`, `same-fsync-loss-1`
-or `same-fsync-ordered-1`. Like the sibling cases below, these use one
+Use `--only same-fsync-cut-1`, `same-fsync-rejoin-1`, `same-fsync-loss-1`,
+`same-fsync-reverse-1` or `same-fsync-ordered-1`. Like the sibling cases below, these use one
 raw member and one WRITE worker. Here both descriptors belong to the same
 writable root mount. The unrelated attachment supplies a cold read and a
 second dataset whose root and reclaim queue must not change.
@@ -300,9 +300,13 @@ not a test of progress past work waiting for input admission.
   from B's FSYNC, A's close and a later sync. Both normal selectors and the
   witness were already visible to the kernel. Recover that exact choice
   without A. This is process failure, not simulated power loss.
-- **Ordered:** reverse admission. A is now the earlier mutation. A cold read
-  must finish but B's sync must wait, with no barrier activity or selected
-  change. Release A, sync both and recover both.
+- **Reverse:** admit the same two overwrites A then B. Keep physical order
+  unchanged. As in Rejoin, B must select and A must remain readable while
+  its WRITE is stopped. Resume that same WRITE and recover both files.
+- **Ordered:** also admit A first, but issue only a partial overwrite of A.
+  A cold read must finish but B's sync must wait, with no barrier activity
+  or selected change. Release A, sync both and recover the exact patch,
+  including the unchanged bytes on both sides.
 
 ## Root fsync across a sibling filesystem's install
 

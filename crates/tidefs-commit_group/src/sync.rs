@@ -53,25 +53,62 @@ impl SyncBarrier {
     }
 }
 
-/// The inode obligation ends at verified commit. A global wait also
-/// needs the carrier sync covering that commit. Re-dirtying a selecting
-/// inode creates another row in the open group, never another waiter slot
-/// in place of its selecting predecessor.
+/// No waiter objects on the write path. The row word records the first
+/// registration, not the most recent rewrite. Only callers of the wait
+/// API need completion cells. Equal frontiers share one cell.
 #[derive(Debug, Default)]
 struct Obligations {
-    inodes: BTreeMap<u64, Option<SyncBarrier>>,
-    global: Option<SyncBarrier>,
+    inodes: BTreeMap<u64, u64>,
+    observed: Option<Box<Observers>>,
+}
+
+#[derive(Debug, Default)]
+struct Observers {
+    file: BTreeMap<u64, SyncBarrier>,
+    mount: BTreeMap<u64, SyncBarrier>,
+}
+
+impl Observers {
+    fn fail_mount(&mut self) {
+        for wait in std::mem::take(&mut self.mount).into_values() { wait.finish(false); }
+    }
 }
 
 impl Obligations {
-    fn resolve_inodes(&mut self, success: bool) {
-        for barrier in std::mem::take(&mut self.inodes).into_values().flatten() {
-            barrier.finish(success);
+    fn observers(&mut self) -> &mut Observers { self.observed.get_or_insert_with(Default::default) }
+
+    /// The minimum admission rank among moved keys decides whether
+    /// *any* of them precedes each mount observation. Only those waits
+    /// can depend on the successor. Do not copy a key list per waiter.
+    fn detach(&mut self, ids: &[u64]) -> Self {
+        let mut next = Self::default();
+        let mut first = u64::MAX;
+        for id in ids {
+            let rank = self.inodes.remove(id).expect("validated row");
+            first = first.min(rank);
+            next.inodes.insert(*id, rank);
         }
+        if let Some(obs) = &mut self.observed {
+            for id in ids {
+                if let Some(wait) = obs.file.remove(id) { next.observers().file.insert(*id, wait); }
+            }
+            if let Some((&last, _)) = obs.mount.last_key_value() {
+                if last >= first {
+                    let moved = if obs.mount.first_key_value().is_some_and(|(&rank, _)| rank >= first) {
+                        std::mem::take(&mut obs.mount)
+                    } else { obs.mount.split_off(&first) };
+                    next.observers().mount = moved;
+                }
+            }
+        }
+        next
     }
 
-    fn resolve(self, success: bool) {
-        if let Some(barrier) = self.global { barrier.finish(success); }
+    fn fail(self) {
+        if let Some(mut obs) = self.observed {
+            obs.fail_mount();
+            for wait in obs.file.into_values() { wait.finish(false); }
+        }
     }
 }
 
@@ -87,7 +124,9 @@ struct SyncGateInner {
     // Only the live cuts and outstanding waits are retained. Clean inodes
     // do not occupy a slot, nor do commits accumulate until the next sync.
     open: BTreeMap<CommitGroupId, Obligations>,
-    committed: Option<SyncBarrier>,
+    // Order only new dirty keys, not requests. A saturated clock disables
+    // splitting until the outstanding groups retire together.
+    admitted: u64,
     awaiting_sync: Vec<SyncBarrier>,
     fenced: bool,
 }
@@ -99,8 +138,8 @@ impl SyncGateInner {
             failed.clone().finish(false);
             return Some(failed);
         }
-        let slot = self.open.values_mut().rev().find_map(|group| group.inodes.get_mut(&ino))?;
-        Some(slot.get_or_insert_with(SyncBarrier::new).clone())
+        let group = self.open.values_mut().rev().find(|group| group.inodes.contains_key(&ino))?;
+        Some(group.observers().file.entry(ino).or_insert_with(SyncBarrier::new).clone())
     }
 
     fn capture_mount(&mut self) -> SyncBarrier {
@@ -109,11 +148,14 @@ impl SyncGateInner {
             failed.clone().finish(false);
             return failed;
         }
-        let slot = match self.open.last_entry() {
-            Some(group) => &mut group.into_mut().global,
-            None => &mut self.committed,
-        };
-        slot.get_or_insert_with(SyncBarrier::new).clone()
+        if let Some(group) = self.open.last_entry() {
+            return group.into_mut().observers().mount.entry(self.admitted).or_insert_with(SyncBarrier::new).clone();
+        }
+        // Every selected group awaits the same next carrier sync.
+        if let Some(wait) = self.awaiting_sync.last() { return wait.clone(); }
+        let wait = SyncBarrier::new();
+        self.awaiting_sync.push(wait.clone());
+        wait
     }
 }
 
@@ -151,11 +193,16 @@ impl SyncGate {
     /// Repeated edits to the same open version preserve its waiters.
     pub fn register_dirty(&self, ino: u64, id: CommitGroupId) {
         let mut inner = self.inner.lock().unwrap();
-        if !inner.fenced { inner.open.entry(id).or_default().inodes.entry(ino).or_default(); }
+        if inner.fenced { return; }
+        let SyncGateInner { open, admitted, .. } = &mut *inner;
+        open.entry(id).or_default().inodes.entry(ino).or_insert_with(|| {
+            *admitted = admitted.saturating_add(1);
+            *admitted
+        });
     }
 
     fn movable(inner: &SyncGateInner, ids: &[u64], from: CommitGroupId, to: CommitGroupId) -> bool {
-        if ids.is_empty() || inner.fenced || from.0.checked_add(1) != Some(to.0)
+        if ids.is_empty() || inner.fenced || inner.admitted == u64::MAX || from.0.checked_add(1) != Some(to.0)
             || from < inner.durable_commit_group || inner.open.contains_key(&to)
         { return false; }
         let Some(group) = inner.open.get(&from) else { return false; };
@@ -169,17 +216,11 @@ impl SyncGate {
         Self::movable(&self.inner.lock().unwrap(), ids, from, to)
     }
 
-    /// Retarget the exact open rows and all waits covering the unsplit set.
-    /// A pre-existing global wait includes every deferred dirty inode.
+    /// Retarget the exact open rows and the waits that still cover them.
     pub fn defer_dirty(&self, ids: &[u64], from: CommitGroupId, to: CommitGroupId) -> bool {
         let mut inner = self.inner.lock().unwrap();
         if !Self::movable(&inner, ids, from, to) { return false; }
-        let group = inner.open.get_mut(&from).expect("validated cut");
-        let mut next = Obligations { global: group.global.take(), ..Obligations::default() };
-        for id in ids {
-            let barrier = group.inodes.remove(id).expect("validated row");
-            next.inodes.insert(*id, barrier);
-        }
+        let next = inner.open.get_mut(&from).expect("validated cut").detach(ids);
         inner.open.insert(to, next);
         true
     }
@@ -193,13 +234,11 @@ impl SyncGate {
         // predecessor. A malformed completion must not release a newer
         // frontier that also owes that predecessor.
         if inner.open.first_key_value().is_some_and(|(first, _)| *first < id) { return; }
-        if let Some(mut rows) = inner.open.remove(&id) {
-            rows.resolve_inodes(true);
-            if let Some(barrier) = rows.global.take() {
-                // More than one commit can precede one final sync.
-                inner.awaiting_sync.push(barrier);
-            }
+        if let Some(obs) = inner.open.remove(&id).and_then(|rows| rows.observed) {
+            for wait in obs.file.into_values() { wait.finish(true); }
+            inner.awaiting_sync.extend(obs.mount.into_values());
         }
+        if inner.open.is_empty() { inner.admitted = 0; }
         inner.durable_commit_group = inner.durable_commit_group.max(id);
     }
 
@@ -207,7 +246,6 @@ impl SyncGate {
     pub fn notify_synced(&self) {
         let mut inner = self.inner.lock().unwrap();
         if inner.fenced { return; }
-        if let Some(barrier) = inner.committed.take() { barrier.finish(true); }
         for barrier in inner.awaiting_sync.drain(..) { barrier.finish(true); }
     }
 
@@ -215,13 +253,13 @@ impl SyncGate {
     /// discarding the accepted image, before reusing its numeric tag.
     pub fn abort_group(&self, id: CommitGroupId) {
         let mut inner = self.inner.lock().unwrap();
-        if let Some(mut rows) = inner.open.remove(&id) {
-            rows.resolve_inodes(false);
-            rows.resolve(false);
+        if let Some(rows) = inner.open.remove(&id) {
+            rows.fail();
+            if inner.open.is_empty() { inner.admitted = 0; }
             // Every later frontier included this discarded predecessor.
             // A fresh registration after rollback observes a new image.
             for (_, dependent) in inner.open.range_mut(id..) {
-                if let Some(barrier) = dependent.global.take() { barrier.finish(false); }
+                if let Some(obs) = &mut dependent.observed { obs.fail_mount(); }
             }
         }
     }
@@ -230,11 +268,7 @@ impl SyncGate {
     pub fn fence(&self) {
         let mut inner = self.inner.lock().unwrap();
         inner.fenced = true;
-        for mut rows in std::mem::take(&mut inner.open).into_values() {
-            rows.resolve_inodes(false);
-            rows.resolve(false);
-        }
-        if let Some(barrier) = inner.committed.take() { barrier.finish(false); }
+        for rows in std::mem::take(&mut inner.open).into_values() { rows.fail(); }
         for barrier in inner.awaiting_sync.drain(..) { barrier.finish(false); }
     }
 
@@ -348,7 +382,62 @@ mod tests {
     }
 
     #[test]
-    fn ready_prefix_does_not_notify_or_replace_pending_inode_waiter() {
+    fn two_selections_keep_the_oldest_file_and_global_waits_together() {
+        let gate = SyncGate::new();
+        let [first, second, third] = [1, 2, 3].map(CommitGroupId);
+        for id in [9, 7, 8] { gate.register_dirty(id, first); }
+        let [old, middle, ready] = [9, 7, 8].map(|id| gate.inner.lock().unwrap().capture_inode(id).unwrap());
+        let mount = gate.prepare_syncfs();
+        assert!(gate.defer_dirty(&[7, 9], first, second));
+        gate.notify_committed(first);
+        gate.notify_synced();
+        assert!(ready.is_finished() && !middle.is_finished() && !old.is_finished() && !mount.is_finished());
+        let peer = gate.prepare_syncfs();
+        gate.register_dirty(9, second);
+        assert!(gate.defer_dirty(&[9], second, third));
+        gate.notify_committed(second);
+        gate.notify_synced();
+        assert!(middle.is_finished() && !old.is_finished() && !mount.is_finished() && !peer.is_finished());
+        gate.notify_committed(third);
+        assert!(old.is_finished() && !mount.is_finished());
+        gate.notify_synced();
+        for wait in [old, middle, ready, mount, peer] {
+            assert!(wait.is_finished());
+            wait.wait().unwrap();
+        }
+    }
+
+    #[test]
+    fn mount_wait_never_follows_a_new_peer_past_its_last_dependency() {
+        for abort in [false, true] {
+            let gate = SyncGate::new();
+            let [first, second, third] = [1, 2, 3].map(CommitGroupId);
+            gate.register_dirty(30, first);
+            gate.register_dirty(10, first);
+            let original = gate.prepare_syncfs();
+            assert!(gate.defer_dirty(&[30], first, second));
+            gate.notify_committed(first);
+            gate.notify_synced();
+            assert!(!original.is_finished());
+            gate.register_dirty(20, second);
+            let later = gate.prepare_syncfs();
+            gate.register_dirty(30, second);
+            assert!(gate.defer_dirty(&[20], second, third));
+            gate.notify_committed(second);
+            assert!(!original.is_finished());
+            if abort { gate.abort_group(third); }
+            gate.notify_synced();
+            assert!(original.is_finished());
+            original.wait().unwrap();
+            assert_eq!(later.is_finished(), abort);
+            if !abort { gate.notify_committed(third); gate.notify_synced(); }
+            assert!(later.is_finished());
+            assert_eq!(later.wait().is_err(), abort);
+        }
+    }
+
+    #[test]
+    fn ready_set_does_not_notify_or_replace_pending_inode_waiter() {
         let first = CommitGroupId(1);
         let gate = SyncGate::with_durable_commit_group(first);
         let last = CommitGroupId(2);

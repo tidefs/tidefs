@@ -297,6 +297,25 @@ both nanosecond timestamps. Add `-error` instead to fail the held member
 barrier. The original operation and the younger sync must fail with
 `EIO`; reopen must show the old files without the proposed edit.
 
+### Sync in reverse write order
+
+`hold-order-first`, `hold-order-second` and `hold-order-all` keep three
+existing file handles open. Overwrite `younger`, `cold`, then `older`
+(the marked payload). Start with `fsync(older)` and hold the provider at
+the preparation barrier. The witness must advance once while both normal
+selectors still point to the old root. After release sync zero, one or
+both remaining files in reverse admission order. Each must select once.
+All three live reads must return the new bytes. Kill the owner without
+closing the handles. Search the raw member for the new uncompressed pages
+and reopen read-only. Only synced files should have new bodies on the
+member and in the recovered filesystem. This tests that two consecutive
+selections can leave the earliest edit buffered without losing it.
+
+`hold-order-error` fails the first preparation barrier. Both that sync
+and a sync of the oldest edit must fail. The marked body is present but
+unselected. Neither other body may have reached the device. All three
+files must reopen with the old bytes.
+
 ### A new name and its times share a paid root
 
 `hold-batch-file` keeps two new regular files open in one paid group.

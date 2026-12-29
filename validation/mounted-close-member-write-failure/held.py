@@ -26,7 +26,8 @@ stamp = stage in {'hold-stamp', 'hold-stamp-cut', 'hold-stamp-error'}
 failed = stage in {'hold-error', 'hold-create-error', 'hold-stamp-error'}
 new_time = (1_550_000_000_123_456_789, 1_600_000_000_987_654_321)
 batch = stage.startswith('hold-batch-')
-assert batch or rename or create or stamp or stage in {'hold-close', 'hold-error', 'hold-sync', 'hold-preseal', 'hold-mixed', 'sync-cut'}
+order = stage.startswith('hold-order-')
+assert order or batch or rename or create or stamp or stage in {'hold-close', 'hold-error', 'hold-sync', 'hold-preseal', 'hold-mixed', 'sync-cut'}
 selecting = rename or create or stamp or stage in {'hold-sync', 'sync-cut', 'hold-preseal'}
 cut = orphan_tail or stage in {'sync-cut', 'hold-rename-cut', 'hold-create-cut', 'hold-stamp-cut'}
 mixed = orphan_tail or stage == 'hold-mixed'
@@ -520,6 +521,70 @@ def rejected(call, errors):
         raise AssertionError('rename or fenced operation succeeded unexpectedly')
 
 
+def order_test():
+    # Use the same marked file as the other holds, but admit it LAST.
+    # Inode order, write order and the physical installation ticket are
+    # deliberately different. Nobody may close a handle before owner loss.
+    files = ('older', 'cold', 'younger')
+    updates['cold'] = data('middle edit')
+    count = {'hold-order-first': 1, 'hold-order-second': 2,
+             'hold-order-all': 3, 'hold-order-error': 0}[stage]
+    if phase == 'verify':
+        assert {p.name for p in root.iterdir()} == set(files)
+        for name in files:
+            expected = updates[name] if name in files[:count] else seed[name]
+            assert (root / name).read_bytes() == expected, (stage, name)
+        print('cold recovery:', stage, 'installed:', files[:count], 'old:', files[count:], flush=True)
+        return
+    assert phase == 'write'
+    owner_fd = os.pidfd_open(int(owner))
+    handles = {name: os.open(root / name, os.O_RDWR) for name in files}
+    with member.open('rb') as raw:
+        initial = choices(raw.fileno())
+        assert len(initial[0]) == 216 and initial == [initial[0]] * 3
+        for name in reversed(files):
+            assert os.pwrite(handles[name], updates[name], 0) == page
+        assert choices(raw.fileno()) == initial
+        with futures.ThreadPoolExecutor(1) as clients:
+            first = clients.submit(os.fsync, handles[files[0]])
+            try:
+                limit = time.monotonic() + 6
+                while not arrived.exists():
+                    if first.done():
+                        raise AssertionError(f'no held selection: {first.result()}')
+                    assert time.monotonic() < limit
+                    time.sleep(.005)
+                live = status()
+                assert live['selecting'] and live['lanes']['barrier']['held'] == 1, live
+                primary, mate, witness = choices(raw.fileno())
+                assert primary == mate == initial[0] and number(witness, 0) == number(primary, 0) + 1
+                assert not first.done()
+            finally:
+                release.touch()
+            if count == 0:
+                rejected(first, {errno.EIO})
+                rejected(clients.submit(os.fsync, handles[files[-1]]), {errno.EIO})
+            else:
+                first.result(timeout=6)
+                assert choices(raw.fileno()) == [witness] * 3
+                for name in files[1:count]:
+                    os.fsync(handles[name])
+                    selected = choices(raw.fileno())
+                    assert selected == [selected[0]] * 3 and number(selected[0], 0) == number(witness, 0) + 1
+                    witness = selected[0]
+                # Read only after the final requested selection: atime is a
+                # separate edit and would invalidate the independence proof.
+                for name, fd in handles.items():
+                    assert os.pread(fd, page, 0) == updates[name], name
+            signal.pidfd_send_signal(owner_fd, signal.SIGKILL)
+        # Distinguish an unselected physical install from a deferred buffer.
+        # Even a failed metadata prepare follows a successful first seal.
+        with mmap.mmap(raw.fileno(), 0, access=mmap.ACCESS_READ) as media:
+            for i, name in enumerate(files):
+                assert (media.find(updates[name]) >= 0) == (i < max(1, count)), (name, stage)
+    os.close(owner_fd)
+
+
 def batch_test():
     # Keep the marked content barrier, then hold the next member sync.
     # No unrelated fd can cause FLUSH in the sampler (forked above).
@@ -680,6 +745,8 @@ if phase == 'seed':
                 assert n == len(image), (name, n, len(image))
                 os.fsync(fd.fileno())
     sync_directory()
+elif order:
+    order_test()
 elif batch:
     batch_test()
 elif phase == 'write':
