@@ -26503,6 +26503,14 @@ source drain rejected creation and recovery found no snapshot
 capacity limits, and cross-dataset credit. Existing carrier,
 allocator, repair and membership claims keep their current owners.
 
+**Taken — snajpagent, terminal handoff in the shared raw write gate.**
+On the foreground integration branch, draining the mounted writer also
+prevents it from writing the final clean-export record on a complete
+2+1 Pool. Keep ordinary writes closed through the handoff. Require
+successful sync and verification of all three records before label
+export. Exercise partial failure and stale writers. This does not
+change degraded admission, the erasure format or native replay.
+
 **Taken — snajpagent, Pool transaction buffer and shared foreground execution:**
 Integrate the mounted transaction, independent raw install and reuse,
 selector completion and host execution under one Pool publisher. Hold a
