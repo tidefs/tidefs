@@ -37,3 +37,40 @@ Proof. reflexivity. Qed.
 Print Assumptions runtime_epoch_is_not_a_label.
 Print Assumptions bootstrap_is_verified.
 Print Assumptions fixed_writer_does_not_replace_roster.
+
+(* Matches the in-memory raw gate. A step represents a completed write,
+   sync and readback on the next retained member of the verified roster.
+   Label transfer also requires the actual import lock, not just drain. *)
+Module TerminalHandoff.
+Inductive gate := Idle | Busy | Sealing (left : nat) | Ready | Failed | Spent.
+Definition ordinary g := match g with Idle => true | _ => false end.
+Definition start g := match g with Idle => Sealing 3 | _ => g end.
+Definition complete g (ok : bool) :=
+  match g with
+  | Sealing (S n) => if ok then match n with 0 => Ready | _ => Sealing n end else Failed
+  | _ => g
+  end.
+Definition issue a b c := complete (complete (complete (start Idle) a) b) c.
+Definition labels g (exclusive : bool) :=
+  match g with Ready | Idle => if exclusive then Some Spent else None | _ => None end.
+Theorem ec_labels_require_all a b c e : labels (issue a b c) e = Some Spent <->
+  a = true /\ b = true /\ c = true /\ e = true.
+Proof. destruct a,b,c,e; cbn; intuition discriminate. Qed.
+Theorem no_early_transfer n e : labels (Sealing n) e = None.
+Proof. reflexivity. Qed.
+Theorem no_recovery_by_retry b e :
+  complete (start Failed) b = Failed /\ labels Failed e = None.
+Proof. split; reflexivity. Qed.
+Theorem no_ordinary_after_cut g b : ordinary g = false -> ordinary (complete g b) = false.
+Proof. destruct g as [| |[|[|n]]| | |], b; cbn; intuition discriminate. Qed.
+Theorem no_double_grant g e next e' : labels g e = Some next -> labels next e' = None.
+Proof. destruct g,e; cbn; intros H; inversion H; reflexivity. Qed.
+Theorem no_seal_while_busy : start Busy = Busy /\ ordinary (start Idle) = false.
+Proof. split; reflexivity. Qed.
+Print Assumptions ec_labels_require_all.
+Print Assumptions no_early_transfer.
+Print Assumptions no_recovery_by_retry.
+Print Assumptions no_ordinary_after_cut.
+Print Assumptions no_double_grant.
+Print Assumptions no_seal_while_busy.
+End TerminalHandoff.

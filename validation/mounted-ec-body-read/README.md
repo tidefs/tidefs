@@ -92,6 +92,22 @@ writes measured 10.34, 8.84, and 251.57 MiB/s. This does not qualify performance
 | Writeback candidate | `9dc1c4e4bc14ac8d5371f75e95530087b816d0c42dc154be4f2860ed6a15dad3` |
 | Healthy comparison log | `1aa6c836efac2fe8ef1de3f4680946054d7f79f2689eebc2ccc47234d8222d0b` |
 
+## Refuse a partial clean export
+
+In the same disposable guest, build the failure shim in scratch:
+
+```sh
+cc -std=c17 -Wall -Wextra -Werror -fPIC -shared -o "$TIDEFS_SCRATCH/seal.so" \
+  validation/mounted-ec-body-read/fail-seal.c -ldl
+```
+
+Run the command above with `--fail-export "$TIDEFS_SCRATCH/seal.so"`.
+The foreground owner must report failure and leave all six Pool label
+copies unchanged. The first member must have the seal. The shim rejects
+only the exact second member's seal write. Neither that member nor the
+third may have a seal. This case checks the failed handoff, not whether
+all devices honor a successful flush after power loss.
+
 ## Clean mounted export with one member absent
 
 Use `--member-loss` in the same private namespace. The runner explicitly

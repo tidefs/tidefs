@@ -3916,10 +3916,6 @@ pub struct Pool {
     mounted_export_record: Option<(u64, u64)>,
     #[cfg(target_os = "linux")]
     mounted_export_guarded_claim: std::sync::Mutex<Option<fs::File>>,
-    #[cfg(target_os = "linux")]
-    mounted_export_ec_sealed: bool,
-    #[cfg(target_os = "linux")]
-    mounted_export_guarded_retired: AtomicBool,
     offline_rebake: bool,
     ingest_startup_inspection: bool,
     /// Whether one explicit missing-member rebuild may arm raw mutation.
@@ -5626,13 +5622,11 @@ impl Pool {
         if guarded.is_some() {
             // No provider can borrow a guarded claim. Close its Store
             // gate before releasing the record to the label publisher.
-            self.raw_store_mutation_allowed.close_for_mounted_label_export(self.mounted_export_ec_sealed)
-                .map_err(std::io::Error::other)?;
-            self.mounted_export_guarded_retired.store(true, Ordering::Release);
+            self.raw_store_mutation_allowed.drain_serving()?;
             drop(guarded.take());
             return Ok(());
         }
-        self.raw_store_mutation_allowed.retire_unspent_host(self.mounted_export_ec_sealed)
+        self.raw_store_mutation_allowed.retire_unspent_host()
     }
 
     #[cfg(any(test, feature = "host-claim-fixture"))]
@@ -6057,8 +6051,7 @@ impl Pool {
         { return Err(invalid()); }
         rustix::fs::flock(record, rustix::fs::FlockOperation::NonBlockingLockExclusive)
             .map_err(|source| io(source.into()))?;
-        self.raw_store_mutation_allowed.close_for_mounted_label_export(self.mounted_export_ec_sealed
-            || self.mounted_export_guarded_retired.load(Ordering::Acquire))?;
+        self.raw_store_mutation_allowed.close_for_mounted_label_export()?;
         let mut members = self.devices.iter().zip(&self.config.devices).zip(&self.device_label_indices)
             .map(|((device, config), &index)| {
                 let (file, size) = retained_byte_member(device)?;
@@ -6264,10 +6257,6 @@ impl Pool {
             mounted_export_record: None,
             #[cfg(target_os = "linux")]
             mounted_export_guarded_claim: std::sync::Mutex::new(None),
-            #[cfg(target_os = "linux")]
-            mounted_export_ec_sealed: false,
-            #[cfg(target_os = "linux")]
-            mounted_export_guarded_retired: AtomicBool::new(false),
             offline_rebake: false,
             ingest_startup_inspection: false,
             missing_member_rebuild_only: false,
@@ -7280,10 +7269,6 @@ impl Pool {
             mounted_export_record: None,
             #[cfg(target_os = "linux")]
             mounted_export_guarded_claim: std::sync::Mutex::new(None),
-            #[cfg(target_os = "linux")]
-            mounted_export_ec_sealed: false,
-            #[cfg(target_os = "linux")]
-            mounted_export_guarded_retired: AtomicBool::new(false),
             offline_rebake: mode == PoolOpenMode::OfflineRebake,
             ingest_startup_inspection: mode == PoolOpenMode::IngestStartupInspection,
             missing_member_rebuild_only: mode == PoolOpenMode::MissingMemberRebuild,
@@ -7447,7 +7432,9 @@ impl Pool {
     /// advance the durable reservation before issuing a canonical decision.
     pub fn seal_drained_ec_export(&mut self) -> Result<()> {
         let key = Self::canonical_root_key();
-        if self.read_only || !self.has_export_ec_roster()
+        if self.read_only { return Ok(()); }
+        self.ensure_writable_owner("seal drained erasure export")?;
+        if !self.has_export_ec_roster()
             || !self.has_complete_raw_canonical_roster(IoClass::Data, key, self.class_map.get(IoClass::Data))
         {
             return Ok(());
@@ -7455,15 +7442,12 @@ impl Pool {
         self.validate_receipt_generation_high_water()?;
         let Some((_, receipt)) = self.get_with_current_receipt(IoClass::Data, key)? else { return Ok(()); };
         let evidence = self.ec_export_evidence(digest32(&receipt.encode()?));
-        // Terminal cut: even a stale same-process owner cannot spend unused
-        // generations in this reservation after the first witness is issued.
-        self.raw_store_mutation_allowed.fence_transition();
-        for member in &self.devices {
-            member.store().seal_ec_export(&evidence)?;
-        }
-        #[cfg(target_os = "linux")]
-        { self.mounted_export_ec_sealed = true; }
-        Ok(())
+        let [first, second, third] = self.devices.as_slice() else {
+            return Err(StoreError::InvalidOptions { reason: "incomplete erasure export roster" });
+        };
+        self.raw_store_mutation_allowed.seal_ec_export(
+            [first.store(), second.store(), third.store()], &evidence,
+        )
     }
 
     fn admit_degraded_ec_export(&mut self) -> Result<()> {
@@ -34108,6 +34092,59 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(all(target_os = "linux", feature = "distributed-repair"))]
+    #[test]
+    fn raw_erasure_terminal_drain_excludes_stale_pool_and_store_handles() {
+        for fault in [None, Some(0_usize), Some(1), Some(2)] {
+            let dir = tempfile::tempdir().unwrap();
+            let config = PoolConfig {
+                name: "raw-erasure-drain".into(),
+                root_path: dir.path().join("metadata"),
+                devices: (0..3)
+                    .map(|i| regular_file_device_config(dir.path().join(format!("member-{i}.img"))))
+                    .collect(),
+            };
+            let options = StoreOptions::default();
+            let properties = PoolProperties {
+                redundancy_policy: PoolRedundancyPolicy::erasure(2, 1), ..Default::default()
+            };
+            let mut writer = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+            let root = Pool::canonical_root_key();
+            let bytes = [0x73; 4097];
+            let (_, receipt) = writer.put_with_receipt(IoClass::Data, root, &bytes).unwrap();
+            writer.sync_all().unwrap();
+            let evidence = writer.ec_export_evidence(digest32(&receipt.encode().unwrap()));
+            let gate = Arc::clone(&writer.raw_store_mutation_allowed);
+            let [a, b, c] = std::array::from_fn(|i| writer.devices[i].store());
+            if let Some(i) = fault {
+                let stop = [a, b, c][i].test_export_stop();
+                let file = std::fs::OpenOptions::new().write(true).open(&config.devices[i].path).unwrap();
+                file.write_all_at(&[0x5c], stop).unwrap();
+                file.sync_data().unwrap();
+                assert!(gate.seal_ec_export([a, b, c], &evidence).is_err());
+                file.write_all_at(&[0], stop).unwrap();
+                file.sync_data().unwrap();
+            } else {
+                gate.seal_ec_export([a, b, c], &evidence).unwrap();
+            }
+            for (i, member) in [a, b, c].into_iter().enumerate() {
+                assert_eq!(member.verify_ec_export(&evidence).is_ok(), i < fault.unwrap_or(3));
+            }
+            assert!(gate.seal_ec_export([a, b, c], &evidence).is_err());
+            assert!(writer.mutation_requires_reopen());
+            assert!(writer.seal_drained_ec_export().is_err());
+            let stale = ObjectKey::from_name(b"late erasure write");
+            assert!(writer.put(IoClass::Data, stale, b"late").is_err());
+            assert!(writer.raw_primary_store_mut().put(stale, b"late").is_err());
+            assert_eq!(gate.close_for_mounted_label_export().is_ok(), fault.is_none());
+            assert!(gate.close_for_mounted_label_export().is_err());
+            drop(writer);
+            let cold = Pool::open_read_only_existing(config, properties, &options).unwrap();
+            assert_eq!(cold.get_with_current_receipt(IoClass::Data, root).unwrap().unwrap().0.as_slice(), bytes);
+            assert!(cold.get(IoClass::Data, stale).unwrap().is_none());
+        }
     }
 
     #[cfg(target_os = "linux")]

@@ -8,6 +8,36 @@ reduce the durability contract or change deployed Pools.
 
 ## Succession design and acceptance
 
+### Pass the drained writer to label export
+
+The shared raw mutation gate in `33c4e0a006` checks guarded writes as
+well as posted work. On `3c6ef5c5b4` and `236faacc28`, a healthy raw
+2+1 filesystem therefore fails its first mounted export. The Pool fences
+ordinary writes before sealing the three members. Store then refuses the
+seal itself. Delaying the fence until after the writes would let a stale
+holder change a member whose clean-export record was already durable.
+Letting a caller bypass the fence with a flag could certify an earlier
+failed write as clean.
+
+The raw gate owns the handoff. Acquire the exact idle writer once and
+close ordinary admission before writing anything. Permit only the three
+existing records on the retained members of that same Pool. Check the
+frontier, sync and read back each one. The last success leaves a drained
+writer; a failed write or a lost grant requires a new import. Neither
+can resume ordinary work. Retiring a guarded claim also leaves a drained
+writer. The label publisher consumes that state once, after proving
+exclusive custody of the import record. A registered provider still has
+to retire its separate claim. No new on-disk state, path reopen, worker
+queue or per-I/O allocation is needed.
+
+The full check is a mounted 2+1 export and cold reopen, including
+an open unlink and last close. Refuse export after a partial witness
+write. Check all label copies, a stale holder, a busy writer and an
+independent maintenance failure. Keep degraded reads tied to the exact
+old admission rules. A failed drain, a mislabeled member or a stale write
+rejects the change, regardless of throughput. The three media barriers
+remain in the user's export time; a slower member still delays export.
+
 ### Recover open unlinks from the selected filesystem
 
 With `10e8175eec` (package built at `fd82bb5a49`), 72 removals in twelve

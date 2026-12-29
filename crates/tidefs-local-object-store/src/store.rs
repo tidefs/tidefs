@@ -634,6 +634,49 @@ fn a_read_only_observation_excludes_even_guarded_store_writes() {
     gate.release(PhysicalDuty::Selector);
 }
 
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn terminal_drain_does_not_consume_a_live_duty_or_recover_a_failure() {
+    for duty in [PhysicalDuty::Selector, PhysicalDuty::Observe, PhysicalDuty::Repack,
+        PhysicalDuty::Repair, PhysicalDuty::Retain]
+    {
+        let gate = RawMutationGate::new(true);
+        assert!(gate.acquire(duty));
+        assert!(gate.start_seal().is_err());
+        assert!(gate.drain_serving().is_err());
+        assert!(gate.close_for_mounted_label_export().is_err());
+        assert!(gate.owns(duty));
+        gate.fence_transition();
+        gate.release(duty);
+        gate.set_receipt_allowed(true);
+        assert!(gate.start_seal().is_err());
+        assert!(gate.drain_serving().is_err());
+        assert!(gate.close_for_mounted_label_export().is_err());
+    }
+    for lost in [false, true] {
+        let gate = RawMutationGate::new(true);
+        gate.start_seal().unwrap();
+        assert!(!gate.allows_mutation() && gate.transition_requires_reopen());
+        assert!(!gate.begin_observation() && !gate.begin_host_selection());
+        assert!(gate.start_seal().is_err() && gate.drain_serving().is_err());
+        assert!(gate.close_for_mounted_label_export().is_err());
+        if lost {
+            gate.fence_transition();
+            assert!(gate.finish_seal().is_err());
+            assert!(gate.drain_serving().is_err());
+        } else {
+            gate.finish_seal().unwrap();
+            assert!(!gate.allows_mutation() && gate.transition_requires_reopen());
+            assert!(gate.finish_seal().is_err());
+            gate.drain_serving().unwrap();
+            gate.close_for_mounted_label_export().unwrap();
+        }
+        assert!(gate.start_seal().is_err());
+        assert!(gate.close_for_mounted_label_export().is_err());
+        assert!(!gate.allows_mutation());
+    }
+}
+
 impl RawMutationGate {
     const RECEIPT_ALLOWED: u8 = 1;
     const TRANSITION_FENCED: u8 = 2;
@@ -649,15 +692,81 @@ impl RawMutationGate {
             #[cfg(target_os = "linux")] OnceLock::new())
     }
 
+    // Terminal patterns never grant a new member duty. Keep a clean
+    // handoff distinct from a fault, even if a stale worker fences it.
+    // During sealing there is no individual duty that can release this
+    // composite hold. Losing the writer before completion stays terminal.
+    const DRAINED: u8 = 128;
+    const SEALING: u8 = Self::DRAINED | Self::OCCUPIED;
+
+    fn start_seal(&self) -> Result<()> {
+        self.0.compare_exchange(Self::RECEIPT_ALLOWED, Self::SEALING, Ordering::AcqRel, Ordering::Acquire)
+            .map(|_| ()).map_err(|_| StoreError::InvalidOptions {
+                reason: "erasure export requires the idle raw writer",
+            })
+    }
+
+    fn finish_seal(&self) -> Result<()> {
+        self.0.compare_exchange(Self::SEALING, Self::DRAINED, Ordering::AcqRel, Ordering::Acquire)
+            .map(|_| ()).map_err(|_| StoreError::InvalidOptions {
+                reason: "erasure export lost its terminal writer",
+            })
+    }
+
+    /// The Pool has proved the complete ordered roster and selected root.
+    /// No grant escapes this call. Only these three writes can use it.
+    pub(crate) fn seal_ec_export(&self, members: [&LocalObjectStore; 3], evidence: &[u8; 80]) -> Result<()> {
+        self.start_seal()?;
+        let result = (|| {
+            for (i, &member) in members.iter().enumerate() {
+                if members[..i].iter().any(|&prior| std::ptr::eq(member, prior))
+                    || member.raw_read_pins_active()
+                    || !member.pool_raw_mutation_allowed.as_deref().is_some_and(|gate| std::ptr::eq(gate, self))
+                {
+                    return Err(StoreError::InvalidOptions { reason: "erasure export lost its drained member" });
+                }
+                member.ensure_member_writable("seal erasure export")?;
+            }
+            for member in members {
+                let bytes = member.ec_export_wire(evidence)?;
+                if self.0.load(Ordering::Acquire) != Self::SEALING {
+                    return Err(StoreError::InvalidOptions { reason: "erasure export lost its terminal writer" });
+                }
+                member.current_file.write_all_at(&bytes, LocalObjectStore::EC_EXPORT_OFFSET)
+                    .map_err(|source| io_error("write erasure export witness", &member.root, source))?;
+                member.current_file.sync_data()
+                    .map_err(|source| io_error("sync erasure export witness", &member.root, source))?;
+                member.verify_ec_export(evidence)?;
+            }
+            self.finish_seal()
+        })();
+        if result.is_err() { self.fence_transition(); }
+        result
+    }
+
+    // A provider can retire independently of the gate. The import
+    // record still excludes label transfer until that provider is gone.
+    // A guarded claim or unused service slot instead drains here, before
+    // dropping the lock. A prior erasure seal already did that work.
     #[cfg(target_os = "linux")]
-    pub(crate) fn close_for_mounted_label_export(&self, already_drained: bool) -> Result<()> {
+    fn handoff(&self, next: u8) -> Result<()> {
         self.0.fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
-            (state & (Self::OCCUPIED | Self::TRANSITION_FENCED) == 0
-                || already_drained && state & !Self::RECEIPT_ALLOWED == Self::TRANSITION_FENCED)
-                .then_some(Self::TRANSITION_FENCED)
+            matches!(state, 0 | Self::RECEIPT_ALLOWED | Self::DRAINED).then_some(next)
         }).map(|_| ()).map_err(|_| StoreError::InvalidOptions {
             reason: "unfinished raw member duty at mounted label export",
         })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn drain_serving(&self) -> std::io::Result<()> {
+        self.handoff(Self::DRAINED).map_err(std::io::Error::other)
+    }
+
+    /// The caller holds the exclusive record lock. Consume even a clean
+    /// handoff before the first label write; no retry on this import.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn close_for_mounted_label_export(&self) -> Result<()> {
+        self.handoff(Self::TRANSITION_FENCED)
     }
 
     #[cfg(target_os = "linux")]
@@ -671,18 +780,11 @@ impl RawMutationGate {
     /// Called only after carrier and admin admission have closed. A spent
     /// slot cannot retire by this path, even if its registration failed.
     #[cfg(target_os = "linux")]
-    pub(crate) fn retire_unspent_host(&self, sealed_ec_export: bool) -> std::io::Result<()> {
+    pub(crate) fn retire_unspent_host(&self) -> std::io::Result<()> {
         let Some(slot) = self.2.get() else { return Ok(()); };
         let mut slot = slot.lock().map_err(|_| std::io::Error::other("member service claim poisoned"))?;
         if slot.is_none() { return Err(std::io::Error::other("member service claim was already spent")); }
-        if sealed_ec_export {
-            self.close_for_mounted_label_export(true).map_err(std::io::Error::other)?;
-            drop(slot.take());
-            return Ok(());
-        }
-        self.0.fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
-            (state & (Self::OCCUPIED | Self::TRANSITION_FENCED) == 0).then_some(state & !Self::RECEIPT_ALLOWED)
-        }).map_err(|_| std::io::Error::other("member claim cannot retire with an unfinished raw transition"))?;
+        self.drain_serving()?;
         drop(slot.take());
         Ok(())
     }
@@ -801,7 +903,7 @@ impl RawMutationGate {
     pub(crate) fn finish_host_selection(&self) { self.release(PhysicalDuty::Selector); }
 
     pub(crate) fn transition_requires_reopen(&self) -> bool {
-        self.0.load(Ordering::Acquire) & Self::TRANSITION_FENCED != 0
+        self.0.load(Ordering::Acquire) & (Self::TRANSITION_FENCED | Self::DRAINED) != 0
     }
 
     pub(crate) fn fence_transition(&self) {
@@ -10148,6 +10250,9 @@ impl LocalObjectStore {
             && Self::EC_EXPORT_OFFSET + Self::EC_EXPORT_LEN as u64 <= DESTROY_INTENT_OFFSET
     );
 
+    #[cfg(all(test, target_os = "linux", feature = "distributed-repair"))]
+    pub(crate) fn test_export_stop(&self) -> u64 { self.current_offset }
+
     fn ec_export_wire(&self, evidence: &[u8; 80]) -> Result<[u8; Self::EC_EXPORT_LEN]> {
         let () = Self::EC_EXPORT_FITS_HEADER;
         let invalid = || StoreError::InvalidOptions {
@@ -10197,16 +10302,6 @@ impl LocalObjectStore {
             });
         }
         Ok(())
-    }
-
-    pub(crate) fn seal_ec_export(&self, evidence: &[u8; 80]) -> Result<()> {
-        self.ensure_writable("seal erasure export")?;
-        let bytes = self.ec_export_wire(evidence)?;
-        self.current_file.write_all_at(&bytes, Self::EC_EXPORT_OFFSET)
-            .map_err(|source| io_error("write erasure export witness", &self.root, source))?;
-        self.current_file.sync_data()
-            .map_err(|source| io_error("sync erasure export witness", &self.root, source))?;
-        self.verify_ec_export(evidence)
     }
 
     /// Exact current bytes and their selected parent. A zero parent is
@@ -15953,7 +16048,7 @@ impl LocalObjectStore {
         Ok(())
     }
 
-    fn ensure_writable(&self, operation: &'static str) -> Result<()> {
+    fn ensure_member_writable(&self, operation: &'static str) -> Result<()> {
         if self.read_only {
             return Err(StoreError::ReadOnly { operation });
         }
@@ -15962,6 +16057,11 @@ impl LocalObjectStore {
                 reason: "raw span transition requires reopening the Pool member",
             });
         }
+        Ok(())
+    }
+
+    fn ensure_writable(&self, operation: &'static str) -> Result<()> {
+        self.ensure_member_writable(operation)?;
         if let Some(gate) = &self.pool_raw_mutation_allowed {
             if gate.transition_requires_reopen() {
                 return Err(StoreError::InvalidOptions { reason: "parked raw write requires reopening the Pool member" });

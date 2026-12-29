@@ -15,7 +15,7 @@ import tempfile
 import time
 
 
-def run(cli, row, control, profile, cold, loss, older_writer):
+def run(cli, row, control, profile, cold, loss, older_writer, failed_export):
     point = row / 'mount'
     point.mkdir()
     name = 'qaecbody' + secrets.token_hex(4)
@@ -39,11 +39,14 @@ def run(cli, row, control, profile, cold, loss, older_writer):
 
     def start(phase, ro=False, refuse=False, absent=(), binary=cli, rebuild=False):
         nonlocal owner
+        child_env = env
+        if phase == 'seed' and failed_export:
+            child_env = dict(env, LD_PRELOAD=str(failed_export), TIDEFS_WITNESS_DEVICE=members[1])
         with (row / f'{phase}.log').open('xb') as log:
             owner = sp.Popen([binary, 'pool', 'import', name, '--foreground', '--mountpoint', point,
                               '--options', 'noatime', '--coherency', profile, *(['--read-only'] if ro else []),
                               *(['--rebuild-only'] if rebuild else []),
-                              '--devices', *(m for i, m in enumerate(members) if i not in absent)], env=env, stdin=sp.DEVNULL,
+                              '--devices', *(m for i, m in enumerate(members) if i not in absent)], env=child_env, stdin=sp.DEVNULL,
                              stdout=log, stderr=sp.STDOUT)
         until = time.monotonic() + 30
         while time.monotonic() < until:
@@ -68,6 +71,33 @@ def run(cli, row, control, profile, cold, loss, older_writer):
         ctl('export', name, binary=binary)
         assert owner.wait(timeout=30) == 0
         owner = None
+
+    def fail_second_witness():
+        nonlocal owner
+        def observations():
+            labels, seals = [], []
+            for member in members:
+                with open(member, 'rb', buffering=0) as f:
+                    size = f.seek(0, os.SEEK_END)
+                    for at in (0, size - (256 << 10)):
+                        label = os.pread(f.fileno(), 256 << 10, at)
+                        assert len(label) == 256 << 10
+                        labels.append(label)
+                    seals.append(os.pread(f.fileno(), 96, 274432 - 1024))
+            return labels, seals
+
+        labels, old = observations()
+        assert old == [bytes(96)] * 3
+        reply = sp.run([cli, 'pool', 'export', name], env=env, capture_output=True, timeout=30)
+        assert reply.returncode == 1 and b'write erasure export witness' in reply.stderr, reply
+        assert b'label export withheld' in reply.stderr and owner.wait(timeout=30) != 0, reply
+        owner = None
+        assert not mounted()
+        assert (row / 'seed.log').read_text().count('QA_EC_SECOND_WITNESS_EIO') == 1
+        after, sealed = observations()
+        assert sealed[0][:8] == b'TFSECEX1' and sealed[1:] == old[1:]
+        assert labels == after, 'label changed despite partial erasure export'
+        print('PARTIAL-EXPORT-REFUSED-ALL-SIX-LABELS-UNCHANGED', flush=True)
 
     def exact(error=None):
         fd = os.open(point / 'witness', os.O_RDONLY | os.O_DIRECT)
@@ -318,6 +348,9 @@ def run(cli, row, control, profile, cold, loss, older_writer):
             os.fsync(fd)
         finally:
             os.close(fd)
+        if failed_export:
+            fail_second_witness()
+            return
         stop()
         (first, trailer), (second, _) = shard_record(2048), shard_record((64 << 10) + 2048)
         assert first[0] != second[0], (first, second)
@@ -385,9 +418,13 @@ def main():
     parser.add_argument('--cold', action='store_true', help='damage the body before read-only import')
     parser.add_argument('--member-loss', action='store_true', help='omit members on cold read-only import')
     parser.add_argument('--older-writer', type=lambda path: Path(path).resolve(strict=True))
+    parser.add_argument('--fail-export', type=lambda path: Path(path).resolve(strict=True),
+                        help='fail the second clean-export write with the local witness shim')
     args = parser.parse_args()
+    if args.fail_export and (args.control or args.cold or args.member_loss or args.older_writer):
+        parser.error('run the failed export on its own fresh roster')
     with tempfile.TemporaryDirectory(prefix='mounted-ec-body-', dir=args.work) as temp:
-        run(args.cli.resolve(strict=True), Path(temp), args.control, args.profile, args.cold, args.member_loss, args.older_writer)
+        run(args.cli.resolve(strict=True), Path(temp), args.control, args.profile, args.cold, args.member_loss, args.older_writer, args.fail_export)
 
 
 if __name__ == '__main__':
