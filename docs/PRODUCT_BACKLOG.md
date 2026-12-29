@@ -52316,6 +52316,15 @@ recovery and reuse on the ordinary local mounted path. Leave rename
 acknowledgement and replay, mapped placement and orphan recovery, the
 manifest index and transcript encoders, and native storage unchanged.
 
+**Taken — snajpagent, derive open-unlink recovery from the selected rows.**
+On the ordinary local serial raw singleton, a selected filesystem already
+records every retained zero-link inode. Use those rows for mounted unlink,
+empty directory removal and replacement of a held target without a second
+orphan log publication. Check owner loss, refusal, read-only inspection,
+last release, retained receipts and physical reuse. Preserve strict close,
+root verification and existing-marker errors. This does not cover mapped
+placement, native replay, mirror publication or a new rename log.
+
 After the intent selector cutover, `4dda25e34d` on VM 104 passed the
 second-pass `O_TRUNC` without replacing the inode. The rest of the mixed
 Writeback gate failed: first fill 253,231,104 bytes (required 257,687,552),
