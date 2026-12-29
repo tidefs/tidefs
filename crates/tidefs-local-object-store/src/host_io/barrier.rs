@@ -22,7 +22,6 @@ const CHECKPOINT_PREPARE: u32 = 1 << 31;
 const CHECKPOINT_SELECT: u32 = 1 << 30;
 const CHECKPOINT_FLAGS: u32 = CHECKPOINT_PREPARE | CHECKPOINT_SELECT;
 const SELECT_FULL: u32 = 1 << 29;
-const DERIVATIVE_APPEND: u32 = 1 << 28;
 // Previously invalid in both directions. Old peers reject this shape before
 // mutation. No existing request changes its flush or refusal semantics.
 const FULL_HANDOFF_V1: u32 = CHECKPOINT_FLAGS;
@@ -53,15 +52,6 @@ impl Barrier {
     pub(crate) fn full_handoff(choices: [u64; 3], selected: &[u8], pending: Row<'_>, at: u64, span: &[Row<'_>; 2]) -> io::Result<Self> {
         Self::build(&[(choices[0], selected), (choices[1], selected), (choices[2], selected),
             pending, (at, &[0; RECORD_HEADER_LEN])], &[], span, FULL_HANDOFF_V1)
-    }
-
-    /// One actual append with no selector writes. The first carries the
-    /// marker; its separately posted mate needs full sync.
-    pub(crate) fn derivative(choices: [u64; 3], selected: &[u8], at: u64,
-        span: &[Row<'_>; 2], full: bool) -> io::Result<Self> {
-        Self::build(&[(choices[0], selected), (choices[1], selected), (choices[2], selected),
-            (at, &[0; RECORD_HEADER_LEN])], &[], span,
-            CHECKPOINT_PREPARE | DERIVATIVE_APPEND | if full { SELECT_FULL } else { 0 })
     }
 
     fn build(before: &[Row<'_>], writes: &[Row<'_>], after: &[Row<'_>], mode: u32) -> io::Result<Self> {
@@ -141,18 +131,16 @@ pub(super) fn execute(file: &File, limit: u64, plan: &Image, body: Option<Row<'_
     let mut next = HEADER;
     let mut mode = 0;
     let mut full = false;
-    let mut derivative = false;
     for (index, (row, field)) in rows.iter_mut().zip(plan[..HEADER].chunks_exact(ROW)).enumerate() {
         let offset = u64::from_le_bytes(field[..8].try_into().unwrap());
         let encoded = u32::from_le_bytes(field[8..].try_into().unwrap());
         let len = if index == BEFORE {
             mode = encoded & CHECKPOINT_FLAGS;
             full = encoded & SELECT_FULL != 0;
-            derivative = encoded & DERIVATIVE_APPEND != 0;
-            if derivative && mode != CHECKPOINT_PREPARE || full && !derivative && mode != CHECKPOINT_SELECT {
+            if full && mode != CHECKPOINT_SELECT {
                 return Err(invalid("invalid sync mode"));
             }
-            encoded & !(CHECKPOINT_FLAGS | SELECT_FULL | DERIVATIVE_APPEND)
+            encoded & !(CHECKPOINT_FLAGS | SELECT_FULL)
         } else { encoded } as usize;
         if len > plan.len() - next || len == 0 && offset != 0
             || offset.checked_add(len as u64).is_none_or(|end| end > limit)
@@ -169,26 +157,6 @@ pub(super) fn execute(file: &File, limit: u64, plan: &Image, body: Option<Row<'_
     { return Err(invalid("malformed seal")); }
     let (prior, remaining) = rows.split_at(BEFORE);
     let (writes, after) = remaining.split_at(WRITES);
-    if derivative {
-        let (at, bytes) = body.ok_or_else(|| invalid("missing derivative frame"))?;
-        let zero = [0; RECORD_HEADER_LEN];
-        let Some(frame) = bytes.strip_suffix(zero.as_slice()) else { return Err(invalid("missing derivative stop")); };
-        if writes.iter().any(|row| !row.1.is_empty()) || !prior[4].1.is_empty()
-            || prior[3] != (at, zero.as_slice()) || at.checked_add(bytes.len() as u64).is_none_or(|end| end > limit)
-            || prior[..3].iter().any(|row| row.1 != prior[0].1) || after[0].1 != after[1].1
-            || !crate::store::LocalObjectStore::host_derivative_frame_wire(
-                [prior[0].0, prior[1].0, prior[2].0], prior[0].1.len(),
-                [after[0].0, after[1].0], after[0].1.len(), at, frame, full,
-            )
-        { return Err(invalid("malformed derivative append")); }
-        for &row in prior.iter().chain(after) { compare(file, row, work)?; }
-        if write(file, bytes, at, work)? != bytes.len() { return Err(io::ErrorKind::WriteZero.into()); }
-        compare(file, (at + frame.len() as u64, zero.as_slice()), work)?;
-        sync(file, full, work)?;
-        compare(file, (at, bytes), work)?;
-        for &row in prior[..3].iter().chain(after) { compare(file, row, work)?; }
-        return Ok(());
-    }
     if mode == FULL_HANDOFF_V1 {
         let (at, bytes) = body.ok_or_else(|| invalid("missing handoff frame"))?;
         let (start, pending) = prior[3];

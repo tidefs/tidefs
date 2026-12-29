@@ -19,8 +19,8 @@ import time
 stage, phase, mount, owner, pool, ctl, provider, work = sys.argv[1:]
 root = Path(mount)
 assert phase == 'observe-cleanup' or root.is_mount()
-orphan_tail = stage in {'hold-rename-marker-error', 'hold-rename-receipt-cut'}
-rename = orphan_tail or stage in {'hold-rename', 'hold-rename-cut'}
+selected_rename = stage in {'hold-rename-selected-error', 'hold-rename-selected-cut'}
+rename = selected_rename or stage in {'hold-rename', 'hold-rename-cut'}
 create = stage in {'hold-create', 'hold-create-cut', 'hold-create-error'}
 stamp = stage in {'hold-stamp', 'hold-stamp-cut', 'hold-stamp-error'}
 failed = stage in {'hold-error', 'hold-create-error', 'hold-stamp-error'}
@@ -29,8 +29,8 @@ batch = stage.startswith('hold-batch-')
 order = stage.startswith('hold-order-')
 assert order or batch or rename or create or stamp or stage in {'hold-close', 'hold-error', 'hold-sync', 'hold-preseal', 'hold-mixed', 'sync-cut'}
 selecting = rename or create or stamp or stage in {'hold-sync', 'sync-cut', 'hold-preseal'}
-cut = orphan_tail or stage in {'sync-cut', 'hold-rename-cut', 'hold-create-cut', 'hold-stamp-cut'}
-mixed = orphan_tail or stage == 'hold-mixed'
+cut = selected_rename or stage in {'sync-cut', 'hold-rename-cut', 'hold-create-cut', 'hold-stamp-cut'}
+mixed = selected_rename or stage == 'hold-mixed'
 arrived = Path(work) / 'arrived'
 release = Path(work) / 'release'
 marker = b's8-raw-member-fail-this-one-append-only'
@@ -49,8 +49,8 @@ if stage == 'hold-batch-bitmap':
 updates = {'older': data('first', marker), 'younger': data('second')}
 if rename:
     seed['victim'] = data('surviving open victim')
-    if orphan_tail:
-        seed['tail-read'] = data('never observed before the orphan write')
+    if selected_rename:
+        seed['tail-read'] = data('never observed before selection')
 source = root / ('left/older' if rename else 'older')
 destination = root / 'right' / 'victim'
 
@@ -179,9 +179,18 @@ def selected_root(raw, choice, root_at, receipt_at):
     return root_bytes
 
 
-def tail_witness(before, victim_id):
+def reject_orphan_records(raw):
+    marker = name_key(b'tidefs.local-filesystem.v1.orphan-index')
+    forbidden = {marker, receipt_key(marker)}
+    at = 0
+    while (at := raw.find(b'VLOSREC1', at)) >= 0:
+        if raw[at+10:at+15] == b'\x01\x00\x60\x00\x00':
+            assert raw[at+56:at+88] not in forbidden, f'unexpected orphan append at {at}'
+        at += 8
+
+
+def selection_witness(before):
     proof = fields('service.log', 'selected')
-    fault = fields('service.log', 'provider-receipt' if stage.endswith('receipt-cut') else 'provider-marker')
     with member.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as raw:
         a, b, w = choices(f.fileno())
         assert len(a) == 216 and a == b == w and a != before and number(a, 8) == proof['birth']
@@ -189,16 +198,8 @@ def tail_witness(before, victim_id):
         receipt, _, end = frame(raw, proof['receipt'])
         assert receipt[15] == 2 and number(receipt, 48) == number(before, 8) and end == proof['end']
         selected_root(raw, a, proof['root'], proof['receipt'])
-        marker_key = name_key(b'tidefs.local-filesystem.v1.orphan-index')
-        if stage.endswith('receipt-cut'):
-            # The derivative marker exists as a real record but its paired
-            # receipt has not written a single byte. It is not authority.
-            assert fields('service.log', 'provider-marker-synced')['offset'] == end
-            h, body, end = frame(raw, end)
-            assert h[56:88] == marker_key and len(body) == 52 and number(body, 0, 4) == 1
-            assert number(body, 12) == victim_id and number(h, 16) == proof['birth'] + 1
-        assert end == fault['offset'] and raw[end:end + 96] == bytes(96)
-        assert fault['birth'] == proof['birth'] + (2 if stage.endswith('receipt-cut') else 1)
+        assert raw[end:end + 96] == bytes(96)
+        reject_orphan_records(raw)
     return a, proof
 
 
@@ -210,6 +211,7 @@ def cold_cleanup_witness(state):
     assert note.count('orphan-cleanup: reconciled 1 orphans (1 state inodes, 0 dir entries, ') == 1, note
     with member.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as raw:
         a, b, w = choices(f.fileno())
+        reject_orphan_records(raw)
         prior = bytes.fromhex(state['choice'])
         assert a == b == w and number(a, 0) == number(prior, 0) + 1 and number(a, 8) > number(prior, 8)
         wanted = {name_key(root_key_name), receipt_key(name_key(root_key_name))}
@@ -292,7 +294,7 @@ def check_recovery():
     if rename:
         expected['victim'] = expected.pop('older')
         children = {root / 'left', root / 'right', root / 'cold', root / 'younger'}
-        if orphan_tail:
+        if selected_rename:
             children.add(root / 'tail-read')
         assert set(root.iterdir()) == children
         assert list((root / 'left').iterdir()) == []
@@ -320,25 +322,22 @@ def hold():
         victim = os.open(destination, os.O_RDONLY)
         old_identity, new_identity = os.fstat(victim).st_ino, os.fstat(older).st_ino
         assert old_identity != new_identity
-        if orphan_tail:
+        if selected_rename:
             assert os.fstat(victim).st_nlink == 1 and os.pread(victim, page, 0) == seed['victim']
     younger = os.open(root / 'younger', os.O_RDWR)
     read_flags = os.O_RDONLY | (os.O_DIRECT if mixed else 0)
     observer = os.open(root / 'younger', read_flags)
     cold = os.open(root / 'cold', read_flags)
     before = status()
-    if orphan_tail:
+    if selected_rename:
         tail_read = os.open(root / 'tail-read', read_flags)
         tio5()
     if stamp:
         prior = os.fstat(older)
         (Path(work) / 'prior-times').write_text(json.dumps([prior.st_atime_ns, prior.st_mtime_ns]))
     assert os.pwrite(older, updates['older'], 0) == 4096
-    if orphan_tail:
-        key = name_key(b'tidefs.local-filesystem.v1.orphan-index')
-        spec = Path(work) / 'rename.keys.new'
-        spec.write_bytes(key + receipt_key(key))
-        spec.rename(Path(work) / 'rename.keys')
+    if selected_rename:
+        (Path(work) / 'rename.arm').touch(exist_ok=False)
     successor_sync = None
     with futures.ThreadPoolExecutor(max_workers=3) as clients:
         if create:
@@ -357,7 +356,7 @@ def hold():
             during = status()
             assert during['selecting'] == selecting, during
             assert during['lanes']['barrier']['held'] == 1, during
-            if orphan_tail or create or stamp:
+            if selected_rename or create or stamp:
                 with member.open('rb') as raw:
                     a, b, w = choices(raw.fileno())
                 assert len(a) == 216 and a == b and a != w and number(w, 0) == number(a, 0) + 1
@@ -424,14 +423,14 @@ def hold():
                     print(json.dumps(dict(stage=stage, sealed=now)), flush=True)
         finally:
             release.touch(exist_ok=False)
-        if orphan_tail:
-            tail_gate = Path(work) / 'rename-tail-arrived'
-            tail_release = Path(work) / 'rename-tail-release'
+        if selected_rename:
+            selected_gate = Path(work) / 'rename-selected-arrived'
+            selected_release = Path(work) / 'rename-selected-release'
             deadline = time.monotonic() + 6
-            while not tail_gate.exists():
-                assert not blocked.done() and time.monotonic() < deadline, 'provider did not reach the exact orphan write'
+            while not selected_gate.exists():
+                assert not blocked.done() and time.monotonic() < deadline, 'provider did not sync the selected replacement'
                 time.sleep(.005)
-            assert not blocked.done() and not tail_release.exists()
+            assert not blocked.done() and not selected_release.exists()
             # A new direct read must reach the member while the original
             # rename still owns its ticket and protected completion port.
             held = status()
@@ -439,20 +438,20 @@ def hold():
             assert clients.submit(direct_read, tail_read, page, 0).result(timeout=3) == seed['tail-read']
             done = status()
             assert done['lanes']['read']['member_terminal'] > held['lanes']['read']['member_terminal']
-            assert done['lanes']['barrier']['held'] == 1 and not blocked.done() and not tail_release.exists()
-            choice, proof = tail_witness(predecessor, old_identity)
+            assert done['lanes']['barrier']['held'] == 1 and not blocked.done() and not selected_release.exists()
+            choice, proof = selection_witness(predecessor)
             assert choice == w, 'a different root got selected after the provider gate'
             evidence = dict(victim=old_identity, source=new_identity, choice=choice.hex(), **proof)
             (Path(work) / 'rename-cut.json').write_text(json.dumps(evidence))
-            if stage.endswith('receipt-cut'):
+            if stage.endswith('selected-cut'):
                 signal.pidfd_send_signal(owner_fd, signal.SIGKILL)
                 rejected(blocked, {errno.ECONNABORTED, errno.ENOTCONN})
-                assert not tail_release.exists()
-                tail_release.touch(exist_ok=False)
+                assert not selected_release.exists()
+                selected_release.touch(exist_ok=False)
             else:
-                tail_release.touch(exist_ok=False)
+                selected_release.touch(exist_ok=False)
                 rejected(blocked, {errno.EIO})
-                assert (Path(work) / 'service.log').read_text().splitlines().count('S8_RENAME provider-marker-eio') == 1
+                assert (Path(work) / 'service.log').read_text().splitlines().count('S8_RENAME selected-eio') == 1
                 rejected(clients.submit(os.fsync, younger), {errno.EIO})
                 signal.pidfd_send_signal(owner_fd, signal.SIGKILL)
             os.close(owner_fd)
@@ -776,7 +775,7 @@ elif batch:
     batch_test()
 elif phase == 'write':
     hold()
-elif orphan_tail:
+elif selected_rename:
     assert phase in {'verify', 'observe-cleanup', 'cleanup', 'final'}
     evidence = json.loads((Path(work) / 'rename-cut.json').read_text())
     if phase == 'observe-cleanup':
@@ -791,7 +790,7 @@ elif orphan_tail:
         with member.open('rb') as raw:
             assert choices(raw.fileno()) == [bytes.fromhex(evidence['choice'])] * 3
     elif phase == 'cleanup':
-        # The interrupted derivative must not poison the next orphan.
+        # Recovery must not poison the next orphan.
         # Persist an independent zero-link inode, verify its open handle,
         # retire it, and require the original directory on cold reopen.
         probe = root / 'reuse-orphan'
@@ -804,7 +803,8 @@ elif orphan_tail:
             assert os.pread(fd.fileno(), len(marker), 0) == marker
         sync_directory()
     elif phase == 'final':
-        with member.open('rb') as raw:
+        with member.open('rb') as raw, mmap.mmap(raw.fileno(), 0, access=mmap.ACCESS_READ) as media:
+            reject_orphan_records(media)
             a, b, w = choices(raw.fileno())
             assert a == b == w and number(a, 8) >= number((Path(work) / 'rename-cleanup.choice').read_bytes(), 8)
 else:

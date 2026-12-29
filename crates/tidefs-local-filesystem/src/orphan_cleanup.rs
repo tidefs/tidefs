@@ -10,7 +10,8 @@
 //! ## Design
 //!
 //! - Runs synchronously at mount, before background services start.
-//! - Iterates all orphan index entries (O(orphans), not O(total inodes)).
+//! - Uses the same ordered set of IDs as reclaim. At most one scan of
+//!   the namespace is needed to discard stale names after replay.
 //! - Handles both the normal case (inode removed from inode table) and the
 //!   recovery case (inode still present with nlink==0 after intent log
 //!   replay).
@@ -70,17 +71,13 @@ impl OrphanCleanupStats {
 /// Cleanup leaves the committed inode and namespace untouched and removes only
 /// the stale index entry. An auxiliary index must never overrule a committed
 /// live inode and delete reachable data.
-pub(crate) fn cleanup_orphans(
+pub(crate) fn cleanup_selected_orphans(
     state: &mut crate::FileSystemState,
     orphan_index: &Arc<Mutex<OrphanIndex>>,
+    orphan_ids: &[u64],
 ) -> Result<OrphanCleanupStats> {
     let mut stats = OrphanCleanupStats::default();
-
-    let orphan_ids: Vec<u64> = {
-        let idx = orphan_index.lock().unwrap();
-        idx.collect_inode_ids()
-    };
-
+    debug_assert!(orphan_ids.windows(2).all(|pair| pair[0] < pair[1]));
     stats.orphans_found = orphan_ids.len();
     if orphan_ids.is_empty() {
         return Ok(stats);
@@ -91,7 +88,7 @@ pub(crate) fn cleanup_orphans(
         orphan_ids.len()
     );
 
-    for &inode_id_raw in &orphan_ids {
+    for &inode_id_raw in orphan_ids {
         let inode_id = InodeId(inode_id_raw);
 
         // 1. If the inode still exists in the inode table, handle it.
@@ -122,33 +119,8 @@ pub(crate) fn cleanup_orphans(
             }
         }
 
-        // 2. Remove any stale directory entries pointing to this inode.
-        //    Collect directory IDs first to avoid borrow issues.
-        let dir_ids: Vec<InodeId> = state.directories.keys().copied().collect();
-        for dir_id in dir_ids {
-            let dirs = Arc::make_mut(&mut state.directories);
-            if let Some(dir) = dirs.get_mut(&dir_id) {
-                let stale_names: Vec<Vec<u8>> = dir
-                    .iter()
-                    .filter(|(_, entry)| entry.inode_id == inode_id)
-                    .map(|(name, _)| name.clone())
-                    .collect();
-                for name in &stale_names {
-                    dir.remove(name);
-                    stats.directory_entries_removed += 1;
-                }
-                if !stale_names.is_empty() {
-                    state.dirty_dirs.insert(dir_id);
-                    // Update parent directory size.
-                    if let Some(parent_inode) = Arc::make_mut(&mut state.inodes).get_mut(&dir_id) {
-                        parent_inode.size = dir.len() as u64;
-                        state.dirty_inodes.insert(dir_id);
-                    }
-                }
-            }
-            let _ = dirs;
-        }
-
+        // Unlink any residual names in a single pass below. A stale
+        // nomination for a linked inode must never remove its names.
         // 3. Remove extent map if present.
         if state
             .extent_maps
@@ -169,9 +141,27 @@ pub(crate) fn cleanup_orphans(
         stats.orphans_cleaned += 1;
     }
 
-    if stats.inodes_removed_from_state > 0 || stats.directory_entries_removed > 0 {
-        reconcile_directory_topology(state);
+    // A replay can leave stale names. Visit each directory once for the
+    // group, keeping at most one directory's work. Only an absent inode
+    // (not merely an evicted one) can give up a name.
+    let mut stale = Vec::new();
+    for (&dir_id, dir) in Arc::make_mut(&mut state.directories) {
+        for (name, entry) in dir.iter() {
+            if orphan_ids.binary_search(&entry.inode_id.get()).is_ok()
+                && !state.inodes.contains_key(&entry.inode_id)
+                && !state.known_inode_ids.contains(&entry.inode_id)
+            {
+                stale.push(name.clone());
+            }
+        }
+        if !stale.is_empty() {
+            stats.directory_entries_removed += stale.len();
+            for name in stale.drain(..) { dir.remove(&name); }
+            state.dirty_dirs.insert(dir_id);
+            state.dirty_inodes.insert(dir_id);
+        }
     }
+    if stats.directory_entries_removed > 0 { reconcile_directory_topology(state); }
 
     eprintln!(
         "orphan-cleanup: reconciled {} orphans ({} state inodes, {} dir \
@@ -224,6 +214,11 @@ mod tests {
 
     use crate::types::{ContentCompressionPolicy, InodeRecord, NamespaceEntry};
     use crate::{DatasetInodeAuthority, FileSystemState, ROOT_DATASET_ID};
+
+    fn cleanup_orphans(state: &mut FileSystemState, index: &Arc<Mutex<OrphanIndex>>) -> Result<OrphanCleanupStats> {
+        let ids = index.lock().unwrap().collect_inode_ids();
+        cleanup_selected_orphans(state, index, &ids)
+    }
 
     fn make_cleanup_state() -> FileSystemState {
         let inode_authority = DatasetInodeAuthority::fresh_root(ROOT_DATASET_ID);

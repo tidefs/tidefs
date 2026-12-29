@@ -5915,7 +5915,6 @@ impl PoolDatasetOwner {
                         None,
                         false,
                         crate::persistence::CheckpointPurpose::Ordinary,
-                        None,
                     )?
                     .root;
                 self.store.pool_mut().sync_all()?;

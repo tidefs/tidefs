@@ -244,6 +244,7 @@ impl Boundary {
 
 struct Flight {
     job: Box<persistence::PostedState>,
+    markers: HostedOrphans,
     waiters: SyncGate,
     post_only: bool,
     cut: Epoch,
@@ -291,7 +292,7 @@ impl Selection {
             cut.dataset == owner.filesystem.mounted_dataset_id && cut.dataset == self.owner.dataset
                 && cut.inode == flight.boundary.inode() && !cut.admitting
                 && !owner.filesystem.has_marker_checks()
-                && flight.cut.delta.as_ref().is_none_or(|d| d.marker_checks == MarkerChecks::None)
+                && owner.filesystem.mutation_delta.as_ref().is_none_or(|d| d.rename_orphan.is_none())
                 && cut.forced == matches!(&flight.boundary, Boundary::Forced).then_some(flight.cut.schedule.current_commit_group().0)
                 && cut.forced.is_none_or(|group| owner.filesystem.forced_group == Some(group))
         }) {
@@ -300,8 +301,7 @@ impl Selection {
             self.flight.take();
             return Err(Errno::EIO);
         }
-        let proposed = flight.cut.delta.as_ref().and_then(|d| d.rename_orphan);
-        let result = flight.job.collect(owner, proposed);
+        let result = flight.job.collect(owner);
         let publication = match result {
             Ok(None) => return Ok(HostedStep::Pending(())),
             Err(error) => {
@@ -777,7 +777,7 @@ impl PoolDatasetOwner {
             self.issue_mounted_commit(&mut attempt, prepared, persistence::CheckpointPurpose::Ordinary, Some(turn))
         });
         match issue {
-            Ok(MountedIssue::Pending(job)) => {
+            Ok(MountedIssue::Pending(job, markers)) => {
                 let fs = &mut *self.filesystem;
                 let cut = Epoch::open(fs);
                 let mut frozen = cut.inodes.clone();
@@ -786,7 +786,7 @@ impl PoolDatasetOwner {
                 if let Some(delta) = &cut.delta { frozen.extend(delta.old_inodes.keys().copied()); }
                 let inode = boundary.inode();
                 let forced = matches!(&boundary, Boundary::Forced).then_some(cut.schedule.current_commit_group().0);
-                let flight = Box::new(Flight { job, waiters: fs.sync_gate.clone(), post_only, cut, attempt, boundary,
+                let flight = Box::new(Flight { job, markers, waiters: fs.sync_gate.clone(), post_only, cut, attempt, boundary,
                     pending: fs.dataset_capacity.pending_bytes(),
                     reserved: fs.dataset_capacity.reserved_bytes(),
                 });
@@ -946,35 +946,8 @@ impl PoolDatasetOwner {
         }
     }
 
-    // The verified root is now authoritative. A failed tail fences, never
-    // returns to rollback or splices a second proposal into the same row.
-    pub(crate) fn selected_orphan_bytes(&self, key: ObjectKey, len: u64, stamp: u64, proposed: Option<InodeId>)
-        -> Result<(Vec<u8>, u64)>
-    {
-        // The worker can append nominations while either barrier is
-        // outstanding. It cannot change the index or the sealed edit.
-        if key != self.object_keyspace().orphan_index() || len > 4096 || self.filesystem.has_marker_checks() {
-            return Err(FileSystemError::CorruptState { reason: "selected orphan marker changed shape" });
-        }
-        let mut index = self.filesystem.orphan_index.lock().unwrap();
-        if index.log_stamp() != Some(stamp) {
-            return Err(FileSystemError::CorruptState { reason: "orphan log changed after pricing" });
-        }
-        if let Some(id) = proposed {
-            if !self.filesystem.state.inodes.get(&id).is_some_and(|row| row.nlink == 0) {
-                return Err(FileSystemError::CorruptState { reason: "selected orphan still has links" });
-            }
-            index.insert(id.get());
-        }
-        if index.has_pending() || index.is_empty() || index.encoded_log_size() != Some(len as usize) {
-            return Err(FileSystemError::CorruptState { reason: "selected orphan marker differs from grant" });
-        }
-        let stamp = index.log_stamp().ok_or(FileSystemError::CorruptState { reason: "orphan log stamp exhausted" })?;
-        Ok((index.encode_log(), stamp))
-    }
-
     fn join_hosted_checkpoint(&mut self, flight: Flight, publication: VerifiedFilesystemRoot, accessed: BTreeSet<InodeId>) -> Result<Option<InodeId>> {
-        let Flight { mut cut, mut attempt, boundary, pending, reserved, mut job, post_only, .. } = flight;
+        let Flight { mut cut, mut attempt, boundary, pending, reserved, mut job, post_only, markers, .. } = flight;
         let fs = &mut *self.filesystem;
         // Admission uses the same counters while the old permits are in
         // flight. Clearing the whole ledger would spend the younger charge.
@@ -1003,16 +976,21 @@ impl PoolDatasetOwner {
         }
         let live_generation = std::mem::replace(&mut fs.state.generation, selected_generation);
         attempt.published = true;
-        // The hosted cut accepts no folded intent, quota rewrite or
-        // derivative deletion. The sole fresh marker, when present, just
-        // completed both barriers. Do not retry it via the serial writer.
-        if let Some(delta) = &mut fs.mutation_delta { delta.rename_orphan = None; }
+        // Recheck the sealed transaction, not the successor. The same
+        // marker set (even after ABA) and physical omission must hold
+        // after selector readback, before the victim becomes visible.
+        let stamp = fs.orphan_index.lock().unwrap().log_stamp();
+        if stamp != Some(markers.stamp) || self.orphan_publication()? != markers.publication
+        {
+            return Err(FileSystemError::CorruptState { reason: "orphan custody changed during checkpoint" });
+        }
         let sync = match boundary {
             Boundary::Forced | Boundary::Metadata(_) => None,
             _ => Some(job.begin_sync(&mut self.store)?),
         };
         let result = self.install_verified_filesystem_root(publication, &attempt.replayed_data_inodes)
             .and_then(|_| {
+                if markers.publication == OrphanPublication::SelectedRows { self.settle_selected_orphans(); }
                 let quota = self.object_keyspace().scope(quota_table_object_key());
                 if !current_filesystem_table(self.store.pool(), quota, &self.filesystem.state.quota_table.encode())?
                     || self.store.pool().raw_primary_store().filesystem_intent_authority(self.filesystem.mounted_dataset_id).is_some()
@@ -1030,7 +1008,7 @@ impl PoolDatasetOwner {
                 }
                 if post_only {
                     // A fixed raw member cannot rotate. With no intent,
-                    // replica or derivative debt, all remaining service
+                    // replica or auxiliary table debt, all remaining service
                     // belongs to the idle scheduler, not this cut.
                     check_crash_hook(CrashInjectionPoint::CommitGroupBeforeCheckpoint);
                     self.complete_mounted_group();

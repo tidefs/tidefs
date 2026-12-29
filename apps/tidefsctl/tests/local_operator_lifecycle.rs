@@ -21602,31 +21602,8 @@ fn mounted_closed_unlink_and_last_close_have_distinct_orphan_lifetimes() {
     .unwrap();
     let raw = runtime.pool().raw_primary_store();
     let key = tidefs_local_filesystem::orphan_index_object_key();
-    let versions = raw.version_locations_of(key);
-    assert!(
-        !versions.is_empty(),
-        "the open zero-link inode needs a recovery marker"
-    );
-    for version in versions {
-        let encoded = raw.get_at_location(version).unwrap();
-        assert_eq!(
-            u32::from_le_bytes(encoded[..4].try_into().unwrap()),
-            1,
-            "only the retained inode belongs in the orphan index"
-        );
-    }
-    assert!(
-        !raw.contains_key(key),
-        "last close must remove the derivative marker"
-    );
-    assert!(
-        runtime
-            .pool()
-            .placement_receipt_for_key(tidefs_local_object_store::DeviceIoClass::Data, key)
-            .unwrap()
-            .is_none(),
-        "last close must remove the derivative marker's receipt too"
-    );
+    assert!(raw.version_locations_of(key).is_empty(), "the selected row is the recovery record");
+    assert!(runtime.pool().can_project_absent_data(key).unwrap(), "orphan receipt or retirement still live");
     drop(runtime);
     // Do not allow mount-time orphan cleanup to conceal a failed last close.
     let cold = LocalFileSystem::open_with_block_devices_and_recovery_policy(

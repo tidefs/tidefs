@@ -149,15 +149,13 @@ fn retaining_rename_clean_refusal_restores_just_its_edit_and_preserves_older_dir
 
 #[test]
 fn retaining_rename_promotes_only_the_displaced_inode_on_selection() {
-    let (_dir, mut fs) = seeded();
+    let (dir, mut fs) = seeded();
     let root = fs.selected_current_root_summary().unwrap();
     let edit = replacement(&fs);
     let victim = edit.retain.unwrap();
     let _undo = stage(&mut fs, &edit);
-    let Some((key, price)) = fs.hosted_checkpoint_tail().unwrap().and_then(|tail| tail.price(fs.object_keyspace())) else {
-        panic!("a fresh singleton retaining replacement must price its pending orphan");
-    };
-    assert_eq!(key, fs.object_keyspace().orphan_index());
+    let key = fs.object_keyspace().orphan_index();
+    assert!(matches!(fs.orphan_publication().unwrap(), OrphanPublication::SelectedRows));
     fs.do_commit().unwrap();
     assert_ne!(fs.selected_current_root_summary().unwrap(), root);
     assert!(fs.filesystem.mutation_delta.is_none());
@@ -167,12 +165,82 @@ fn retaining_rename_promotes_only_the_displaced_inode_on_selection() {
     let index = fs.filesystem.orphan_index.lock().unwrap();
     assert_eq!(index.collect_inode_ids(), vec![victim.get()]);
     assert!(!index.has_pending());
-    let bytes = index.encode_log();
+    assert!(!index.is_dirty());
     drop(index);
-    assert_eq!(price, bytes.len() as u64);
-    let (stored, _) = fs.store.pool().get_with_current_receipt(DeviceIoClass::Data, key)
-        .unwrap().expect("selected orphan log and its placement receipt");
-    assert_eq!(stored, bytes);
+    assert!(fs.store.pool().can_project_absent_data(key).unwrap());
+    fs.recovery_policy = RecoveryPolicy::ReadOnly;
+    drop(fs);
+    let read = open(dir.path(), RecoveryPolicy::ReadOnly);
+    assert_eq!(read.orphan_index.lock().unwrap().collect_inode_ids(), vec![victim.get()]);
+    assert_eq!(read.get_inode_by_id(victim).unwrap().nlink, 0);
+    assert_eq!(read.stat(&edit.new_path).unwrap().inode_id, edit.source.inode_id);
+    assert!(read.store.pool().can_project_absent_data(key).unwrap());
+    drop(read);
+    let recovered = open(dir.path(), RecoveryPolicy::default());
+    assert!(!recovered.inode_id_is_allocated(victim));
+    assert!(recovered.lookup_extents(victim.get(), 0, u64::MAX).is_empty());
+    assert_eq!(recovered.stat(&edit.new_path).unwrap().inode_id, edit.source.inode_id);
+    assert!(recovered.orphan_index.lock().unwrap().is_empty());
+    assert!(recovered.store.pool().can_project_absent_data(key).unwrap());
+}
+
+#[test]
+fn orphan_projection_does_not_replace_a_damaged_receipted_log() {
+    use std::os::unix::fs::FileExt;
+    let (dir, mut fs) = seeded();
+    let key = fs.object_keyspace().orphan_index();
+    let parent = replacement(&fs).new_parent;
+    fs.unlink_child_by_inode(parent, b"victim", "/right/victim", true).unwrap();
+    fs.do_commit().unwrap();
+    let body = fs.orphan_index.lock().unwrap().encode_log();
+    assert!(fs.store.pool().can_project_absent_data(key).unwrap());
+    // Simulate an existing pair after a topology transition. Use a real
+    // Pool placement rather than just changing the in-memory index.
+    fs.store.pool_mut().put(DeviceIoClass::Data, key, &body).unwrap();
+    fs.store.pool_mut().sync_all().unwrap();
+    assert!(!fs.store.pool().can_project_absent_data(key).unwrap());
+    assert!(matches!(fs.orphan_publication().unwrap(), OrphanPublication::Guarded));
+    let pair = fs.store.pool().raw_receipt_identity(DeviceIoClass::Data, key).unwrap();
+    fs.do_commit().unwrap();
+    assert_eq!(fs.store.pool().raw_receipt_identity(DeviceIoClass::Data, key), Some(pair));
+    let loc = fs.store.pool().raw_primary_store().location_of(key).unwrap();
+    let member = std::fs::OpenOptions::new().write(true).open(dir.path().join("member.img")).unwrap();
+    member.write_all_at(&[body[0] ^ 1], loc.payload_offset).unwrap();
+    member.sync_all().unwrap();
+    fs.create_file("/other", 0o600).unwrap();
+    assert!(fs.do_commit().is_err());
+    assert!(fs.mutation_requires_reopen());
+    assert_eq!(fs.store.pool().raw_primary_store().location_of(key), Some(loc));
+    fs.recovery_policy = RecoveryPolicy::ReadOnly;
+}
+
+#[test]
+fn orphan_projection_has_no_single_frame_limit_or_single_file_assumption() {
+    let (dir, mut fs) = seeded();
+    let key = fs.object_keyspace().orphan_index();
+    let mut ids = Vec::new();
+    // More rows than the old protected 4096-byte log frame could hold.
+    for i in 0..104 {
+        let name = format!("held-{i}");
+        let path = format!("/{name}");
+        ids.push(fs.create_file(&path, 0o600).unwrap().inode_id.get());
+        fs.unlink_child_by_inode(ROOT_INODE_ID, name.as_bytes(), &path, true).unwrap();
+    }
+    fs.sync_all().unwrap();
+    ids.sort_unstable();
+    assert_eq!(fs.orphan_index.lock().unwrap().collect_inode_ids(), ids);
+    assert!(fs.store.pool().can_project_absent_data(key).unwrap());
+    fs.recovery_policy = RecoveryPolicy::ReadOnly;
+    drop(fs);
+    let read = open(dir.path(), RecoveryPolicy::ReadOnly);
+    assert_eq!(read.orphan_index.lock().unwrap().collect_inode_ids(), ids);
+    assert!(!read.orphan_index.lock().unwrap().is_dirty());
+    assert!(read.store.pool().can_project_absent_data(key).unwrap());
+    drop(read);
+    let recovered = open(dir.path(), RecoveryPolicy::default());
+    assert!(recovered.orphan_index.lock().unwrap().is_empty());
+    for raw in ids { assert!(!recovered.inode_id_is_allocated(InodeId::new(raw))); }
+    assert!(recovered.store.pool().can_project_absent_data(key).unwrap());
 }
 
 fn closed_replacement(fs: &mut LocalFileSystem) -> (LocalRename, Vec<u8>) {

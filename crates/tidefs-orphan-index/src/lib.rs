@@ -136,7 +136,7 @@ pub struct OrphanIndex {
     /// Set to true when the index has been mutated and needs persistence.
     dirty: bool,
     // Scoped to this in-memory index, not an on-disk generation. The
-    // mounted owner holds the same index through both marker barriers.
+    // mounted owner holds the same index through selection and readback.
     edit: u64,
     /// Inserts pending the current TXG commit. Tracked so abort_pending
     /// can roll them back.
@@ -315,12 +315,6 @@ impl OrphanIndex {
     #[must_use]
     pub fn encoded_log_size(&self) -> Option<usize> {
         self.len().checked_mul(LOG_RECORD_SIZE)?.checked_add(12)
-    }
-
-    /// Includes one new committed row without changing this index.
-    #[must_use]
-    pub fn encoded_log_size_with(&self, inode: u64) -> Option<usize> {
-        self.encoded_log_size()?.checked_add(if self.contains(inode) { 0 } else { LOG_RECORD_SIZE })
     }
 
     /// Encode the entire index as an append-only log buffer.

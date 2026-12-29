@@ -557,7 +557,6 @@ pub(crate) fn recover_canonical_committed_state_for_dataset(
                     None,
                     false,
                     crate::persistence::CheckpointPurpose::Ordinary,
-                    None,
                 )?
             } else {
                 persist_state_with_runtime_at_vacant_successor(runtime, &state, transaction_id, root_authentication_key)?
@@ -5979,7 +5978,9 @@ pub(crate) fn validate_namespace_invariants(
         }
     }
 
+    let mut zero_link_orphans = 0;
     for (inode_id, inode) in inodes {
+        if inode.nlink == 0 { zero_link_orphans += 1; }
         let refs = reference_counts.get(inode_id).copied().unwrap_or(0);
         if inode.carries_child_namespace() {
             let parent_refs = directory_parent_counts.get(inode_id).copied().unwrap_or(0);
@@ -6045,7 +6046,6 @@ pub(crate) fn validate_namespace_invariants(
     let reachable = reachable_inodes_from_root(inodes, directories)?;
     // Zero-link file-like inodes and empty directories are intentionally
     // outside namespace reachability while an open handle keeps them live.
-    let zero_link_orphans = inodes.values().filter(|inode| inode.nlink == 0).count();
     if reachable.len().saturating_add(zero_link_orphans) != inodes.len() {
         return Err(FileSystemError::CorruptState {
             reason: "mount invariant gate: committed root contains unreachable inode records",

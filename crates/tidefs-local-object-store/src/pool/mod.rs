@@ -20768,24 +20768,6 @@ impl Pool {
         Ok(Some((limit, maximum)))
     }
 
-    /// An owner-held derivative pair following a complete singleton cut.
-    /// A generation extension can be needed by just the very last write,
-    /// even when the dependency/root estimate needs no extension. Count it
-    /// once in that worst case; no concurrent follower is allowed here.
-    pub fn raw_checkpoint_suffix_cost(&self, len: u64, dependencies: usize) -> Result<u64> {
-        if !self.has_single_raw_checkpoint_inventory() || len == 0 { return Err(StoreError::NoSpace); }
-        let store = self.devices[0].store();
-        let count = dependencies.checked_add(2).ok_or(StoreError::NoSpace)?;
-        let last = self.next_placement_receipt_generation.checked_add(count as u64 - 1)
-            .ok_or(StoreError::NoSpace)?;
-        if last == u64::MAX { return Err(StoreError::NoSpace); }
-        let marker = if self.replacement_generations_fit(count) { 0 } else {
-            store.receipt_generation_append_cost(RECEIPT_GENERATION_HIGH_WATER_ENCODED_LEN as u64)
-        };
-        store.payload_append_cost(len).checked_add(self.placement_receipt_record_bytes()?)
-            .and_then(|bytes| bytes.checked_add(marker)).ok_or(StoreError::NoSpace)
-    }
-
     /// One fresh object's append demand in the same logical-byte units as
     /// `raw_data_append_credit`. Account for every strict receipt copy, even
     /// when a Data member does not contain one of the object's replicas.
@@ -21107,6 +21089,18 @@ impl Pool {
             && !crate::is_pool_placement_scan_internal_key(key)
             && self.raw_retirement_slots_empty(key)
             && !self.raw_singleton_has_subject_handoff(key)
+    }
+
+    /// Can an upper layer derive this absent Data object entirely from
+    /// its own selected root? Never interpret an unreadable or stranded
+    /// pair as absence. Existing slots belong to the guarded object path.
+    /// A caller releasing the owner must establish absence again at join.
+    pub fn can_project_absent_data(&self, key: ObjectKey) -> Result<bool> {
+        if !self.has_single_raw_checkpoint_inventory() || !self.raw_retirement_slots_empty(key) {
+            return Ok(false);
+        }
+        Ok(self.get_with_current_receipt(IoClass::Data, key)?.is_none()
+            && self.absent_data_has_no_raw_retirement(key))
     }
 
     /// Identify an unchanged payload and receipt from the live slot index.

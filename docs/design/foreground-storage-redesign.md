@@ -8,36 +8,62 @@ reduce the durability contract or change deployed Pools.
 
 ## Succession design and acceptance
 
-### A background observation is not a transaction edit
+### Recover open unlinks from the selected filesystem
 
-At `923f0831d6`, a directory sync after unlinking a held file failed with
-`EIO`. Posting a fresh marker, running one orphan scanner tick and then
-collecting the same checkpoint reproduces the failure without a member
-fault. The worker does not change the marker. It nominates an ID to check
-against a selected inode. The owner was also using that queue to stage
-unselected last releases and relinks. A new nomination could veto a valid
-root after selection. Rolling back a snapshot replacement could truncate
-a concurrent worker's nominations.
+With `10e8175eec` (package built at `fd82bb5a49`), 72 removals in twelve
+directory groups took a median 2.48 s through final sync, against 1.80 s
+on stock and 0.42 s on OpenZFS. All eighteen fresh boots recovered the
+exact survivors. The median flush counts were 103, 106 and 12. These counts include other
+checkpoint work. They do not measure the cost of one particular wait.
 
-Keep the owner's intention with the inode's first observation. Snapshot
-replacement asks to check all markers, not a particular prefix of the
-scanner queue. A clean refusal discards only the edit. The owner processes
-retirements only after verifying the selected root. A scanner cannot
-change the quote, cancel a verified write or authorize removal. A held
-zero-link inode keeps its marker. Recheck a stale observation against the
-current inode, never the state at observation time. An evicted inode does
-not prove absence.
+Each group kept an unlinked file and an empty directory open across a
+directory sync. The authenticated inode rows record their identities,
+zero link counts, content and charges. The selected namespace validator
+checks every allocated row, counts references and rejects a detached
+directory with children. Recovery already has to find the orphans if the
+owner died just after selection. A second log cannot substitute for that
+check. Nevertheless the posted writer then reserved the member for a log,
+its barrier, a placement receipt and another barrier. A last release had
+to retire the pair. Even a background observation could once cause `EIO`
+by arriving between those steps. Combining two frames in one append
+would retain the extra publication, the failure window and deletion.
 
-Keep unpriced retirement on the guarded path. A fresh posted marker must
-still match the selected inode state and the original reservation. Retain
-the in-memory edit count of the same mounted index through both barriers;
-take a new reading only for the owner's own selected rename insertion.
-Disable posting at saturation. This is not a new disk field or permission
-to skip recovery. A failed transfer or a real change in marker
-state still fences the owner. Force the scanner to run on both sides of
-root collection, including while the marker write is outstanding. Read the
-unlinked bytes, close, drain and recover. Do not retry an uncertain root
-or suppress the worker's observations.
+Use the selected rows themselves on the serial raw singleton. The Pool
+must first prove that no live log, matching receipt slot or deletion
+handoff needs service. A cheap empty slot hint alone is not evidence.
+Keep the checked current-pair and deletion rules for an existing object;
+a failed read does not authorize omission. A mirror, erasure set or
+other layout still needs its own protection checks. Keep the existing
+encoding. There is no new format, intent, replay authority or cache.
+
+The filesystem owns the live index. An unlink retains a zero-link row,
+its handles and its charge. A replacement can nominate its one displaced
+row until the root is selected. Verify the proposed victim, the index's
+local edit count, the selected dataset and absence on the same Pool at
+join. No worker can decide to reap an inode. Resolve a relink or final
+release against the selected change set, and a snapshot replacement
+against all retained entries. An observer can only nominate checks for a
+guarded drain. Aborting cannot truncate another producer's observations.
+Strict close, the full sync boundary and the exact reclaim queue still
+apply. An uncertain transfer or a changed grant fences the import.
+
+After owner loss, rebuild the in-memory set from the validated rows.
+Read-only inspection cannot release storage. Writable recovery queues
+only the exact keys of the selected orphan, settles charges and selects
+cleanup before admitting writes. Rebuilding the index must not copy
+payloads, add an inventory walk or multiply directory scans per orphan.
+Large sets still cost one live entry per held inode. A busy Pool still
+serializes selection and the manifest still has whole-tree work.
+
+Hold a real replacement and cut after selector sync. Check displaced
+and surviving links, open file and directory handles, a refused edit,
+a failed root transfer with verified split retry, an unreadable root
+that fences the import, and fresh writable cleanup followed by another
+unlink. Require no new auxiliary log or receipt births on a fresh
+singleton. Exercise the existing-record case separately. Reject a lost
+charge, an early reply, extra recovery work or a slower settled workload.
+Compare through final drain, cold import, first read and export. No
+result here changes the separate mapped-storage or rename replay work.
 
 ### Carry an inode's bindings through its last reference
 
@@ -51,7 +77,7 @@ the missing rollback state.
 
 The filesystem owns the lifetime decision. The adapter supplies the open
 handle facts. Another link keeps the inode. A held last link keeps a
-zero-link inode, its storage and the derivative marker until final
+zero-link inode, its storage and the live index entry until final
 release. Only actual removal withdraws the bindings. Move them once into
 the group that already owns the first inode and directory images. A
 rename savepoint can return just that removal without reversing an older
@@ -201,7 +227,7 @@ queue of prepared work.
 A different caller can change which dependencies and guarantees are
 required, not the publisher or the definition of success. Keep strict
 file handoff, the volume inventory contract, forced sync, an outstanding
-file placement and any promised derivative explicit. The host executes
+file placement and any necessary guarded table work explicit. The host executes
 bounded operations; ports and image custody do not confer permission to
 edit. Reuse the same decision at initial dispatch and continuation.
 
@@ -746,8 +772,8 @@ filesystem's. The same check governs the held file, the projected
 checkpoint and the next private install. A projected refusal restores
 the open group without staging a split fallback. A named or mirrored
 guarded checkpoint remains coupled. No named scope acquires permission
-to issue a root-only orphan tail, perform a split fallback, or retire the
-root's queue by qualifying for a projected sync.
+to perform a split fallback or retire the root's queue by qualifying
+for a projected sync.
 
 ### One physical plan per checkpoint attempt
 
@@ -1903,8 +1929,8 @@ returns or whether recovery can find it without scanning the member.
 
 A replacement rename binds both parents and both entries, checks the
 open victim again and distinguishes refusal before selection from failure
-after selection. A fresh required orphan record and its receipt follow
-the verified root. They are not dependencies that can be installed first.
+after selection. A verified singleton root records the held victim itself.
+An existing orphan record still follows its own guarded receipt rules.
 
 Use the same direct mirror route for two block members as for two
 development files. At `095e09ad19` both the read and file predicates

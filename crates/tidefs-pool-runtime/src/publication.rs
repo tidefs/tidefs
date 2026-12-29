@@ -40,9 +40,6 @@ impl PoolRuntime {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PhysicalOperation { Retain, Repack, Repair }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum DerivativePhase { Owed, Posted }
-
 /// The slot is protected by the Pool owner. The associated member ticket
 /// remains live when the owner is dropped to wait for I/O. There is no
 /// second slot for a different dataset or kind of writer.
@@ -51,9 +48,6 @@ pub(super) enum Publisher {
     #[default]
     Idle,
     File(CheckpointCredit),
-    // The selected generation is unique within this Runtime's ledger.
-    // Only its RootFlight owns the prepaid bytes and the physical ticket.
-    Derivative { generation: u64, bytes: u64, phase: DerivativePhase },
     Volume { own: u64, peers: u64, placement: Option<PayloadCut>, credit: CheckpointCredit },
     Physical { host: HostIo, operation: PhysicalOperation },
 }
@@ -74,7 +68,7 @@ impl Publisher {
         match self {
             Self::Idle => Ok(()),
             Self::Volume { .. } => Err(PoolRuntimeError::volume_selector_busy()),
-            Self::File(_) | Self::Derivative { .. } | Self::Physical { .. } => Err(PoolRuntimeError::Io {
+            Self::File(_) | Self::Physical { .. } => Err(PoolRuntimeError::Io {
                 operation: "hosted filesystem checkpoint selecting",
                 path: PathBuf::from("Pool filesystem"),
                 source: std::io::ErrorKind::WouldBlock.into(),
@@ -83,11 +77,11 @@ impl Publisher {
     }
 }
 
-/// Semantic requirements that travel with a priced closure. Only files can
-/// promise a derivative, and only a volume with an inventory can retire the
-/// previous mirror through inventory instead of handing off both copies.
+/// Semantic requirements for the priced closure. Only a volume with
+/// a complete inventory can retire the previous mirror through that
+/// inventory instead of handing off both copies.
 pub(super) enum RootContract {
-    File { source: DatasetRootRef, derivative: Option<(ObjectKey, u64)> },
+    File { source: DatasetRootRef },
     Volume { own: u64, peers: u64, inventory: bool },
 }
 
@@ -108,7 +102,6 @@ pub(super) enum RootIssue<'a> {
 enum Candidate {
     Pending(CanonicalPoolRoot),
     Lost,
-    Derivative,
     Installed,
 }
 
@@ -127,10 +120,8 @@ pub(super) struct RootFlight {
 
 impl RootFlight {
     pub(super) fn installed(&self) -> bool {
-        matches!(self.candidate, Candidate::Installed | Candidate::Derivative)
+        matches!(self.candidate, Candidate::Installed)
     }
-
-    pub(super) fn owes_derivative(&self) -> bool { matches!(self.candidate, Candidate::Derivative) }
 
     pub(super) fn abort(&mut self) {
         self.owner.fence();
@@ -141,7 +132,7 @@ impl RootFlight {
 
 impl Drop for RootFlight {
     fn drop(&mut self) {
-        if matches!(self.candidate, Candidate::Pending(_) | Candidate::Derivative) { self.abort(); }
+        if matches!(self.candidate, Candidate::Pending(_)) { self.abort(); }
     }
 }
 
@@ -178,7 +169,7 @@ impl PoolRuntime {
     }
 
     pub fn hosted_exclusive_writer(&self) -> bool {
-        matches!(self.publisher, Publisher::Derivative { .. } | Publisher::Volume { .. } | Publisher::Physical { .. })
+        matches!(self.publisher, Publisher::Volume { .. } | Publisher::Physical { .. })
     }
 
     /// A placement is not a new admission. Preserve the whole protected
@@ -224,15 +215,15 @@ impl PoolRuntime {
                 CheckpointCredit::snapshot(self, host)
             } else { Ok(CheckpointCredit::exclusive(host)) }
         };
-        let (grant, derivative, inventory) = match contract {
-            RootContract::File { source, derivative } => {
+        let (grant, inventory) = match contract {
+            RootContract::File { source } => {
                 if single.is_some() != self.can_protect_ordinary_root()
                     || self.dataset_root(source.dataset_id) != Some(source)
                     || source.kind != DatasetRootKind::Filesystem
                 { return Ok(RootIssue::Declined(closure)); }
                 let credit = residual(self.root.file_reservations.bytes.get(&source.dataset_id)
                     == closure.next.file_reservations.bytes.get(&source.dataset_id))?;
-                (Publisher::File(credit), derivative, false)
+                (Publisher::File(credit), false)
             }
             RootContract::Volume { own, peers, inventory } => {
                 if single.is_none() && !inventory { return Ok(RootIssue::Declined(closure)); }
@@ -241,16 +232,13 @@ impl PoolRuntime {
                 // physical envelope. A same-price private replacement
                 // still has a new birth, even if another peer returns room.
                 let placement = can_place_file.then(|| self.payload_cut());
-                (Publisher::Volume { own, peers, placement, credit }, None, inventory)
+                (Publisher::Volume { own, peers, placement, credit }, inventory)
             }
         };
         let protection = if single.is_some() {
-            match derivative {
-                Some((key, bytes)) => CheckpointProtection::WithDerivative { key, bytes },
-                None => CheckpointProtection::Selected,
-            }
+            CheckpointProtection::Selected
         } else {
-            if derivative.is_some() || self.root.replicated_volume.is_some()
+            if self.root.replicated_volume.is_some()
                 || self.external_mutation_deadline.is_some() || !self.pool.has_complete_raw_protection_mirror()
             { return Ok(RootIssue::Declined(closure)); }
             let predecessor = self.selected_canonical_predecessor_digest()?;
@@ -281,9 +269,9 @@ impl PoolRuntime {
             Err(error) => return Err(error.into()),
         };
         self.publisher = match grant {
-            Publisher::File(credit) => Publisher::File(credit.after_issue(self, charge, pending.protected_tail())),
+            Publisher::File(credit) => Publisher::File(credit.after_issue(self, charge)),
             Publisher::Volume { own, peers, placement, credit } => Publisher::Volume {
-                own, peers, placement, credit: credit.after_issue(self, charge, pending.protected_tail()),
+                own, peers, placement, credit: credit.after_issue(self, charge),
             },
             other => other,
         };
@@ -346,20 +334,8 @@ impl PoolRuntime {
             flight.abort();
             return Err(error);
         }
-        let bytes = flight.pending.protected_tail();
-        if bytes == 0 {
-            self.finish_flight(flight);
-        } else {
-            // Replace the prepare-time credit, not just the candidate.
-            // Neither new edits nor already priced peers may draw it now.
-            self.publisher = Publisher::Derivative { generation: self.generation(), bytes, phase: DerivativePhase::Owed };
-            flight.candidate = Candidate::Derivative;
-        }
-        Ok(true)
-    }
-
-    pub(super) fn finish_flight(&mut self, flight: &mut RootFlight) {
         flight.candidate = Candidate::Installed;
         self.publisher = Publisher::Idle;
+        Ok(true)
     }
 }

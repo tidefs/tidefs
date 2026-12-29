@@ -167,7 +167,6 @@ pub(crate) struct CheckpointCustody { host: HostIo, stamp: u64, exposed: bool }
 
 const CHECKPOINT_HELD: u64 = 1 << 63;
 const CHECKPOINT_WORK: u64 = 1 << 62;
-const CHECKPOINT_SEALED: u64 = 1 << 61;
 const CHECKPOINT_FLAGS: u64 = CHECKPOINT_HELD | CHECKPOINT_WORK;
 const INSTALL_MASK: u64 = 0xff;
 const FOLLOWER_UNIT: u64 = INSTALL_MASK + 1;
@@ -179,7 +178,7 @@ const CARRIER_DRAIN: u64 = 2 * PRIOR_WRITE;
 const EDIT_HELD: u64 = 2 * CARRIER_DRAIN;
 const CHECKPOINT_INCREMENT: u64 = 2 * EDIT_HELD;
 const ACTIVITY: u64 = INSTALL_MASK | FOLLOWER_MASK;
-const PUBLICATION_BUSY: u64 = EDIT_HELD | CHECKPOINT_FLAGS | CHECKPOINT_SEALED | PRIOR_WRITE | CARRIER_DRAIN | ACTIVITY;
+const PUBLICATION_BUSY: u64 = EDIT_HELD | CHECKPOINT_FLAGS | PRIOR_WRITE | CARRIER_DRAIN | ACTIVITY;
 
 // A pressure notice reserves one opportunity for the existing management
 // loop. It is not a new job queue or permission to write a member. The
@@ -430,7 +429,7 @@ impl<'a> Transactions<'a> {
         let prior = self.gate.publication.fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
             if state & PUBLICATION_BUSY != u64::from(prior_file) { return None; }
             let next = state.checked_add(CHECKPOINT_INCREMENT)?;
-            (next < CHECKPOINT_SEALED).then_some(next | flag)
+            (next < CHECKPOINT_WORK).then_some(next | flag)
         }).ok()?;
         let token = ((prior + CHECKPOINT_INCREMENT) & !ACTIVITY) | flag;
         let mut turn = CheckpointTurn(self.host.clone(), token, purpose, notice, Mutex::new(None));
@@ -490,7 +489,7 @@ impl Drop for CheckpointTurn {
         // Return an unused port before reopening the publication stamp.
         drop(self.4.get_mut().unwrap_or_else(|e| e.into_inner()).take());
         let _ = self.0.gate().publication.fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
-            (state & !(CHECKPOINT_WORK | CHECKPOINT_SEALED | ACTIVITY) == self.1)
+            (state & !(CHECKPOINT_WORK | ACTIVITY) == self.1)
                 .then_some(state & !(EDIT_HELD | CHECKPOINT_HELD | PRIOR_WRITE | CARRIER_DRAIN))
         });
     }
@@ -502,7 +501,7 @@ impl CheckpointCustody {
     pub(crate) fn prior_file(&self) -> bool { self.stamp & PRIOR_WRITE != 0 }
 
     fn exact(&self, state: u64) -> bool {
-        !self.host.lost() && state & !(ACTIVITY | CHECKPOINT_SEALED) == (self.stamp | CHECKPOINT_WORK)
+        !self.host.lost() && state & !ACTIVITY == (self.stamp | CHECKPOINT_WORK)
             && (!self.prior_file() || state & ACTIVITY == 1)
     }
 
@@ -516,12 +515,6 @@ impl CheckpointCustody {
 
     pub(crate) fn begin_effects(&mut self) { self.exposed = true; }
 
-    pub(crate) fn seal_followers(&self) -> bool {
-        self.host.gate().publication.fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
-            self.exact(state).then_some(state | CHECKPOINT_SEALED)
-        }).is_ok()
-    }
-
     /// The last provider operation returned under this ticket. This is
     /// not proof of durable selection: a reported errno returns custody too.
     pub(crate) fn release_returned(mut self) { self.exposed = false; }
@@ -532,7 +525,7 @@ impl Drop for CheckpointCustody {
         if self.exposed { self.host.disconnect(); }
         let _ = self.host.gate().publication.fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
             (state & CHECKPOINT_WORK != 0 && state & !PUBLICATION_BUSY == self.stamp & !PUBLICATION_BUSY)
-                .then_some(state & !(CHECKPOINT_WORK | CHECKPOINT_SEALED | FOLLOWER_MASK))
+                .then_some(state & !(CHECKPOINT_WORK | FOLLOWER_MASK))
         });
     }
 }

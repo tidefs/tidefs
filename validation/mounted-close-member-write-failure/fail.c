@@ -43,13 +43,10 @@ static const char *arrived, *release_path;
 static const char marker[] = "s8-raw-member-fail-this-one-append-only";
 enum { RAW_HEADER = 96, RAW_OVERHEAD = 224, CHOICE_LEN = 216 };
 static const off64_t choice_at[3] = {282624, 286720, 290816};
-static const char *rename_spec, *rename_tail_arrived, *rename_tail_release;
-static bool receipt_fault;
+static const char *rename_arm, *rename_selection_arrived, *rename_selection_release;
+static bool selected_cut;
 static uint64_t cleanup_generation;
 static _Atomic bool cleanup_observed;
-static _Atomic bool rename_faulted;
-static off64_t posted_marker_at = -1;
-static bool posted_marker_synced;
 /* A barrier port is ordered, but its next request can use another worker. */
 static pthread_mutex_t rename_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct {
@@ -100,16 +97,16 @@ __attribute__((constructor)) static void setup(void)
     else if (!strcmp(stage, "hold-sync-error")) mode = HOLD_SYNC_FAIL;
     else if (mirrored && !strcmp(stage, "after-sync")) mode = POST_SYNC_ERROR;
     else if (mirrored && target_leg == 1 && !strcmp(stage, "half-cut")) mode = HALF_CUT;
-    else if (!mirrored && (!strcmp(stage, "rename-marker-error") || !strcmp(stage, "rename-receipt-cut"))) {
+    else if (!mirrored && (!strcmp(stage, "rename-selected-error") || !strcmp(stage, "rename-selected-cut"))) {
         mode = RENAME_PROVIDER;
-        receipt_fault = !strcmp(stage, "rename-receipt-cut");
+        selected_cut = !strcmp(stage, "rename-selected-cut");
     }
     else _exit(80);
     if (mode == RENAME_PROVIDER) {
-        rename_spec = getenv("S8_RENAME_SPEC");
-        rename_tail_arrived = getenv("S8_RENAME_TAIL_ARRIVED");
-        rename_tail_release = getenv("S8_RENAME_TAIL_RELEASE");
-        if (!rename_spec || !rename_tail_arrived || !rename_tail_release) _exit(80);
+        rename_arm = getenv("S8_RENAME_ARM");
+        rename_selection_arrived = getenv("S8_RENAME_SELECTION_ARRIVED");
+        rename_selection_release = getenv("S8_RENAME_SELECTION_RELEASE");
+        if (!rename_arm || !rename_selection_arrived || !rename_selection_release) _exit(80);
     }
 }
 
@@ -196,36 +193,6 @@ static void observe_rename_write(int fd, const unsigned char *buf, size_t count,
     }
 }
 
-static bool stop_orphan_write(int fd, const unsigned char *buf, size_t count, off64_t offset)
-{
-    if (!rename_flight.selected || !is_member(fd) || !put_header(buf, count) || buf[15] != 0) return false;
-    if (count < RAW_OVERHEAD + RAW_HEADER || le64(buf + 24) != count - RAW_OVERHEAD - RAW_HEADER ||
-        memcmp(buf + count - RAW_HEADER, replay_stop, RAW_HEADER)) _exit(96);
-    unsigned char keys[64];
-    int spec = open(rename_spec, O_RDONLY | O_CLOEXEC);
-    if (spec < 0 && errno == ENOENT) return false;
-    if (spec < 0 || read(spec, keys, sizeof keys) != (ssize_t)sizeof keys || close(spec)) _exit(96);
-    if (!memcmp(buf + 56, keys, 32)) {
-        if (posted_marker_at != -1 || offset != rename_flight.end || le64(buf + 24) != 52) _exit(96);
-    }
-    if (receipt_fault && !memcmp(buf + 56, keys, 32)) {
-        posted_marker_at = offset;
-        return false;
-    }
-    if (memcmp(buf + 56, keys + (receipt_fault ? 32 : 0), 32)) return false;
-    if (receipt_fault && (!posted_marker_synced || offset != posted_marker_at + RAW_OVERHEAD + 52)) _exit(96);
-    if (atomic_exchange(&rename_faulted, true) || offset < 0) _exit(96);
-    if (dprintf(STDERR_FILENO, "S8_RENAME provider-%s offset=%lld birth=%llu\n",
-                receipt_fault ? "receipt" : "marker", (long long)offset,
-                (unsigned long long)le64(buf + 16)) < 0) _exit(81);
-    hold_at(rename_tail_arrived, rename_tail_release);
-    // For the receipt cut, the controller kills the owner while we are
-    // stopped. Quiesce without issuing the orphan receipt after its death.
-    if (dprintf(STDERR_FILENO, "S8_RENAME provider-%s-eio\n", receipt_fault ? "receipt" : "marker") < 0) _exit(81);
-    errno = EIO;
-    return true;
-}
-
 static void mirror_log(int leg, const char *phase)
 {
     if (dprintf(STDERR_FILENO, "S8_MIRROR %d %s\n", leg, phase) < 0)
@@ -272,12 +239,10 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
 {
     if (cleanup_generation) return real_pwrite64(fd, buf, count, offset);
     if (mode == RENAME_PROVIDER) {
-        if (is_member(fd) && !access(rename_spec, F_OK)) {
+        if (is_member(fd) && !access(rename_arm, F_OK)) {
             if (pthread_mutex_lock(&rename_lock)) _exit(95);
-            bool stopped = stop_orphan_write(fd, buf, count, offset);
-            if (!stopped) observe_rename_write(fd, buf, count, offset);
+            observe_rename_write(fd, buf, count, offset);
             if (pthread_mutex_unlock(&rename_lock)) _exit(95);
-            if (stopped) { errno = EIO; return -1; }
         }
         return real_pwrite64(fd, buf, count, offset);
     }
@@ -421,19 +386,13 @@ static int member_barrier(int fd, int (*sync)(int), const char *name)
                         (long long)rename_flight.root, (long long)rename_flight.receipt, (long long)rename_flight.end,
                         (unsigned long long)rename_flight.birth) < 0) _exit(81);
             if (pthread_mutex_unlock(&rename_lock)) _exit(95);
-            return 0;
-        }
-        if (posted_marker_at >= 0 && !posted_marker_synced) {
-            int rc = sync(fd);
-            if (rc) _exit(96);
-            unsigned char frame[RAW_OVERHEAD + 52 + RAW_HEADER];
-            if (real_pread64(fd, frame, sizeof frame, posted_marker_at) != (ssize_t)sizeof frame ||
-                !put_header(frame, sizeof frame) || le64(frame + 24) != 52 ||
-                memcmp(frame + RAW_OVERHEAD + 52, replay_stop, RAW_HEADER)) _exit(96);
-            posted_marker_synced = true;
-            if (dprintf(STDERR_FILENO, "S8_RENAME provider-marker-synced offset=%lld\n", (long long)posted_marker_at) < 0) _exit(81);
-            if (pthread_mutex_unlock(&rename_lock)) _exit(95);
-            return 0;
+            // The real sync and all selector checks succeeded. Stop
+            // before returning its result to the original provider call.
+            hold_at(rename_selection_arrived, rename_selection_release);
+            if (selected_cut) return 0;
+            if (dprintf(STDERR_FILENO, "S8_RENAME selected-eio\n") < 0) _exit(81);
+            errno = EIO;
+            return -1;
         }
         if (pthread_mutex_unlock(&rename_lock)) _exit(95);
     }

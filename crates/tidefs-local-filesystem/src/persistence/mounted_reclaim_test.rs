@@ -221,7 +221,6 @@ fn capture(
         true,
         CheckpointPurpose::Ordinary,
         super::PublicationRoute::Guarded,
-        None,
         true,
     );
     std::mem::swap(
@@ -313,6 +312,7 @@ impl ReclaimMount {
                     reason: "parked reclaim check is stale",
                 });
             };
+            let orphans = fs.orphan_publication()?;
             let state = prepared.checkpoint.expect("dirty checkpoint");
             let previous =
                 std::mem::replace(&mut fs.filesystem.state.space_accounting, state.accounting);
@@ -343,6 +343,7 @@ impl ReclaimMount {
             fs.finish_mounted_commit(
                 prepared.had_intent_log_entries,
                 prepared.protect_snapshot_append,
+                orphans,
             )?;
             if let Some((area, changed_quota)) = &self.tail_trace {
                 std::fs::File::create(area.join("barrier-begin")).unwrap();

@@ -430,21 +430,6 @@ impl Pool {
             || self.devices[0].store().hosted_retaining_refill_eligible(floor))
     }
 
-    /// One fresh derivative pair may be due *after* the canonical
-    /// selection. Do not treat it as a pre-selection dependency. Leave
-    /// enough receipt generations for the entire cut, at most one
-    /// disjoint three-object transfer, and this one remaining append.
-    pub fn quote_hosted_post_selection_pair(&self, key: ObjectKey, len: u64, dependencies: usize)
-        -> Result<Option<u64>>
-    {
-        if !self.has_host_body_layout(IoClass::Data) || len > 4096
-            || key == Self::canonical_root_key() || self.raw_singleton_has_subject_handoff(key)
-            || !self.replacement_generations_fit(dependencies.saturating_add(5))
-            || !self.devices[0].store().raw_body_slots_available(key, placement_receipt_object_key(key))
-        { return Ok(None); }
-        self.data_object_append_cost(len).map(Some)
-    }
-
     fn has_host_body_layout(&self, class: IoClass) -> bool {
         matches!(class, IoClass::Data | IoClass::Metadata)
             && self.has_single_raw_checkpoint_inventory()

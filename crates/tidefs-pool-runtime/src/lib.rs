@@ -963,7 +963,6 @@ struct FileObligations {
 pub enum FilesystemFallback {
     Ordinary,
     Coupled,
-    WithTail(ObjectKey, u64),
 }
 
 #[cfg(target_os = "linux")]
@@ -2725,10 +2724,6 @@ impl PoolRuntime {
         fallback: FilesystemFallback,
     ) -> Result<FilesystemIssue> {
         use FilesystemIssue::*;
-        let after_selection = match fallback {
-            FilesystemFallback::WithTail(key, bytes) => Some((key, bytes)),
-            _ => None,
-        };
         self.ensure_publishable()?;
         if !self.admit_filesystem_cut(cut)? {
             return Err(PoolRuntimeError::Io {
@@ -2741,11 +2736,7 @@ impl PoolRuntime {
         let Some(host) = turn.publication_host() else {
             return Err(self.fence_hosted_publication("lost filesystem publication turn"));
         };
-        if cut.post_only() && (after_selection.is_some() || !self.can_project_filesystem(update.dataset_id))
-        { return Ok(NotApplicable); }
-        if after_selection.is_some() && update.dataset_id != ROOT_DATASET_ID {
-            return Err(PoolRuntimeError::InvalidFilesystem("named filesystem cannot publish a root derivative"));
-        }
+        if cut.post_only() && !self.can_project_filesystem(update.dataset_id) { return Ok(NotApplicable); }
         let Some(mut plan) = self.plan_combined_filesystem_checkpoint(update, reclaim, transaction, true)?
             else { return Ok(NotApplicable); };
         let mut unfunded = false;
@@ -2757,7 +2748,7 @@ impl PoolRuntime {
             let queue = plan.next.filesystem_reclaim_indexes.get(&update.dataset_id).copied();
             let offer = RootOffer {
                 closure: plan, len: quote.len, protected: quote.preview, deadline: None,
-                contract: RootContract::File { source, derivative: after_selection },
+                contract: RootContract::File { source },
             };
             match self.issue_root(turn, offer)? {
                 RootIssue::Posted(flight) => return Ok(Posted(PostedFilesystemCheckpoint {
@@ -2779,10 +2770,6 @@ impl PoolRuntime {
         // lower decline may nevertheless have observed a different append
         // frontier. Discard its preview, not the signed dependency list.
         match fallback {
-            FilesystemFallback::WithTail(key, bytes) => {
-                self.ensure_filesystem_tail(key, bytes, transaction)?;
-                self.select_filesystem_floor(update, plan, Some(bytes))?;
-            }
             FilesystemFallback::Coupled => {
                 if !self.can_protect_coupled_raw_root() {
                     return Err(PoolRuntimeError::CorruptRoot("protected filesystem transaction lost its Pool authority"));
@@ -2792,7 +2779,7 @@ impl PoolRuntime {
             FilesystemFallback::Ordinary => {
                 self.ensure_filesystem_fallback(update)?;
                 let remaining = if unfunded { Some(plan) } else { self.select_combined_filesystem(plan)? };
-                if let Some(plan) = remaining { self.select_filesystem_floor(update, plan, None)?; }
+                if let Some(plan) = remaining { self.select_filesystem_floor(update, plan)?; }
             }
         }
         Ok(Selected)
@@ -2841,18 +2828,9 @@ impl PoolRuntime {
     }
 
     #[cfg(target_os = "linux")]
-    fn require_posted_root(&mut self, job: &mut PostedFilesystemCheckpoint,
-        derivative: Option<publication::DerivativePhase>,
-    ) -> Result<()> {
-        let admissible = match derivative {
-            Some(expected) => job.flight.owes_derivative() && matches!(self.publisher,
-                Publisher::Derivative { generation, bytes, phase }
-                    if generation == self.generation() && phase == expected
-                        && bytes != 0 && bytes == job.flight.pending.protected_tail()),
-            None => !job.flight.owes_derivative() && self.publisher.idle(),
-        };
+    fn require_posted_root(&mut self, job: &mut PostedFilesystemCheckpoint) -> Result<()> {
         if !self.owns_posted_checkpoint(job)
-            || !admissible
+            || !self.publisher.idle()
             || job.flight.generation.checked_add(1) != Some(self.generation())
             || !self.matches_posted_filesystem(job)
         {
@@ -2862,40 +2840,13 @@ impl PoolRuntime {
         Ok(())
     }
 
-    /// Only after re-reading the typed root. No new generation quote or
-    /// independent claim can be introduced between selection and this pair.
-    #[cfg(target_os = "linux")]
-    pub fn post_filesystem_derivative(&mut self, job: &mut PostedFilesystemCheckpoint,
-        key: ObjectKey, bytes: &[u8],
-    ) -> Result<()> {
-        self.require_posted_root(job, Some(publication::DerivativePhase::Owed))?;
-        self.pool.post_hosted_derivative(&mut job.flight.pending, key, bytes).map_err(|error| {
-            self.abort_posted_filesystem_checkpoint(job);
-            PoolRuntimeError::PublicationOutcomeUncertain(error)
-        })?;
-        let Publisher::Derivative { phase, .. } = &mut self.publisher else { unreachable!() };
-        *phase = publication::DerivativePhase::Posted;
-        Ok(())
-    }
-
-    #[cfg(target_os = "linux")]
-    pub fn collect_filesystem_derivative(&mut self, job: &mut PostedFilesystemCheckpoint) -> Result<bool> {
-        self.require_posted_root(job, Some(publication::DerivativePhase::Posted))?;
-        let complete = self.pool.collect_hosted_derivative(&mut job.flight.pending).map_err(|error| {
-            self.abort_posted_filesystem_checkpoint(job);
-            PoolRuntimeError::PublicationOutcomeUncertain(error)
-        })?;
-        if complete { self.finish_flight(&mut job.flight); }
-        Ok(complete)
-    }
-
-    /// The owner has re-read the typed root and joined its derivative.
+    /// The owner has re-read the typed root.
     /// Check the exact selection before the commit tail can service debt.
     #[cfg(target_os = "linux")]
     pub fn begin_posted_filesystem_sync<'a>(
         &mut self, job: &'a mut PostedFilesystemCheckpoint,
     ) -> Result<PostedFilesystemSync<'a>> {
-        self.require_posted_root(job, None)?;
+        self.require_posted_root(job)?;
         let (selected, queue) = (job.successor, job.queue);
         Ok(PostedFilesystemSync { job, selected, queue, generation: self.generation() })
     }
@@ -2940,27 +2891,9 @@ impl PoolRuntime {
         reclaim: Option<FilesystemReclaimQueueUpdate<'_>>,
         transaction: &[(ObjectKey, Vec<u8>)],
     ) -> Result<()> {
-        self.publish_filesystem_with_floor(update, reclaim, transaction, None)
-    }
-
-    /// A clean pre-post decline may change the carrier, never the protected
-    /// suffix. The guarded publisher prices its own receipt ceiling, turns
-    /// and dependencies. Include the derivative pair above ordinary Data
-    /// reserves all the way to its last actual capacity test.
-    pub fn publish_filesystem_with_tail(
-        &mut self, update: &DatasetRootUpdate<'_>, reclaim: Option<FilesystemReclaimQueueUpdate<'_>>,
-        transaction: &[(ObjectKey, Vec<u8>)], tail: (ObjectKey, u64),
-    ) -> Result<()> {
-        let (key, len) = tail;
-        self.ensure_filesystem_tail(key, len, transaction)?;
-        self.publish_filesystem_with_floor(update, reclaim, transaction, Some(len))
-    }
-
-    fn ensure_filesystem_tail(&self, key: ObjectKey, len: u64, transaction: &[(ObjectKey, Vec<u8>)]) -> Result<()> {
-        if len == 0 || self.pool.raw_primary_store().contains_key(key)
-            || transaction.iter().any(|(dependency, _)| *dependency == key)
-        { return Err(StoreError::NoSpace.into()); }
-        Ok(())
+        self.ensure_filesystem_fallback(update)?;
+        let plan = self.next_metadata_with_roots_and_reclaim(std::slice::from_ref(update), reclaim, transaction)?;
+        self.select_filesystem_floor(update, plan)
     }
 
     fn ensure_filesystem_fallback(&self, update: &DatasetRootUpdate<'_>) -> Result<()> {
@@ -2972,20 +2905,7 @@ impl PoolRuntime {
         Ok(())
     }
 
-    fn publish_filesystem_with_floor(
-        &mut self,
-        update: &DatasetRootUpdate<'_>,
-        reclaim: Option<FilesystemReclaimQueueUpdate<'_>>,
-        transaction: &[(ObjectKey, Vec<u8>)],
-        suffix: Option<u64>,
-    ) -> Result<()> {
-        self.ensure_filesystem_fallback(update)?;
-        let plan = self.next_metadata_with_roots_and_reclaim(std::slice::from_ref(update), reclaim, transaction)?;
-        self.select_filesystem_floor(update, plan, suffix)
-    }
-
-    fn select_filesystem_floor(&mut self, update: &DatasetRootUpdate<'_>, plan: RootClosure<'_>,
-        suffix: Option<u64>) -> Result<()> {
+    fn select_filesystem_floor(&mut self, update: &DatasetRootUpdate<'_>, plan: RootClosure<'_>) -> Result<()> {
         self.ensure_filesystem_fallback(update)?;
         let RootClosure { mut next, entries } = plan;
         let floor = next.file_reservations.total.max(self.root.file_reservations.total);
@@ -2993,11 +2913,6 @@ impl PoolRuntime {
             self.held_independent_file_payload(floor)?
         } else {
             self.held_payload_with_grants(floor)?
-        };
-        let protected = match suffix {
-            None => protected,
-            Some(len) => protected.checked_add(self.pool.raw_checkpoint_suffix_cost(len, entries.len())?)
-                .ok_or(StoreError::NoSpace)?,
         };
         self.check_root_for_selection(&mut next)?;
         if protected == 0 && self.pending_metadata.is_none()
@@ -5576,7 +5491,7 @@ impl PoolRuntime {
 
     /// One existing selected filesystem can be projected without touching
     /// catalog membership. This is not permission for split publication,
-    /// reclaim of another dataset's queue, or a post-selection derivative.
+    /// reclaim of another dataset's queue, or a later guarded write.
     pub fn can_project_filesystem(&self, id: DatasetId) -> bool {
         self.projection_source(id).is_some()
     }
@@ -18956,9 +18871,6 @@ mod tests {
         drop(held);
         let turn = host.transactions().try_checkpoint().unwrap();
         let cut = FilesystemCut::projected(&turn);
-        assert!(matches!(owner.issue_combined_filesystem_checkpoint(
-            cut, &update, None, &entries, FilesystemFallback::WithTail(key, 1),
-        ).unwrap(), FilesystemIssue::NotApplicable));
         let wrong_queue = FilesystemReclaimQueueUpdate { dataset_id: ROOT_DATASET_ID, index: &[], pages: &[] };
         assert!(matches!(owner.issue_combined_filesystem_checkpoint(
             cut, &update, Some(wrong_queue), &entries, FilesystemFallback::Coupled,
@@ -18993,7 +18905,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "requires isolated Linux root and a running production tidefs-io provider"]
-    fn derivative_admits_no_successor_and_releases_only_after_its_terminal() {
+    fn selected_filesystem_keeps_its_turn_until_typed_confirmation_or_fence() {
         fn join(mut collect: impl FnMut() -> Result<bool>) {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
             while !collect().unwrap() {
@@ -19002,7 +18914,7 @@ mod tests {
             }
         }
 
-        for cancel in [Some(false), Some(true), None] {
+        for cancel in [false, true] {
             let dir = tempfile::tempdir().unwrap();
             let mut owner = runtime(dir.path());
             let fence = std::fs::File::create(dir.path().join("claim")).unwrap();
@@ -19012,40 +18924,28 @@ mod tests {
                 "root", ROOT_DATASET_ID, DatasetType::Filesystem, Vec::new(),
                 DatasetFlags::NONE, SyncGuarantee::Local, 1, b"predecessor",
             ).unwrap();
-            let key = ObjectKey::from_name(b"protected derivative marker");
-            let marker = b"exact marker bytes";
+            let key = ObjectKey::from_name(b"committed dependency");
+            let entries = [(key, b"signed row".to_vec())];
             let update = DatasetRootUpdate {
                 dataset_id: ROOT_DATASET_ID, kind: DatasetRootKind::Filesystem,
                 semantic_generation: 2, bytes: b"successor", unwritten_bytes: 0,
             };
             let turn = host.transactions().try_checkpoint().unwrap();
             let FilesystemIssue::Posted(mut job) = owner.issue_combined_filesystem_checkpoint(
-                FilesystemCut::live(&turn), &update, None, &[],
-                FilesystemFallback::WithTail(key, marker.len() as u64),
-            ).unwrap() else { panic!("the serial publisher cannot exercise derivative custody"); };
-            let mut payload = PayloadClaim::new(&owner.pending_payload);
+                FilesystemCut::live(&turn), &update, None, &entries, FilesystemFallback::Ordinary,
+            ).unwrap() else { panic!("expected a posted selection"); };
             join(|| owner.finish_combined_filesystem_checkpoint(&mut job));
-            assert!(owner.hosted_exclusive_writer() && !owner.can_admit_checkpoint_successor());
-            assert!(matches!(payload.replace(&owner, 0, 0), Err(PoolRuntimeError::InvalidPayloadClaim)));
+            assert!(owner.publisher.idle());
+            assert!(host.transactions().try_checkpoint().is_none(), "the caller still owns the turn");
             assert_eq!(owner.load_dataset_root(ROOT_DATASET_ID, DatasetRootKind::Filesystem).unwrap(), b"successor");
-
-            if cancel != Some(false) {
-                owner.post_filesystem_derivative(&mut job, key, marker).unwrap();
-                assert!(owner.hosted_exclusive_writer() && !owner.can_admit_checkpoint_successor());
-                assert!(matches!(payload.replace(&owner, 0, 0), Err(PoolRuntimeError::InvalidPayloadClaim)));
-            }
-            if cancel.is_some() {
+            if cancel {
+                // Lost local confirmation after a valid terminal is not a
+                // lost provider reply. It must still fence this import.
                 owner.abort_posted_filesystem_checkpoint(&mut job);
-                assert!(host.lost() && owner.publication_requires_reopen());
-                assert!(owner.post_filesystem_derivative(&mut job, key, marker).is_err());
-                drop(turn);
-                assert!(host.transactions().try_checkpoint().is_none());
+                assert!(!host.lost() && owner.publication_requires_reopen());
+                assert!(owner.begin_posted_filesystem_sync(&mut job).is_err());
                 continue;
             }
-
-            join(|| owner.collect_filesystem_derivative(&mut job));
-            assert!(!owner.hosted_exclusive_writer() && owner.publisher.idle());
-            assert_eq!(owner.pool().get_with_current_receipt(DeviceIoClass::Data, key).unwrap().unwrap().0.as_slice(), marker);
             let sync = owner.begin_posted_filesystem_sync(&mut job).unwrap();
             assert!(owner.try_finish_posted_filesystem_sync(sync).unwrap());
             drop(turn);

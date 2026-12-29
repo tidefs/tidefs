@@ -1,35 +1,50 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Arith Bool Lia.
+From Stdlib Require Import Arith Bool Lia List.
 
+(* The serial singleton no longer owes a second publication. A real pair
+   or interrupted attachment remains a guarded recovery obligation. *)
 Inductive phase := Canonical | Marker | Receipt | Complete | Fenced.
-Inductive edge : phase -> phase -> Prop :=
-| marker_verified : edge Canonical Marker
-| receipt_verified : edge Marker Receipt
-| exact_full : edge Receipt Complete
-| failed p : edge p Fenced.
-
-Definition may_ack p same_stamp current fresh :=
-  match p with Complete => same_stamp && current && fresh | _ => false end.
-
-Theorem no_early_ack p s c f : may_ack p s c f = true -> p = Complete.
-Proof. destruct p; cbn; congruence. Qed.
-
-Theorem no_receipt_before_marker p : edge p Receipt -> p = Marker.
-Proof. intro H. inversion H. reflexivity. Qed.
-
-Theorem no_complete_before_receipt p : edge p Complete -> p = Receipt.
-Proof. intro H. inversion H. reflexivity. Qed.
-
-(* HELD blocks ordinary installs and the follower gate requires WORK.
-   Reusing the stamp without WORK leaves the already paid WRITE intact. *)
-Definition grants_follower held work := held && work.
-Theorem held_suffix_admits_no_new_follower : grants_follower true false = false.
+Module RootProjection.
+Import ListNotations.
+Inductive evidence := Failed | Present | Absent.
+Inductive action := Refuse | Guarded | Project.
+Definition choose (eligible vacant clear : bool) (strict : evidence) :=
+  if eligible && vacant && clear then
+    match strict with Failed => Refuse | Present => Guarded | Absent => Project end
+  else Guarded.
+Theorem no_unchecked_omission e v c s : choose e v c s = Project <->
+  e = true /\ v = true /\ c = true /\ s = Absent.
+Proof. destruct e,v,c,s; cbn; intuition discriminate. Qed.
+Theorem error_is_not_absence e v c : choose e v c Failed <> Project.
+Proof. destruct e,v,c; discriminate. Qed.
+(* Materialization validates one complete set of rows. The bit is the
+   zero-link predicate, checked against directory reachability. *)
+Definition inode := (nat * bool)%type.
+Definition projected (rows : list inode) := map fst (filter snd rows).
+Lemma selected_only rows id : In id (projected rows) <-> In (id,true) rows.
+Proof.
+  unfold projected. rewrite in_map_iff.
+  split.
+  - intros [[k z] [E H]]. apply filter_In in H. cbn in E, H.
+    destruct H as [Hin Hz]. subst. exact Hin.
+  - intro H. exists (id, true). split; [reflexivity|].
+    apply filter_In. split; [exact H|reflexivity].
+Qed.
+Definition recover (writable : bool) rows := if writable then projected rows else [].
+Theorem no_readonly_reap rows : recover false rows = [].
 Proof. reflexivity. Qed.
-
-Print Assumptions no_early_ack.
-Print Assumptions no_receipt_before_marker.
-Print Assumptions no_complete_before_receipt.
-Print Assumptions held_suffix_admits_no_new_follower.
+Theorem exact_after_loss rows id : In id (recover true rows) <-> In (id,true) rows.
+Proof. apply selected_only. Qed.
+Theorem cut_before_selection old next id :
+  ~ In (id,true) old -> In (id,true) next ->
+  ~ In id (recover true old) /\ In id (recover true next).
+Proof. rewrite !exact_after_loss. auto. Qed.
+End RootProjection.
+Print Assumptions RootProjection.no_unchecked_omission.
+Print Assumptions RootProjection.error_is_not_absence.
+Print Assumptions RootProjection.no_readonly_reap.
+Print Assumptions RootProjection.cut_before_selection.
+Print Assumptions RootProjection.exact_after_loss.
 
 (* A selected zero-link inode, not a derivative orphan log, requires
    cleanup. A raw write without its placement receipt is not a Pool
@@ -47,9 +62,8 @@ Theorem no_marker_authority p : reconcile false p = false.
 Proof. reflexivity. Qed.
 End DerivativeRecovery.
 
-(* The hosted singleton may have completed only the first of its two
-   derivative appends. Abort just that exact unpublished tail. No receipt
-   deletion, history search or authority over inode state is involved. *)
+(* A guarded write can leave a body without its receipt. Abort just that
+   exact unpublished tail. No receipt deletion or history search. *)
 Module AbortMarker.
 Definition may_abort (selected final_frame bytes_match zero_links receipt : bool) :=
   selected && final_frame && bytes_match && zero_links && negb receipt.

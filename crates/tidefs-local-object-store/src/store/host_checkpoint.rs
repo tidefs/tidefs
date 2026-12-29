@@ -113,8 +113,7 @@ type FilePair<'a> = (ObjectKey, &'a [u8], &'a [u8]);
 type AppendRecord<'a> = (ObjectKey, &'a [u8]);
 
 /// The same borrowed payload and exact name, in body/receipt order, for
-/// byte pricing, gathering and sealed readback. A names-only reservation
-/// (the derivative tail) does not increase this stream's record count.
+/// byte pricing, gathering and sealed readback.
 #[derive(Clone, Copy)]
 struct AppendRecords<'a> {
     pairs: &'a [FilePair<'a>],
@@ -377,27 +376,6 @@ impl RawHostPrefix {
         result
     }
 
-    pub(crate) fn post_derivative(&self, offer: Offer, path: &Path, full: bool) -> Result<Pending> {
-        let result = (|| {
-            if !self.owner.host_selecting() || !self.owner.allows_mutation()
-                || self.append.visible != 1 || !self.exclusion.start_send()
-            { return Err(invalid()); }
-            let span = self.append.span;
-            let selected = span.selector().encode(span.identity());
-            let witnesses = [(raw_span::SELECTOR, selected.as_slice()),
-                (raw_span::SELECTOR + raw_span::ALIGN, selected.as_slice())];
-            let receipt = self.exclusion.receipt_selection.hosted_predecessor();
-            let barrier = Barrier::derivative(raw_receipt_wire::OFFSETS, &receipt,
-                self.append.start, &witnesses, full)
-                .map_err(|error| io_error("seal protected derivative append", path, error))?;
-            let pending = self.append.post(barrier, offer, path)?;
-            self.exclusion.confirm_send();
-            Ok(pending)
-        })();
-        if result.is_err() { self.owner.fence_transition(); }
-        result
-    }
-
 }
 
 impl Drop for RawHostPrefix {
@@ -578,27 +556,7 @@ impl LocalObjectStore {
             keys.push(receipt);
         }
         if !keys.unique() { return Err(invalid()); }
-        self.stage_host_fresh_records(start, bytes, first, rows, &[], keys)
-    }
-
-    /// One half of the attached pair. Only the exact Pool owner chooses
-    /// this name; the marker and receipt keep distinct protected barriers.
-    pub(crate) fn stage_host_derivative_frame(&mut self, key: ObjectKey, payload: &[u8]) -> Result<RawHostPrefix> {
-        if self.index_location(&key).is_some() || !self.version_locations(key).is_empty()
-            || self.raw_named_birth_held(key) || key == crate::pool::Pool::canonical_root_key()
-        { return Err(invalid()); }
-        let tail = [(key, payload)];
-        let bytes = Self::checked_record_total_len_u64(payload.len() as u64);
-        let start = self.host_prefix_offset(bytes).ok_or_else(invalid)?;
-        let mut keys = AppendNames::with_capacity(1);
-        keys.push(key);
-        self.stage_host_fresh_records(start, bytes, self.next_sequence, &[], &tail, keys)
-    }
-
-    fn stage_host_fresh_records(&mut self, start: u64, bytes: u64, first: u64,
-        pairs: &[FilePair<'_>], tail: &[AppendRecord<'_>], keys: AppendNames,
-    ) -> Result<RawHostPrefix> {
-        let expected = AppendRecords { pairs, names: &keys, tail };
+        let expected = AppendRecords { pairs: rows, names: &keys, tail: &[] };
         let owner = Arc::clone(self.pool_raw_mutation_allowed.as_ref().ok_or_else(invalid)?);
         let selection = self.raw_receipt_selection.ok_or_else(invalid)?;
         let prior_digest_count = self.segment_record_digests.len();
@@ -737,14 +695,7 @@ impl LocalObjectStore {
         &mut self, start: u64, bytes: u64, first: u64,
         rows: &[(ObjectKey, &[u8], &[u8])], root: &[u8], encoded: &[u8], prior_body: Option<RawPriorBody>,
     ) -> Result<RawHostCheckpoint> {
-        self.stage_host_checkpoint_exact(start, bytes, first, rows, root, encoded, prior_body, None, None)
-    }
-
-    pub(crate) fn stage_host_checkpoint_with_derivative(
-        &mut self, start: u64, bytes: u64, first: u64, rows: &[(ObjectKey, &[u8], &[u8])],
-        root: &[u8], encoded: &[u8], derivative: ObjectKey,
-    ) -> Result<RawHostCheckpoint> {
-        self.stage_host_checkpoint_exact(start, bytes, first, rows, root, encoded, None, None, Some(derivative))
+        self.stage_host_checkpoint_exact(start, bytes, first, rows, root, encoded, prior_body, None)
     }
 
     /// Only a new per-root lifetime row may join a hosted prepare image.
@@ -769,13 +720,12 @@ impl LocalObjectStore {
         &mut self, start: u64, bytes: u64, first: u64, rows: &[(ObjectKey, &[u8], &[u8])],
         root: &[u8], encoded: &[u8], entry: DeadObjectEntry,
     ) -> Result<RawHostCheckpoint> {
-        self.stage_host_checkpoint_exact(start, bytes, first, rows, root, encoded, None, Some(entry), None)
+        self.stage_host_checkpoint_exact(start, bytes, first, rows, root, encoded, None, Some(entry))
     }
 
     fn stage_host_checkpoint_exact(
         &mut self, start: u64, bytes: u64, first: u64, rows: &[(ObjectKey, &[u8], &[u8])],
         root: &[u8], encoded: &[u8], prior_body: Option<RawPriorBody>, reclaim: Option<DeadObjectEntry>,
-        derivative: Option<ObjectKey>,
     ) -> Result<RawHostCheckpoint> {
         use crate::pool::{Pool, canonical_root_receipt_key};
         let funded = if let Some(entry) = reclaim {
@@ -796,7 +746,7 @@ impl LocalObjectStore {
         let tail = [(Pool::canonical_root_key(), root), (canonical_root_receipt_key(), encoded),
             reclaim_row.unwrap_or((Pool::canonical_root_key(), &[]))];
         let tail = &tail[..2 + usize::from(reclaim_row.is_some())];
-        let n = rows.len().checked_mul(2).and_then(|n| n.checked_add(tail.len() + 2 * usize::from(derivative.is_some())))
+        let n = rows.len().checked_mul(2).and_then(|n| n.checked_add(tail.len()))
             .ok_or_else(invalid)?;
         let mut keys = AppendNames::with_capacity(n);
         for &(key, _, _) in rows {
@@ -804,15 +754,6 @@ impl LocalObjectStore {
             keys.push(crate::pool::placement_receipt_object_key(key));
         }
         for &(key, _) in tail { keys.push(key); }
-        if let Some(key) = derivative {
-            let receipt = crate::pool::placement_receipt_object_key(key);
-            if keys.contains(&key) || keys.contains(&receipt) || !self.raw_body_slots_available(key, receipt) {
-                return Err(invalid());
-            }
-            // Names only; these bytes and births do not belong to prepare.
-            keys.push(key);
-            keys.push(receipt);
-        }
         let expected = AppendRecords { pairs: rows, names: &keys, tail };
         let end = start.checked_add(bytes).and_then(|end| end.checked_add(RECORD_HEADER_LEN_U64)).ok_or_else(invalid)?;
         if !keys.unique() || expected.exact_bytes() != Some(bytes) || prior_body.as_ref().is_some_and(|prior| {
@@ -1283,18 +1224,17 @@ mod tests {
     }
 
     #[test]
-    fn prefix_names_keep_wire_order_and_exclude_reserved_tail_without_emitting_it() {
+    fn prefix_names_keep_wire_order_and_detect_aliases_after_spill() {
         let a = ObjectKey::from_name(b"file a");
         let b = ObjectKey::from_name(b"file b");
         let tail = ObjectKey::from_name(b"selected tail");
-        let reserved = ObjectKey::from_name(b"unwritten derivative");
         let receipt = crate::pool::placement_receipt_object_key;
         let rows: [FilePair<'_>; 2] = [(a, b"A", b"receipt A"), (b, b"BB", b"receipt B")];
         let trailing: [AppendRecord<'_>; 1] = [(tail, b"tail")];
         let mut keys = AppendNames::with_capacity(INLINE_APPEND_NAMES);
-        for key in [a, receipt(a), b, receipt(b), tail, reserved] { keys.push(key); }
+        for key in [a, receipt(a), b, receipt(b), tail] { keys.push(key); }
         assert!(matches!(&keys, AppendNames::Inline { .. }));
-        assert!(keys.unique() && keys.contains(&reserved));
+        assert!(keys.unique() && keys.contains(&tail));
         let expected = AppendRecords { pairs: &rows, names: &keys, tail: &trailing };
         let exact: [AppendRecord<'_>; 5] = [(a, b"A"), (receipt(a), b"receipt A"),
             (b, b"BB"), (receipt(b), b"receipt B"), (tail, b"tail")];
@@ -1302,6 +1242,7 @@ mod tests {
         assert_eq!(expected.exact_bytes(), Some(exact.iter().map(|(_, payload)| {
             LocalObjectStore::checked_record_total_len_u64(payload.len() as u64)
         }).sum()));
+        keys.push(ObjectKey::from_name(b"spill boundary"));
         keys.push(a);
         assert!(matches!(&keys, AppendNames::Heap(_)));
         assert!(!keys.unique(), "spill must preserve and detect every exact name");

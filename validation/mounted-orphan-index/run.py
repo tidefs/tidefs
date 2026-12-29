@@ -51,7 +51,7 @@ def births(member):
                 bodies[seq] = tuple(struct.unpack_from('<Q', media, pos + 108 + i * 40)[0]
                                     for i in range(count))
             elif (media[pos+56:pos+64] == b'TFSPRCPT' and length >= 58
-                  and media[pos+96:pos+104] == b'TFSPRC3\0' and media[pos+104:pos+136] == KEY):
+                  and media[pos+96:pos+104] in (b'TFSPRC2\0', b'TFSPRC3\0') and media[pos+104:pos+136] == KEY):
                 receipts.add(seq)
     return bodies, receipts
 
@@ -66,7 +66,7 @@ def write_sync(path, value):
         os.fsync(f.fileno())
 
 
-def run(cli, scratch, expected, fault):
+def run(cli, scratch, expected, fault, once):
     with tempfile.TemporaryDirectory(prefix='orphan-index.', dir=scratch) as root:
         base = Path(root)
         name = 'orphanqa'
@@ -161,7 +161,10 @@ def run(cli, scratch, expected, fault):
             first_ino = unlink_open(first)
             dir_sync()
             before = births(member)
-            assert before[0][max(before[0])] == (first_ino,) and before[1], before
+            if expected == 'project':
+                assert before == ({}, set()), before
+            else:
+                assert before[0][max(before[0])] == (first_ino,) and before[1], before
             latencies_ms = []
             for i in range(8):
                 t = time.monotonic_ns()
@@ -178,34 +181,59 @@ def run(cli, scratch, expected, fault):
                 assert before == after, (before, after)
             assert os.pread(held[0], 65536, 0) == data('first')
             if fault is not None:
-                # Locate precisely the previous index body. This leaves bytes
-                # unmodified so import can still inspect the real medium.
-                header = struct.pack('<Q', max(before[0]))
-                with member.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
-                    offsets = []
-                    start = 0
-                    while (pos := media.find(b'VLOSREC1', start)) != -1:
-                        start = pos + 8
-                        if media[pos+16:pos+24] == header and media[pos+56:pos+88] == KEY:
-                            offsets.append(pos)
-                assert len(offsets) == 1, offsets
+                if expected == 'project':
+                    # Wait for the *next* selected generation. An old-root
+                    # read during preparation is never the target.
+                    with member.open('rb') as f:
+                        choices = [os.pread(f.fileno(), 216, i) for i in (282624, 286720, 290816)]
+                    assert len(choices[0]) == 216 and len(set(choices)) == 1
+                    target = ('once ' if once else 'root ') + str(struct.unpack_from('<Q', choices[0])[0] + 1)
+                else:
+                    header = struct.pack('<Q', max(before[0]))
+                    with member.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+                        offsets = []
+                        start = 0
+                        while (pos := media.find(b'VLOSREC1', start)) != -1:
+                            start = pos + 8
+                            if media[pos+16:pos+24] == header and media[pos+56:pos+88] == KEY:
+                                offsets.append(pos)
+                    assert len(offsets) == 1, offsets
+                    target = 'marker ' + str(offsets[0])
                 fd = os.open(peer, os.O_RDWR)
                 try:
                     assert os.write(fd, data('fault-selected')) == 65536
-                    arm.write_text(str(offsets[0]))
-                    for _ in range(2):
+                    pending = base / 'fault.new'
+                    pending.write_text(target)
+                    pending.replace(arm)
+                    if once:
+                        os.fsync(fd)
+                    for attempt in (() if once else (0, 1)):
                         try:
                             os.fsync(fd)
                         except OSError as error:
                             assert error.errno == errno.EIO, error
+                            if attempt == 0:
+                                assert not arm.exists(), 'error before the requested read'
+                                hits = (base / 'live.log').read_text().count('selected frame retry')
                         else:
-                            raise AssertionError('failed post-selection read acknowledged fsync')
+                            raise AssertionError(f'failed post-selection read acknowledged fsync {attempt}')
                 finally:
                     try:
                         os.close(fd)
                     except OSError as error:
-                        assert error.errno == errno.EIO, error
-                assert not arm.exists() and 'orphan index pread EIO' in (base / 'live.log').read_text()
+                        assert not once and error.errno == errno.EIO, error
+                log = (base / 'live.log').read_text()
+                lines = [line for line in log.splitlines() if line.startswith(f'{target} pread EIO at ')]
+                assert not arm.exists() and len(lines) == 1, lines
+                if expected == 'project':
+                    offset, count = lines[0].split()[-2:]
+                    assert int(count.split('=')[1]) > 96
+                    retry = f'selected frame retry offset={offset} count=96 blocked={int(not once)}'
+                    assert log.count(retry) == 1, log
+                    if not once:
+                        assert hits == log.count('selected frame retry'), 'fenced sync retried the member'
+                    elif peer.read_bytes() != data('fault-selected'):
+                        raise AssertionError('verified retry lost the new bytes')
                 assert births(member) == after
                 cut()
                 mount('fault-reopen')
@@ -214,13 +242,17 @@ def run(cli, scratch, expected, fault):
                 assert peer.read_bytes() == data('fault-selected')
                 assert guard.read_bytes() == data('guard') and second.read_bytes() == data('second')
                 export()
-                print('read fault: no success or index rewrite, fenced retry, exact selected data', flush=True)
+                outcome = 'verified split retry' if once else 'EIO on sync and retry'
+                print(f'read fault: {outcome}, no index rewrite, exact selected data', flush=True)
                 return
             second_ino = unlink_open(second)
             dir_sync()
             changed = births(member)
-            assert after[1] < changed[1], (after, changed)
-            assert set(changed[0][max(changed[0])]) == {first_ino, second_ino}, changed
+            if expected == 'project':
+                assert changed == before
+            else:
+                assert after[1] < changed[1], (after, changed)
+                assert set(changed[0][max(changed[0])]) == {first_ino, second_ino}, changed
             assert os.pread(held[1], 65536, 0) == data('second')
             assert logical_used() == 262144
             # Keep both handles until owner loss; do not let their close do cleanup.
@@ -244,6 +276,8 @@ def run(cli, scratch, expected, fault):
                     export()
                 else:
                     cut()
+            if expected == 'project':
+                assert births(member) == before
             print(f'{expected}: reopens exact; usage 262144 -> 131072; both names reusable', flush=True)
         except BaseException:
             for log in sorted(base.glob('*.log')):
@@ -317,16 +351,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('cli', type=Path)
     parser.add_argument('scratch', type=Path)
-    parser.add_argument('expected', choices=['rewrite', 'reuse', 'zfs'])
+    parser.add_argument('expected', choices=['rewrite', 'reuse', 'project', 'zfs'])
     parser.add_argument('--fault', type=Path)
+    parser.add_argument('--once', action='store_true', help='allow the split retry after one failed root transfer')
     args = parser.parse_args()
+    if args.once and (args.fault is None or args.expected != 'project'):
+        parser.error('--once requires project and --fault')
     assert os.geteuid() == 0 and os.stat('/proc/self/ns/mnt').st_ino != os.stat('/proc/1/ns/mnt').st_ino
     assert args.scratch.is_mount() and Path('/run').is_mount() and args.cli.is_file()
     assert not list(Path('/sys/fs/fuse/connections').iterdir())
     if args.expected == 'zfs':
         reference(args.scratch)
     else:
-        run(args.cli.resolve(), args.scratch, args.expected, args.fault and args.fault.resolve())
+        run(args.cli.resolve(), args.scratch, args.expected, args.fault and args.fault.resolve(), args.once)
     assert not list(Path('/sys/fs/fuse/connections').iterdir())
 
 

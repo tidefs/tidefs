@@ -35,28 +35,7 @@ Print Assumptions durable.
 Print Assumptions no_second_attempt.
 Print Assumptions keep_target.
 
-(* The first derivative orphan row is written only after selecting the
-   new namespace. Reserve the Data pair and a placement generation before
-   opening a successor. A concurrent disjoint batch can need three more
-   generations but cannot consume this one. *)
 From Stdlib Require Import Lia.
-Module OrphanTail.
-Definition admitted (free old suffix younger : nat) :=
-  old + suffix <= free /\ younger <= free - old - suffix.
-Theorem suffix_remains free old suffix younger :
-  admitted free old suffix younger -> old + younger + suffix <= free.
-Proof. unfold admitted; lia. Qed.
-Theorem receipt_remains (left checkpoint peer : nat) :
-  checkpoint + 4 <= left -> peer <= 3 -> checkpoint + peer + 1 <= left.
-Proof. lia. Qed.
-Definition acknowledge (root indexed barrier : bool) := root && indexed && barrier.
-Theorem needs_marker root barrier : acknowledge root false barrier = false.
-Proof. destruct root; reflexivity. Qed.
-Print Assumptions suffix_remains.
-Print Assumptions receipt_remains.
-Print Assumptions needs_marker.
-End OrphanTail.
-
 Module RenameParents.
 (* Bind the backing parent, not the carrier's root alias. Reuse an
    authorization check only on both exact observations. *)
@@ -67,7 +46,7 @@ Print Assumptions must_bind.
 End RenameParents.
 
 Module RefusedRename.
-(* Neither carrier may spend a fresh orphan's tail. Position of an
+(* Neither carrier may select an unfunded replacement. Position of an
    older edit is not equivalent to ownership by this rename. *)
 Inductive path := Native | Guarded.
 Inductive result := Refused | Unsure | Selected.
@@ -136,23 +115,23 @@ Print Assumptions earlier_survives.
 End RefusalBoundary.
 
 Module PostedOrphan.
-(* The only operation between canonical join and marker post is a
-   verification of the selected typed root against the original edit.
-   No release or second selection can steal a parked marker. *)
-Inductive stage := PendingRoot | Marker | Receipt | Complete | Fenced.
-Inductive event := RootReadback (exact : bool) | MarkerDurable | PairDurable | Lost.
-Definition step s e :=
-  match s,e with
-  | PendingRoot, RootReadback true => Marker
-  | Marker, MarkerDurable => Receipt
-  | Receipt, PairDurable => Complete
-  | _, _ => Fenced
+(* Only the selected root can make a proposed unlink part of the live
+   projection. Neither a stale proposal nor loss can grant cleanup. *)
+Definition transfer (p : phase) (was projected : bool) : option bool :=
+  match p with
+  | Joined => Some projected
+  | RolledBack => Some was
+  | _ => None
   end.
-Lemma ordered a b c : step (step (step PendingRoot a) b) c = Complete ->
-  a = RootReadback true /\ b = MarkerDurable /\ c = PairDurable.
-Proof. destruct a as [exact | | |], b, c; try destruct exact; simpl; intro H; try discriminate; auto. Qed.
-Lemma no_late_retry s e : step (step s Lost) e = Fenced.
-Proof. destruct s,e; reflexivity. Qed.
-Print Assumptions ordered.
-Print Assumptions no_late_retry.
+Theorem selected_victim old :
+  transfer (step Posted (Status true true)) old true = Some true /\
+  transfer (step Posted Lost) old true = None /\
+  transfer (step Unissued FailedBefore) old true = Some old.
+Proof. repeat split. Qed.
+Theorem no_partial_install old selected final :
+  transfer (step Posted (Status selected final)) old true = Some true ->
+  selected = true /\ final = true.
+Proof. destruct selected, final; cbn; intuition discriminate. Qed.
+Print Assumptions selected_victim.
+Print Assumptions no_partial_install.
 End PostedOrphan.

@@ -19885,12 +19885,8 @@ fn detached_filesystem_destroy_refuses_a_selected_orphan_without_its_marker() {
     };
     let keys = FilesystemObjectKeyspace::new(id);
     {
-        let mut runtime = open();
-        // Lose only the derivative marker, not the selected inode or data.
-        assert!(runtime
-            .pool_mut()
-            .delete(DeviceIoClass::Data, keys.orphan_index())
-            .unwrap());
+        let runtime = open();
+        assert!(runtime.pool().can_project_absent_data(keys.orphan_index()).unwrap());
     }
     {
         let runtime = PoolRuntime::open_block_devices_read_only(

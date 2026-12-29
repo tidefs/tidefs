@@ -2705,30 +2705,15 @@ pub struct PoolDatasetOwner {
     worker_budget: WorkerBudget,
 }
 
-// Exclusive through preparation and selection. When the member barriers
-// are parked, the sealed group retains its rollback and completion state.
-#[cfg(target_os = "linux")]
-enum HostedTail {
-    Quiet,
-    Orphan { len: u64, stamp: u64 },
-}
+// A real auxiliary object (including its retirement) needs the guarded
+// writer. A projection needs only the zero-link rows in the signed root.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OrphanPublication { Quiet, SelectedRows, Guarded }
 
 #[cfg(target_os = "linux")]
-impl HostedTail {
-    fn price(&self, scope: FilesystemObjectKeyspace) -> Option<(ObjectKey, u64)> {
-        match self {
-            Self::Quiet => None,
-            Self::Orphan { len, .. } => Some((scope.orphan_index(), *len)),
-        }
-    }
-
-    fn current(&self, fs: &FilesystemDatasetEngine) -> bool {
-        let index = fs.orphan_index.lock().unwrap();
-        match self {
-            Self::Quiet => index.is_empty() && !index.has_pending(),
-            Self::Orphan { stamp, .. } => index.log_stamp() == Some(*stamp),
-        }
-    }
+struct HostedOrphans {
+    publication: OrphanPublication,
+    stamp: u64,
 }
 
 // This value is created only after the actual typed Pool readback.
@@ -2737,7 +2722,7 @@ struct VerifiedFilesystemRoot(persistence::FilesystemStatePublication);
 enum MountedIssue {
     Complete,
     #[cfg(target_os = "linux")]
-    Pending(Box<persistence::PostedState>),
+    Pending(Box<persistence::PostedState>, HostedOrphans),
 }
 
 struct SmallFileGroup {
@@ -9881,8 +9866,14 @@ impl PoolDatasetOwner {
         // a future full-width open, rather than mutate the read view or fail
         // the mount needed to readmit the member.
         // BackgroundOrphanReclamation handles incremental runtime orphans.
-        if recovery_policy.allows_any_mutation() && self.store.pool().has_data_placement_width()? {
+        let writable = recovery_policy.allows_any_mutation() && self.store.pool().has_data_placement_width()?;
+        let pool = self.store.pool();
+        if writable || (checkpoint_retirement_enabled(pool)
+            && pool.can_project_absent_data(self.object_keyspace().orphan_index())?)
+        {
             self.reconcile_zero_link_orphans();
+        }
+        if writable {
             self.abort_unpublished_root_orphan()?;
             let cleanup = self.cleanup_orphans()?;
             if !cleanup.is_idle() {
@@ -10039,7 +10030,8 @@ impl PoolDatasetOwner {
             .space_accounting
             .set_quota(mounted_quota_bytes.unwrap_or(0));
 
-        // Load persisted orphan index; start empty if missing or corrupt.
+        // Load any auxiliary index. The selected rows after replay, not
+        // the existence or absence of that object, decide reachability.
         let orphan_index_inner = open_recovery.load_orphan_index();
         // Production recovery must not call run_fsck during mount: fsck is
         // an explicit operator command, not a mount-time recovery authority.
@@ -10795,7 +10787,7 @@ impl PoolDatasetOwner {
         // Immediate directory removal has no content or inode tombstone.
         // Last close also retires a zero-link directory's marker.
         if record.kind() == NodeKind::Dir && record.nlink != 0 { return (Vec::new(), None); }
-        self.account_final_inode_release(record);
+        self.account_final_inode_release(record.inode_id);
         let mut rows = self.inode_release_nominations(record, true);
         let tombstone = ReclaimObjectKey(*self.object_keyspace().inode(record.inode_id).as_bytes());
         let mut queue = self.filesystem.reclaim_queue.lock().unwrap();
@@ -10978,27 +10970,17 @@ impl PoolDatasetOwner {
         Ok(record)
     }
 
-    /// Rebuild missing orphan-index entries from the committed inode state.
-    /// The index accelerates cleanup; `nlink == 0` in the selected root is the
-    /// reachability authority and therefore survives a crash between root and
-    /// auxiliary-index publication.
-    fn reconcile_zero_link_orphans(&mut self) -> usize {
-        let zero_link_records = self
-            .state
-            .inodes
-            .values()
-            .filter(|record| record.nlink == 0)
-            .cloned()
-            .collect::<Vec<_>>();
-        let mut index = self.filesystem.orphan_index.lock().unwrap();
-        let mut inserted = 0;
-        for record in zero_link_records {
-            if index.contains(record.inode_id.get()) {
-                continue;
-            }
-            inserted += usize::from(index.insert(record.inode_id.get()));
+    // Reconstruct from the selected rows *after* replay. This is not a
+    // write. Keep any guarded index loaded by recovery for its independent
+    // receipt checks and for stale entries needing reconciliation.
+    fn reconcile_zero_link_orphans(&self) {
+        let fs = &self.filesystem;
+        let mut index = fs.orphan_index.lock().unwrap();
+        let dirty = index.is_dirty();
+        for row in fs.state.inodes.values() {
+            if row.nlink == 0 { index.insert(row.inode_id.get()); }
         }
-        inserted
+        if !dirty { index.clear_dirty(); }
     }
 
     fn register_orphan(&mut self, id: InodeId) {
@@ -12762,35 +12744,19 @@ impl PoolDatasetOwner {
     /// inode record is still present. All strict Pool reads complete before
     /// the in-memory queue changes, so an uncertain manifest leaves namespace
     /// and orphan state untouched and the mount fails closed.
-    fn prepare_orphan_reclaim_entries(&mut self) -> Result<usize> {
-        let orphan_ids = self
-            .filesystem
-            .orphan_index
-            .lock()
-            .unwrap()
-            .collect_inode_ids();
+    fn prepare_orphan_reclaim_entries(&mut self, ids: &[u64]) -> Result<usize> {
         let mut prepared = BTreeMap::new();
-        let mut retained_records = Vec::new();
-
-        for inode_id_raw in orphan_ids {
-            let inode_id = InodeId::new(inode_id_raw);
-            let Some(record) = self.filesystem.state.inodes.get(&inode_id).cloned() else {
-                // A committed unlink removes the inode from the current root;
-                // its already-persisted exact queue remains the authority.
+        for &raw in ids {
+            let inode_id = InodeId::new(raw);
+            let Some(record) = self.filesystem.state.inodes.get(&inode_id) else {
+                // The already-selected exact queue owns a missing inode.
                 continue;
             };
-            if record.nlink > 0 {
-                continue;
-            }
-
-            if record.nlink == 0 {
-                retained_records.push(record.clone());
-            }
-
+            if record.nlink != 0 { continue; }
             if record.is_file_like() {
                 for entry in inode_content_reclaim_entries(
                     self.store.pool(),
-                    &record,
+                    record,
                     true,
                     self.object_keyspace(),
                 )? {
@@ -12812,14 +12778,18 @@ impl PoolDatasetOwner {
             inserted += usize::from(queue.insert(entry));
         }
         drop(queue);
-        for record in &retained_records {
-            self.account_final_inode_release(record);
+        for &raw in ids {
+            let id = InodeId::new(raw);
+            if self.filesystem.state.inodes.get(&id).is_some_and(|row| row.nlink == 0) {
+                self.account_final_inode_release(id);
+                Arc::make_mut(&mut self.filesystem.extent_allocator).remove_inode(raw);
+            }
         }
         Ok(inserted)
     }
 
     /// Mount-time orphan cleanup: synchronously reclaim all orphaned
-    /// inodes from the persistent orphan index.
+    /// inodes from the reconciled live orphan index.
     ///
     /// Called from `open` after intent log replay. Exact content and inode
     /// keys enter the durable mounted reclaim queue first; metadata cleanup
@@ -12830,10 +12800,14 @@ impl PoolDatasetOwner {
     pub(crate) fn cleanup_orphans(&mut self) -> Result<OrphanCleanupStats> {
         self.ensure_mutation_allowed("clean up mounted orphan inodes")?;
         self.filesystem.metadata_base = None;
-        let reclaim_entries_queued = self.prepare_orphan_reclaim_entries()?;
-        let mut stats = orphan_cleanup::cleanup_orphans(
+        // The owner excludes edits. Reuse the same sorted cut for the
+        // physical preflight, release of charges and metadata cleanup.
+        let ids = self.filesystem.orphan_index.lock().unwrap().collect_inode_ids();
+        let reclaim_entries_queued = self.prepare_orphan_reclaim_entries(&ids)?;
+        let mut stats = orphan_cleanup::cleanup_selected_orphans(
             &mut self.filesystem.state,
             &self.filesystem.orphan_index,
+            &ids,
         )?;
         stats.reclaim_entries_queued = reclaim_entries_queued;
         if stats.inodes_removed_from_state > 0
@@ -19267,9 +19241,8 @@ impl PoolDatasetOwner {
         self.commit_mutation(())
     }
 
-    fn account_final_inode_release(&mut self, record: &InodeRecord) {
-        let (data_bytes, reserved_bytes) =
-            self.accounted_extent_bytes(record.inode_id, 0, u64::MAX);
+    fn account_final_inode_release(&mut self, inode: InodeId) {
+        let (data_bytes, reserved_bytes) = self.accounted_extent_bytes(inode, 0, u64::MAX);
         let projected = self
             .state
             .space_accounting
@@ -22196,7 +22169,7 @@ impl PoolDatasetOwner {
             )).map(|issue| match issue {
                 MountedIssue::Complete => (),
                 #[cfg(target_os = "linux")]
-                MountedIssue::Pending(_) => unreachable!("no hosted checkpoint turn"),
+                MountedIssue::Pending(..) => unreachable!("no hosted checkpoint turn"),
             });
         self.settle_mounted_commit(attempt, result)
     }
@@ -22490,43 +22463,61 @@ impl PoolDatasetOwner {
         })
     }
 
-    /// An orphan marker follows the selected root, never leads it.
-    /// A single fresh log can be priced in full without encoding it.
-    /// Retirement, replacement and every other unquoted tail remain
-    /// guarded. None declines before any attempted hosted publication.
-    #[cfg(target_os = "linux")]
-    fn hosted_checkpoint_tail(&self) -> Result<Option<HostedTail>> {
+    // Make this choice for the edit, not for the route by which its root
+    // is published. A refusal to post cannot introduce an unpaid append.
+    fn orphan_publication(&self) -> Result<OrphanPublication> {
         let fs = &self.filesystem;
         let pool = self.store.pool();
         let key = self.object_keyspace().orphan_index();
-        if !canonical_reclaim_evidence_enabled(pool)
-            || pool.raw_primary_store().filesystem_intent_authority(fs.mounted_dataset_id).is_some()
-            // A pre-existing scan gets a guarded drain. A later observation
-            // belongs to the next drain, never to the work already priced.
-            || fs.has_marker_checks() || !fs.pending_orphan_deletions.lock().unwrap().is_empty()
-            || !fs.deferred_rewrite_trims.is_empty() || pool.raw_primary_store().contains_key(key)
-        { return Ok(None); }
-        let index = fs.orphan_index.lock().unwrap();
-        if index.has_pending() { return Ok(None); }
-        let proposed = fs.mutation_delta.as_ref().and_then(|delta| delta.rename_orphan);
-        let tail = if index.is_empty() && proposed.is_none() { HostedTail::Quiet } else {
-            if !pool.has_single_raw_checkpoint_inventory() || fs.mounted_dataset_id != ROOT_DATASET_ID {
-                return Ok(None);
+        let proposed = fs.mutation_delta.as_ref().and_then(|d| d.rename_orphan);
+        if let Some(id) = proposed {
+            if !fs.state.inodes.get(&id).is_some_and(|row| row.nlink == 0) {
+                return Err(FileSystemError::CorruptState { reason: "displaced inode still has links" });
             }
-            let len = match proposed {
-                None => index.encoded_log_size(),
-                Some(id) => index.encoded_log_size_with(id.get()),
-            };
-            let Some(len) = len.filter(|&len| len <= 4096) else { return Ok(None); };
-            let Some(stamp) = index.log_stamp() else { return Ok(None); };
-            // A proposed rename can add one entry after root selection.
-            if proposed.is_some() && stamp == u64::MAX - 1 { return Ok(None); }
-            HostedTail::Orphan { len: len as u64, stamp }
-        };
-        drop(index);
+        }
+        if pool.raw_primary_store().contains_key(key) { return Ok(OrphanPublication::Guarded); }
+        let index = fs.orphan_index.lock().unwrap();
+        if index.is_empty() && proposed.is_none() && !index.has_pending() {
+            return Ok(OrphanPublication::Quiet);
+        }
+        if !checkpoint_retirement_enabled(pool) { return Ok(OrphanPublication::Guarded); }
+        // A replay position is not implied by the inode rows. Nor can
+        // a missing payload cancel a live receipt or deletion handoff.
+        if !index.durable_watermark().is_none() || !pool.can_project_absent_data(key)? {
+            return Err(FileSystemError::CorruptState { reason: "orphan index requires guarded recovery" });
+        }
+        Ok(OrphanPublication::SelectedRows)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn hosted_orphans(&self, publication: OrphanPublication) -> Result<Option<HostedOrphans>> {
+        let fs = &self.filesystem;
+        let pool = self.store.pool();
+        if publication == OrphanPublication::Guarded || !canonical_reclaim_evidence_enabled(pool)
+            || pool.raw_primary_store().filesystem_intent_authority(fs.mounted_dataset_id).is_some()
+            || !fs.deferred_rewrite_trims.is_empty()
+            || (publication == OrphanPublication::Quiet &&
+                (fs.has_marker_checks() || !fs.pending_orphan_deletions.lock().unwrap().is_empty()))
+        { return Ok(None); }
+        let Some(stamp) = fs.orphan_index.lock().unwrap().log_stamp() else { return Ok(None); };
         let key = self.object_keyspace().scope(quota_table_object_key());
         let bytes = fs.state.quota_table.encode();
-        Ok(current_filesystem_table(pool, key, &bytes)?.then_some(tail))
+        Ok(current_filesystem_table(pool, key, &bytes)?.then_some(HostedOrphans { publication, stamp }))
+    }
+
+    // A worker can only nominate checks. It holds no authority over the
+    // transaction and never changes the live index. Drain nominations only
+    // under the owner after selection. Never nest the two locks.
+    fn settle_selected_orphans(&self) -> bool {
+        let fs = &self.filesystem;
+        let observed = std::mem::take(&mut *fs.pending_orphan_deletions.lock().unwrap());
+        let mut index = fs.orphan_index.lock().unwrap();
+        for &id in &observed {
+            fs.state.check_selected_marker(&mut index, InodeId::new(id));
+        }
+        let changed = index.is_dirty() || !observed.is_empty();
+        index.commit_pending();
+        changed
     }
 
     fn issue_mounted_commit(
@@ -22550,6 +22541,7 @@ impl PoolDatasetOwner {
         }
         #[cfg(target_os = "linux")]
         if post_only && checkpoint.is_none() { return Err(FileSystemError::DirtyAdmissionDeferred); }
+        let orphans = self.orphan_publication()?;
         if let Some(PreparedMountedCheckpoint {
             transaction_id,
             predecessor,
@@ -22564,39 +22556,28 @@ impl PoolDatasetOwner {
             let posting = match turn {
                 Some(turn) if !protect_snapshot_append && attempt.replay_undo.is_none() && queue_with_root => {
                     if !had_intent_log_entries {
-                        self.hosted_checkpoint_tail()?.map(|tail| (turn, tail))
+                        self.hosted_orphans(orphans)?.map(|markers| (turn, markers))
                     } else if !post_only && intent_fold.is_none() && attempt.replayed_data_inodes.is_empty()
                         && self.store.pool().has_complete_raw_protection_mirror()
-                        && matches!(self.hosted_checkpoint_tail()?, Some(HostedTail::Quiet))
+                        && orphans == OrphanPublication::Quiet
                     {
                         // This mirror takes exclusive credit. No successor can
                         // flush, replace, trim or append to the selecting log.
-                        self.filesystem.intent_log.volatile_metadata_end(self.store.pool().raw_primary_store())
-                            .map(|end| {
-                                attempt.volatile_metadata_end = end;
-                                (turn, HostedTail::Quiet)
-                            })
+                        self.hosted_orphans(orphans)?.and_then(|markers| {
+                            self.filesystem.intent_log.volatile_metadata_end(self.store.pool().raw_primary_store())
+                                .map(|end| {
+                                    attempt.volatile_metadata_end = end;
+                                    (turn, markers)
+                                })
+                        })
                     } else { None }
                 }
                 _ => None,
             };
             #[cfg(target_os = "linux")]
-            if post_only && (!matches!(posting, Some((_, HostedTail::Quiet)))
+            if post_only && (posting.is_none() || orphans != OrphanPublication::Quiet
                 || intent_fold.is_some() || !checkpoint_retirement)
             { return Err(FileSystemError::DirtyAdmissionDeferred); }
-            // The serial writer may be needed even for a normal fresh
-            // orphan (e.g. previous writes carried intents). The price is
-            // a property of the edit, not whether the carrier can post it.
-            let suffix = if checkpoint_retirement && self.filesystem.mounted_dataset_id == ROOT_DATASET_ID {
-                match self.filesystem.mutation_delta.as_ref().and_then(|d| d.rename_orphan) {
-                    Some(id) if !self.store.pool().raw_primary_store().contains_key(self.object_keyspace().orphan_index()) => {
-                        let len = self.filesystem.orphan_index.lock().unwrap().encoded_log_size_with(id.get())
-                            .ok_or(StoreError::NoSpace)?;
-                        Some((self.object_keyspace().orphan_index(), len as u64))
-                    }
-                    _ => None,
-                }
-            } else { None };
             // Prepare from the exact ledger selected with this root. On a
             // failed attempt keep its unconsumed live delta for rollback or
             // recovery; an uncertain selection still fences the owner.
@@ -22615,9 +22596,9 @@ impl PoolDatasetOwner {
             let queue = Some(&self.filesystem.reclaim_queue);
             let evidence = checkpoint_retirement.then_some(&mut self.filesystem.publication_chunk_evidence);
             #[cfg(target_os = "linux")]
-            if let Some((turn, tail)) = posting {
+            if let Some((turn, markers)) = posting {
                 let result = persistence::post_state_with_runtime_at_transaction(
-                    turn, tail, &mut self.store, &self.filesystem.state, identity, self.filesystem.root_authentication_key,
+                    turn, &mut self.store, &self.filesystem.state, identity, self.filesystem.root_authentication_key,
                     &self.filesystem.pending_snapshot_root_rewrites, queue.map(Arc::as_ref), evidence,
                     retain_reclaim_evidence, purpose,
                 );
@@ -22628,24 +22609,24 @@ impl PoolDatasetOwner {
                         // the predecessor or its undo live for a younger edit.
                         self.filesystem.metadata_base = None;
                         attempt.projected.clear();
-                        return Ok(MountedIssue::Pending(post));
+                        return Ok(MountedIssue::Pending(post, markers));
                     }
                     Ok(persistence::StatePost::Ready(publication)) => Ok(publication),
                     Err(error) => Err(error),
                 };
                 self.complete_mounted_selection(attempt, previous_accounting, result)?;
-                self.finish_mounted_commit(had_intent_log_entries, false)?;
+                self.finish_mounted_commit(had_intent_log_entries, false, orphans)?;
                 return Ok(MountedIssue::Complete);
             }
             let result = persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
                 &mut self.store, &self.filesystem.state, identity, self.filesystem.root_authentication_key,
                 &self.filesystem.pending_snapshot_root_rewrites, queue.map(Arc::as_ref), evidence,
-                retain_reclaim_evidence, purpose, suffix,
+                retain_reclaim_evidence, purpose,
             );
             drop(staged);
             self.complete_mounted_selection(attempt, previous_accounting, result)?;
         }
-        self.finish_mounted_commit(had_intent_log_entries, protect_snapshot_append)?;
+        self.finish_mounted_commit(had_intent_log_entries, protect_snapshot_append, orphans)?;
         Ok(MountedIssue::Complete)
     }
 
@@ -22674,7 +22655,7 @@ impl PoolDatasetOwner {
     }
 
     fn finish_mounted_commit(
-        &mut self, had_intent_log_entries: bool, protect_snapshot_append: bool,
+        &mut self, had_intent_log_entries: bool, protect_snapshot_append: bool, orphans: OrphanPublication,
     ) -> Result<()> {
         // The snapshot changes neither accounting nor the derivative tables.
         // Its source was quiescent; the selecting checkpoint covered all
@@ -22700,63 +22681,63 @@ impl PoolDatasetOwner {
         )?;
         self.refresh_selected_space_accounting();
 
-        // A late worker observation cannot cancel an in-flight derivative.
-        // Drain here against selected state, even for an otherwise clean
-        // guarded sync. Never hold the scanner queue across index access.
-        let observed = std::mem::take(&mut *self.filesystem.pending_orphan_deletions.lock().unwrap());
-        let check_erasure_marker = {
-            let mut index = self.filesystem.orphan_index.lock().unwrap();
-            for &id in &observed {
-                self.state.check_selected_marker(&mut index, InodeId::new(id));
-            }
-            // Owner checks ran during installation and may have removed
-            // the last marker even if the worker has never run.
-            let changed = index.is_dirty() || !observed.is_empty();
-            index.commit_pending();
-            changed && matches!(self.store.pool().redundancy_policy(), PoolRedundancyPolicy::Erasure { .. })
-        };
+        let changed = self.settle_selected_orphans();
+        let check_erasure_marker = changed && matches!(self.store.pool().redundancy_policy(), PoolRedundancyPolicy::Erasure { .. });
         if !self.filesystem.orphan_index.lock().unwrap().is_empty() {
-            let encoded = self.filesystem.orphan_index.lock().unwrap().encode_log();
-            let pool = self.store.pool_mut();
-            let key = keyspace.orphan_index();
-            let mut unchanged = false;
-            if let Some(quote) = pool.quote_raw_dependency_read(key, 4096) {
-                if quote.payload_len() == encoded.len() as u64 {
-                    unchanged = pool.read_quoted_raw_dependency(&quote, &mut quote.credit())?
-                        .is_some_and(|(current, receipt)| {
-                            receipt.epoch == pool.placement_epoch() && current == encoded
-                        });
-                }
+            if self.orphan_publication()? != orphans {
+                return Err(FileSystemError::CorruptState { reason: "orphan publication changed during selection" });
             }
-            if !unchanged {
-                pool.put(DeviceIoClass::Data, key, &encoded)?;
+            if orphans == OrphanPublication::Guarded {
+                self.persist_guarded_orphans(keyspace.orphan_index())?;
             }
         } else if check_erasure_marker {
             self.clear_erasure_orphan_receipt(keyspace.orphan_index())?;
         } else if !self.store.pool().is_read_only() {
-            // Leave an empty derivative marker for the next writable owner.
-            // A rebuild can still need its live receipt to enumerate retry subjects.
-            // The empty derivative index usually has no object to remove.
-            let pool = self.store.pool_mut();
-            let key = keyspace.orphan_index();
-            if pool.raw_primary_store().contains_key(key) {
-                if pool.has_single_raw_filesystem_intent_lane()
-                    || matches!(pool.redundancy_policy(), PoolRedundancyPolicy::Replicated { copies } if copies > 1)
-                {
-                    // The marker is derivative. A crash between its append
-                    // and its placement receipt can leave only raw bytes.
-                    // Never promote or delete that body by key: cleanup was
-                    // selected from the inode state, not the marker.
-                    if !pool.has_single_raw_checkpoint_inventory()
-                        || pool.placement_receipt_for_key(DeviceIoClass::Data, key)?.is_some()
-                    {
-                        pool.delete(DeviceIoClass::Data, key)?;
-                    }
-                } else {
-                    let _ = pool.raw_primary_store_mut().delete(key);
-                }
-            }
+            self.retire_guarded_orphans(keyspace.orphan_index())?;
         }
+        self.finish_mounted_intents(had_intent_log_entries, held)
+    }
+
+    fn persist_guarded_orphans(&mut self, key: ObjectKey) -> Result<()> {
+        let encoded = self.filesystem.orphan_index.lock().unwrap().encode_log();
+        let pool = self.store.pool_mut();
+        if let Some(quote) = pool.quote_raw_dependency_read(key, 4096) {
+            // Even a changed length must not mask a failed read of the
+            // existing placement. Never issue an unverified replacement.
+            let (current, receipt) = pool.read_quoted_raw_dependency(&quote, &mut quote.credit())?
+                .ok_or(FileSystemError::CorruptState { reason: "orphan pair changed after pricing" })?;
+            if receipt.epoch == pool.placement_epoch() && current == encoded { return Ok(()); }
+        } else if pool.has_single_raw_checkpoint_inventory() && pool.raw_primary_store().contains_key(key) {
+            // Larger existing pairs do not fit the bounded replacement
+            // reader. They are still real Pool objects, not absence.
+            let (current, receipt) = pool.get_with_current_receipt(DeviceIoClass::Data, key)?
+                .ok_or(FileSystemError::CorruptState { reason: "missing guarded orphan pair" })?;
+            if receipt.epoch == pool.placement_epoch() && current == encoded { return Ok(()); }
+        }
+        pool.put(DeviceIoClass::Data, key, &encoded)?;
+        Ok(())
+    }
+
+    fn retire_guarded_orphans(&mut self, key: ObjectKey) -> Result<()> {
+        let pool = self.store.pool_mut();
+        if !pool.raw_primary_store().contains_key(key) { return Ok(()); }
+        if pool.has_single_raw_filesystem_intent_lane()
+            || matches!(pool.redundancy_policy(), PoolRedundancyPolicy::Replicated { copies } if copies > 1)
+        {
+            // A crash between an old append and its placement receipt can
+            // leave only raw bytes. Do not promote or delete these by key.
+            if !pool.has_single_raw_checkpoint_inventory()
+                || pool.placement_receipt_for_key(DeviceIoClass::Data, key)?.is_some()
+            {
+                pool.delete(DeviceIoClass::Data, key)?;
+            }
+        } else {
+            let _ = pool.raw_primary_store_mut().delete(key);
+        }
+        Ok(())
+    }
+
+    fn finish_mounted_intents(&mut self, had_intent_log_entries: bool, held: bool) -> Result<()> {
         // Only clear the intent log after a successful state persist.
         // Uncommitted entries survive until the next state commit or
         // replay on remount (#862).

@@ -11845,28 +11845,6 @@ impl LocalObjectStore {
             && old.raw_window_epoch == new.raw_window_epoch && old.payload_len == new.payload_len
     }
 
-    #[cfg(target_os = "linux")]
-    pub(crate) fn host_derivative_frame_wire(choices: [u64; 3], choice_len: usize,
-        spans: [u64; 2], span_len: usize, start: u64, frame: &[u8], full: bool,
-    ) -> bool {
-        if choices != raw_receipt_wire::OFFSETS || choice_len != raw_receipt_wire::LEN
-            || spans != [raw_span::SELECTOR, raw_span::SELECTOR + raw_span::ALIGN]
-            || span_len != raw_span_wire::SELECTOR_LEN || start < raw_span::DATA_START
-        { return false; }
-        let Some(header) = frame.get(..RECORD_HEADER_LEN).and_then(|bytes| bytes.try_into().ok())
-            .and_then(|bytes| record_wire::decode_header(bytes, || None).ok()) else { return false; };
-        let key = ObjectKey::from_bytes32(header.key);
-        header.format_version == RECORD_FORMAT_VERSION && header.kind == RecordKind::Put
-            && header.compression_algorithm == 0 && !header.raw_receipt_prepared && header.raw_receipt_parent.is_none()
-            && header.payload_len <= 4096
-            && header.payload_len.checked_add(record_wire::RECORD_OVERHEAD_BYTES) == Some(frame.len() as u64)
-            && if full {
-                crate::is_pool_placement_receipt_key(key) && key != crate::pool::canonical_root_receipt_key()
-            } else {
-                !crate::is_pool_placement_scan_internal_key(key) && key != crate::pool::Pool::canonical_root_key()
-            }
-    }
-
     /// Called only with the sequence returned by a successful receipt append
     /// under the same mutable Pool operation. The append flushed the record
     /// and terminator; the strict barrier may still have other media work.

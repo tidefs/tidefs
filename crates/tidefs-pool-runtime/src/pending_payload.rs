@@ -51,7 +51,7 @@ impl CheckpointCredit {
     /// Once the provider owns the cut, inability to observe a safe residual
     /// balance disables new claims. It cannot turn a post into a refusal.
     pub(super) fn after_issue(mut self, runtime: &PoolRuntime,
-        charge: Option<tidefs_local_object_store::pool::CheckpointCharge>, tail: u64,
+        charge: Option<tidefs_local_object_store::pool::CheckpointCharge>,
     ) -> Self {
         let Some(charge) = charge else { self.available = 0; return self; };
         self.available = self.available.saturating_sub(charge.all_new);
@@ -64,10 +64,9 @@ impl CheckpointCredit {
             Some((free, raw, raw.checked_sub(one)?))
         })();
         if let Some((free, raw, workspace)) = observed {
-            // A post-selection tail must fit both projections, including
-            // when a peer resizes a live grant. Never debit the graph twice.
-            self.available = self.available.min(free).saturating_sub(tail);
-            self.raw = raw.saturating_sub(tail);
+            // They describe one balance, not two debits for the same graph.
+            self.available = self.available.min(free);
+            self.raw = raw;
             self.workspace = workspace;
         } else {
             self.available = 0;
@@ -1118,7 +1117,7 @@ impl PayloadClaim {
         let successor = match runtime.publisher {
             super::Publisher::Idle => false,
             super::Publisher::File(_) | super::Publisher::Volume { .. } => true,
-            super::Publisher::Derivative { .. } | super::Publisher::Physical { .. } => return Err(PoolRuntimeError::InvalidPayloadClaim),
+            super::Publisher::Physical { .. } => return Err(PoolRuntimeError::InvalidPayloadClaim),
         };
         #[cfg(not(target_os = "linux"))]
         let successor = false;
@@ -1175,7 +1174,7 @@ impl PayloadClaim {
         #[cfg(target_os = "linux")]
         match runtime.publisher {
             super::Publisher::Volume { .. } if self.volume || !successor => return Err(PoolRuntimeError::volume_selector_busy()),
-            super::Publisher::Derivative { .. } | super::Publisher::Physical { .. } => return Err(PoolRuntimeError::InvalidPayloadClaim),
+            super::Publisher::Physical { .. } => return Err(PoolRuntimeError::InvalidPayloadClaim),
             _ => (),
         }
         let mut ledger = self.owner.lock();

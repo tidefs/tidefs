@@ -488,14 +488,14 @@ Reopen read-only, enumerate both parents and compare every named byte twice.
 A source name, an old destination payload or the younger update on the cut
 is a failure. The cut is not a last-close cleanup test.
 
-#### Replace an open target, then fail before the orphan receipt
+#### Replace an open target and lose the selection result
 
 Use the same TIO5 `tidefsctl` binary for the owner and private provider.
 The fixture requires `b3sum` and the dynamic Linux member I/O symbols
 used by the interposer.
 
 ```bash
-for stage in hold-rename-marker-error hold-rename-receipt-cut; do
+for stage in hold-rename-selected-error hold-rename-selected-cut; do
     bash validation/mounted-close-member-write-failure/run.sh "$ctl" "$scratch" "$stage" || exit 1
 done
 ```
@@ -512,17 +512,15 @@ After releasing prepare, the provider must sync and reread the two normal
 selectors and their witness. The controller reads the disposable member
 independently. It binds that same successor choice to the predecessor
 receipt birth and checks the exact new root against its receipt digest.
-While the provider is stopped again at the exact marker or receipt,
-a second previously unread file must return the correct bytes with a new
-member-read completion. No fault shim is loaded in the owner.
+The provider stops inside the original selector sync, after the real
+sync and all three readbacks, before returning a result. A second
+previously unread file must return the correct bytes with a new member
+completion. No fault shim is loaded in the owner during rename.
 
-- `hold-rename-marker-error` injects `EIO` before the provider's marker
-  append. The rename and a later sibling sync must fail; the selected
-  rename must still recover.
-- `hold-rename-receipt-cut` lets the provider sync the single-victim marker,
-  then kills the owner before the matching placement receipt. The pending
-  rename must disconnect before the provider is released. The provider
-  discharges the stopped request with an error without writing any bytes.
+- `hold-rename-selected-error` returns `EIO` for that sync. Rename and
+  a later sibling sync must fail. The selected rename must still recover.
+- `hold-rename-selected-cut` kills the owner before that return. The
+  pending rename must disconnect before the provider is released.
 
 Read-only recovery must select the same root and expose the source's
 identity and bytes at the destination, not the victim or the unselected
@@ -531,13 +529,12 @@ orphan. The controller checks that the reclaim index and page selected
 by the new root contain exactly the displaced inode's tombstone and no
 other inode tombstone. A final read-only import checks the namespace
 again. This is process-cut evidence, not proof of physical erasure or
-hardware power-loss tolerance. These source cases have not been run.
-
+hardware power-loss tolerance.
 
 Sample the first cleanup selection after all three synchronized copies
 agree, before idle reclaim can consume the exact tombstone. The observer
 only holds the barrier after the underlying sync succeeded. The writable
 owner then creates, opens, unlinks and syncs a new probe, reads it back
-through the open handle and closes it. This rejects an interrupted marker
-that would poison the next orphan even though initial recovery succeeded.
+through the open handle and closes it. Reject any orphan log or receipt
+birth at selection, cleanup or final reopen on the fresh singleton.
 The final read-only import must have the original expected namespace.

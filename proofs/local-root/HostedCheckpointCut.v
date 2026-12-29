@@ -620,58 +620,6 @@ Print Assumptions no_second_candidate.
 Print Assumptions no_second_settlement.
 End CandidateCustody.
 
-Module PublishedDependency.
-Inductive phase := Unselected | Owed | Ready | Fenced.
-Definition accept (verified derivative : bool) :=
-  if verified then if derivative then Owed else Ready else Fenced.
-Definition finish (p : phase) (verified : bool) :=
-  match p with Owed => if verified then Ready else Fenced | _ => Fenced end.
-Theorem selected_not_terminal v : accept v true <> Ready.
-Proof. destruct v; discriminate. Qed.
-Theorem derivative_requires_both a b :
-  finish (accept a true) b = Ready -> a = true /\ b = true.
-Proof. destruct a,b; simpl; try discriminate; auto. Qed.
-Print Assumptions derivative_requires_both.
-End PublishedDependency.
-
-(* A selected canonical root does not give its derivative's reservation
-   to another writer. The key denotes the original import and successor
-   generation; the physical flight separately checks both exact replies. *)
-Module DerivativePublisher.
-Inductive state := RootSelecting (key : nat) | TailOwed (key : nat)
-                 | TailPosted (key : nat) | Installed | Fenced.
-Inductive completion := Waiting | Exact | Failed.
-Definition admits_successor s := match s with RootSelecting _ => true | _ => false end.
-Definition adopt s := match s with RootSelecting k => TailOwed k | _ => Fenced end.
-Definition post s presented :=
-  match s with TailOwed k => if k =? presented then TailPosted k else Fenced | _ => Fenced end.
-Definition join s presented reply :=
-  match s with
-  | TailPosted k => if k =? presented then
-      match reply with Waiting => s | Exact => Installed | Failed => Fenced end
-    else Fenced
-  | _ => Fenced
-  end.
-Definition abort (_ : state) := Fenced.
-Theorem cannot_admit_during_derivative k presented exact :
-  admits_successor (adopt (RootSelecting k)) = false /\
-  admits_successor (post (TailOwed k) presented) = false /\
-  admits_successor (join (TailPosted k) presented exact) = false.
-Proof. cbn. destruct (k =? presented), exact; auto. Qed.
-Theorem only_exact_terminal_releases k presented reply :
-  join (TailPosted k) presented reply = Installed -> k = presented /\ reply = Exact.
-Proof.
-  cbn. destruct (k =? presented) eqn:E, reply; try discriminate.
-  intros _. apply Nat.eqb_eq in E. auto.
-Qed.
-Theorem failed_terminal_fences k : join (TailPosted k) k Failed = Fenced.
-Proof. cbn. now rewrite Nat.eqb_refl. Qed.
-Theorem aborted_cannot_post_or_finish s k exact :
-  post (abort s) k = Fenced /\ join (abort s) k exact = Fenced.
-Proof. split; reflexivity. Qed.
-Print Assumptions only_exact_terminal_releases.
-End DerivativePublisher.
-
 Module CutAdmission.
 Inductive prior := NoneHeld | Independent | Conflict.
 Inductive permission := Wait | Standard | Certified.
@@ -1024,22 +972,22 @@ Proof. destruct p; cbn; intuition discriminate. Qed.
 Theorem once_or_many marked p :
   reconcile (reconcile marked p) p = reconcile marked p.
 Proof. destruct marked, p; reflexivity. Qed.
-Definition posted (root exact tail retire : bool) (scans : list nat) :=
-  let phase := PublishedDependency.accept root true in
-  (PublishedDependency.finish phase (exact && tail && negb retire), scans).
-Theorem observe_between_completions root exact tail retire scans i :
-  posted root exact tail retire (i :: scans) =
-  (fst (posted root exact tail retire scans), i :: scans).
+Definition posted (root exact absent proposed : bool) (scans : list nat) :=
+  (root && exact && absent && proposed, scans).
+Theorem observe_during_selection root exact absent proposed scans i :
+  posted root exact absent proposed (i :: scans) =
+  (fst (posted root exact absent proposed scans), i :: scans).
 Proof. reflexivity. Qed.
-Theorem ready_requires_both_and_no_retirement root exact tail retire scans :
-  fst (posted root exact tail retire scans) = PublishedDependency.Ready <->
-    root = true /\ exact = true /\ tail = true /\ retire = false.
-Proof. destruct root, exact, tail, retire; cbn; intuition discriminate. Qed.
+Theorem join_requires_exact_projection root exact absent proposed scans :
+  fst (posted root exact absent proposed scans) = true <->
+    root = true /\ exact = true /\ absent = true /\ proposed = true.
+Proof. destruct root, exact, absent, proposed; cbn; intuition discriminate. Qed.
 End MarkerChecks.
 Print Assumptions MarkerChecks.abort_keeps_later_scans.
+Print Assumptions MarkerChecks.retained.
 Print Assumptions MarkerChecks.only_selected_stale.
 Print Assumptions MarkerChecks.once_or_many.
-Print Assumptions MarkerChecks.observe_between_completions.
-Print Assumptions MarkerChecks.ready_requires_both_and_no_retirement.
+Print Assumptions MarkerChecks.observe_during_selection.
+Print Assumptions MarkerChecks.join_requires_exact_projection.
 Print Assumptions MarkerChecks.changed_cannot_join.
 Print Assumptions MarkerChecks.observation_does_not_spend_grant.

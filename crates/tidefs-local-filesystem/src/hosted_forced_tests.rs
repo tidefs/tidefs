@@ -180,19 +180,17 @@ fn forced_cut(earlier: bool, idle: bool) {
 fn orphan_observation_during_directory_sync_keeps_the_selected_inode_live() {
     use tidefs_background_scheduler::{BackgroundService, ServiceBudget};
     use crate::{BackgroundOrphanReclamation, HostedStep};
-    for (after_root, replace) in [(false, false), (true, false), (false, true), (true, true)] {
+    for (after_prepare, replace) in [(false, false), (true, false), (false, true), (true, true)] {
         let (_dir, root, a, b, len) = pair(true, LocalStorageAllocatorPolicy::pool_backed());
-        let (mut scan, key, expected, generation) = {
+        let (mut scan, key, expected) = {
             let mut owner = root.borrow_mut();
             owner.unlink_child_by_inode(ROOT_INODE_ID, b"a", "/a", true).unwrap();
-            let Some((key, price)) = owner.hosted_checkpoint_tail().unwrap().and_then(|tail| tail.price(owner.object_keyspace())) else {
-                panic!("a fresh held unlink must price its derivative");
-            };
+            let key = owner.object_keyspace().orphan_index();
+            assert!(matches!(owner.orphan_publication().unwrap(), crate::OrphanPublication::SelectedRows));
             let fs = &owner.filesystem;
             let scan = BackgroundOrphanReclamation::new(fs.orphan_index.clone(), fs.pending_orphan_deletions.clone());
             let bytes = fs.orphan_index.lock().unwrap().encode_log();
-            assert_eq!(price, bytes.len() as u64);
-            (scan, key, bytes, owner.store.generation())
+            (scan, key, bytes)
         };
         let guard = root.host_io().unwrap().transactions().try_guarded_edit().unwrap();
         let HostedStep::Pending(mut work) = root.post_namespace_sync(Some(ROOT_INODE_ID), guard).unwrap() else {
@@ -200,10 +198,11 @@ fn orphan_observation_during_directory_sync_keeps_the_selected_inode_live() {
         };
         assert!(work.selecting());
         let deadline = Instant::now() + Duration::from_secs(10);
+        let mut prepared = false;
         let mut scanned = false;
         loop {
             assert!(Instant::now() < deadline);
-            if !scanned && (!after_root || root.borrow().store.generation() > generation) {
+            if !scanned && (!after_prepare || prepared) {
                 assert_eq!(scan.tick(&ServiceBudget::DEFAULT_TICK).unwrap().processed, 1);
                 assert_eq!(root.borrow().reclaim_stats().pending_orphan_deletions, 1);
                 if replace {
@@ -224,12 +223,13 @@ fn orphan_observation_during_directory_sync_keeps_the_selected_inode_live() {
                     assert!(!replace, "a different marker cannot be acknowledged");
                     break;
                 }
-                Ok(_) => (),
+                Ok(HostedStep::Pending(_)) => prepared = true,
+                Ok(HostedStep::Busy) => (),
                 Err(Errno::EIO) if replace && scanned => {
                     assert!(root.hosted_import_fenced());
                     break;
                 }
-                Err(error) => panic!("directory sync failed after_root={after_root} scanned={scanned}: {error:?}"),
+                Err(error) => panic!("directory sync failed after_prepare={after_prepare} scanned={scanned}: {error:?}"),
             }
         }
         assert!(scanned);
@@ -240,13 +240,14 @@ fn orphan_observation_during_directory_sync_keeps_the_selected_inode_live() {
         let mut owner = root.borrow_mut();
         assert!(!owner.mutation_requires_reopen());
         assert_eq!(owner.read_file_range_by_inode(a, 0, len).unwrap(), vec![0x21; len]);
-        let (stored, _) = owner.store.pool().get_with_current_receipt(DeviceIoClass::Data, key).unwrap().unwrap();
-        assert_eq!(stored, expected);
+        assert!(owner.store.pool().can_project_absent_data(key).unwrap());
+        assert_eq!(owner.orphan_index.lock().unwrap().encode_log(), expected);
         assert!(owner.finalize_orphan_inode(a).unwrap());
         owner.sync_all().unwrap();
         assert!(!owner.inode_id_is_allocated(a));
         assert_eq!(owner.reclaim_stats().pending_orphan_deletions, 0);
         assert!(owner.orphan_index.lock().unwrap().is_empty());
+        assert!(owner.store.pool().can_project_absent_data(key).unwrap());
         assert_eq!(owner.read_file("/b").unwrap(), vec![0x21; len]);
     }
 }

@@ -998,127 +998,20 @@ fn selected_retirement_reuses_detached_pair_address_only_with_fresh_births() {
 
 #[test]
 #[ignore = "requires isolated Linux root and a running production tidefs-io provider"]
-fn canonical_derivative_has_two_protected_appends_and_keeps_paid_follower() {
-    let (fixture, mut pool) = Fixture::new();
-    let host = fixture.host(&pool);
-    let dep = key(b"derivative canonical dependency");
-    let marker = key(b"fresh selected marker");
-    let follower = key(b"paid file during canonical prepare");
-    let payload = b"exact one-row marker fixture";
-    let next_root = b"canonical successor with a fresh derivative";
-    let turn = host.transactions().try_checkpoint().unwrap();
-    let room = pool.quote_hosted_post_selection_pair(marker, payload.len() as u64, 1).unwrap().unwrap();
-    let (mut job, _) = pool.fund_checkpoint(&[(dep, b"map")], next_root.len(), crate::pool::CheckpointBudget::Combined(1 << 20))
-        .unwrap().expect("funded raw checkpoint").post_host_checkpoint(&turn, crate::pool::CheckpointProtection::WithDerivative { key: marker, bytes: payload.len() as u64 },
-            |_| next_root.to_vec()).unwrap().unwrap();
-    let barrier_fd = std::os::fd::AsRawFd::as_raw_fd(&job.readiness());
-    assert_eq!(job.protected_tail(), room);
-    assert!(pool.post_host_file_batch(&host, &[], marker, 1 << 20, |_| b"alias".to_vec()).unwrap().is_none());
-    let mut file = pool.post_host_file_batch(&host, &[], follower, 1 << 20, |_| b"held file".to_vec()).unwrap().unwrap();
-    let held = locations(&file);
-    let frontier = pool.raw_member_next_records();
-    assert_append_busy(pool.raw_primary_store_mut().put_direct(dep, b"cannot replace staged dependency"));
-    assert_append_busy(pool.raw_primary_store_mut().put_direct(
-        key(b"outside canonical prefix"), b"cannot cross staged canonical frontier"));
-    assert_eq!(pool.raw_member_next_records(), frontier);
-    await_worker(&file);
-    for joined in [false, true] {
-        await_completion(job.readiness());
-        assert_eq!(pool.collect_host_checkpoint(&mut job).unwrap(), joined);
-        assert!(host.reserve(Lane::Barrier).unwrap().is_none());
-        assert_eq!(host.retire().unwrap_err().kind(), io::ErrorKind::WouldBlock);
-        assert!(!host.lost());
-        assert!(pool.raw_retirement_slots_empty(marker));
-        invisible(&pool, &held);
-    }
-    let canonical = pool.raw_canonical_selection().unwrap();
-    let before = pool.raw_member_next_records();
-    let member = *before.keys().next().unwrap();
-    pool.post_hosted_derivative(&mut job, marker, payload).unwrap();
-    assert_eq!(std::os::fd::AsRawFd::as_raw_fd(&job.readiness()), barrier_fd);
-    assert_append_busy(pool.raw_primary_store_mut().put_direct(marker, b"cannot replace marker"));
-    assert!(file.waiting_on_selector() && !file.drain().unwrap());
-    assert!(pool.post_host_file_batch(&host, &[], key(b"no new follower"), 1 << 20,
-        |_| panic!("a tail never admits another file")).unwrap().is_none());
-    await_completion(job.readiness());
-    assert!(pool.raw_retirement_slots_empty(marker), "provider readiness is not owner join");
-    assert!(!pool.collect_hosted_derivative(&mut job).unwrap());
-    assert_eq!(std::os::fd::AsRawFd::as_raw_fd(&job.readiness()), barrier_fd);
-    assert_append_busy(pool.raw_primary_store_mut().put_direct(
-        placement_receipt_object_key(marker), b"cannot replace derivative receipt"));
-    assert!(file.waiting_on_selector());
-    let frame = pool.raw_primary_store().location_of(marker).unwrap();
-    assert_eq!(frame.sequence, before[&member]);
-    assert!(pool.raw_primary_store().location_of(placement_receipt_object_key(marker)).is_none());
-    await_completion(job.readiness());
-    assert!(pool.collect_hosted_derivative(&mut job).unwrap());
-    assert!(host.reserve(Lane::Barrier).unwrap().is_some());
-    let mate = pool.raw_primary_store().location_of(placement_receipt_object_key(marker)).unwrap();
-    assert_eq!(mate.sequence, frame.sequence + 1);
-    assert_eq!(mate.record_offset, frame.record_offset + LocalObjectStore::checked_record_total_len_u64(frame.payload_len));
-    assert_eq!(pool.raw_member_next_records()[&member], before[&member] + 2);
-    assert_eq!(pool.raw_canonical_selection(), Some(canonical));
-    assert!(pool.try_reuse_hosted_full_sync(&mut job).unwrap());
-    assert!(!pool.try_reuse_hosted_full_sync(&mut job).unwrap());
-    invisible(&pool, &held);
-    drop(turn);
-    let follower_receipt = finish(&mut pool, &mut file);
-    let (data, derivative) = pool.get_with_current_receipt(IoClass::Data, marker).unwrap().unwrap();
-    assert_eq!(data.as_slice(), payload);
-    assert!(follower_receipt.generation < derivative.generation);
-    drop(file);
-    drop(pool);
-    let cold = fixture.reopen().unwrap();
-    assert_eq!(cold.get_with_current_receipt(IoClass::Data, marker).unwrap().unwrap().1, derivative);
-    assert_eq!(cold.get_with_current_receipt(IoClass::Metadata, Pool::canonical_root_key()).unwrap().unwrap().0.as_slice(), next_root);
-}
-
-#[test]
-#[ignore = "requires isolated Linux root and a running production tidefs-io provider"]
-fn wrong_tail_after_canonical_selection_fences_without_writing_a_marker() {
-    let (fixture, mut pool) = Fixture::new();
-    let host = fixture.host(&pool);
-    let marker = key(b"promised marker");
-    let other = key(b"not the promised marker");
-    let root = b"selected despite a refused derivative";
-    let turn = host.transactions().try_checkpoint().unwrap();
-    let (mut job, _) = pool.fund_checkpoint(&[(key(b"dependency"), b"row")], root.len(), crate::pool::CheckpointBudget::Combined(1 << 20))
-        .unwrap().expect("funded raw checkpoint").post_host_checkpoint(&turn, crate::pool::CheckpointProtection::WithDerivative { key: marker, bytes: 1 },
-            |_| root.to_vec()).unwrap().unwrap();
-    for joined in [false, true] {
-        await_completion(job.readiness());
-        assert_eq!(pool.collect_host_checkpoint(&mut job).unwrap(), joined);
-    }
-    let frontier = pool.raw_member_next_records();
-    assert!(pool.post_hosted_derivative(&mut job, other, b"x").is_err());
-    assert!(host.lost() && pool.mutation_requires_reopen());
-    assert_eq!(pool.raw_member_next_records(), frontier);
-    assert!(pool.raw_retirement_slots_empty(marker) && pool.raw_retirement_slots_empty(other));
-    drop(turn);
-    drop(job);
-    drop(pool);
-    let cold = fixture.reopen().unwrap();
-    assert_eq!(cold.get_with_current_receipt(IoClass::Metadata, Pool::canonical_root_key()).unwrap().unwrap().0.as_slice(), root);
-    assert!(cold.get_with_current_receipt(IoClass::Data, marker).unwrap().is_none());
-}
-
-#[test]
-#[ignore = "requires isolated Linux root and a running production tidefs-io provider"]
-fn explicit_abort_revokes_prepare_or_unpaid_derivative_before_releasing_work() {
-    for selected in [false, true] {
+fn explicit_abort_revokes_uncollected_prepare_or_selector_before_releasing_work() {
+    for selecting in [false, true] {
         let (fixture, mut pool) = Fixture::new();
         let host = fixture.host(&pool);
-        let marker = key(b"abandoned derivative");
-        let root = b"selected root before derivative abandonment";
+        let root = b"root whose selection was not collected";
         let turn = host.transactions().try_checkpoint().unwrap();
         let (mut job, _) = pool.fund_checkpoint(&[(key(b"dependency before abort"), b"row")], root.len(), crate::pool::CheckpointBudget::Combined(1 << 20))
-            .unwrap().expect("funded raw checkpoint").post_host_checkpoint(&turn, crate::pool::CheckpointProtection::WithDerivative { key: marker, bytes: 1 },
+            .unwrap().expect("funded raw checkpoint").post_host_checkpoint(&turn, crate::pool::CheckpointProtection::Selected,
                 |_| root.to_vec()).unwrap().unwrap();
-        if selected {
-            for joined in [false, true] {
-                await_completion(job.readiness());
-                assert_eq!(pool.collect_host_checkpoint(&mut job).unwrap(), joined);
-            }
+        if selecting {
+            await_completion(job.readiness());
+            assert!(!pool.collect_host_checkpoint(&mut job).unwrap());
+            // Wait for the real selector write, but do not adopt the result.
+            await_completion(job.readiness());
         }
         job.abort();
         assert!(host.lost() && pool.mutation_requires_reopen());
@@ -1128,10 +1021,9 @@ fn explicit_abort_revokes_prepare_or_unpaid_derivative_before_releasing_work() {
         drop(turn);
         assert!(!host.transactions().checkpoint_active());
         drop(pool);
-        if selected {
+        if selecting {
             let cold = fixture.reopen().unwrap();
             assert_eq!(cold.get_with_current_receipt(IoClass::Metadata, Pool::canonical_root_key()).unwrap().unwrap().0.as_slice(), root);
-            assert!(cold.get_with_current_receipt(IoClass::Data, marker).unwrap().is_none());
         }
     }
 }
