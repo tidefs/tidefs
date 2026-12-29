@@ -52307,6 +52307,15 @@ neighbors, a refused group, stale bindings and exact cold recovery. Leave
 the manifest index and both transcript encoders, native replay, directory
 representation, placement and the close contract unchanged.
 
+**Taken — snajpagent, preserve the filesystem change set across removal.**
+Unlink, empty directory removal and final release of a retained inode
+should use the same history of selected bindings as a displaced inode.
+Keep the state needed for rollback and checkpoint only the changed rows
+and their packed neighbors. Check a surviving link, open handles, refusal,
+recovery and reuse on the ordinary local mounted path. Leave rename
+acknowledgement and replay, mapped placement and orphan recovery, the
+manifest index and transcript encoders, and native storage unchanged.
+
 After the intent selector cutover, `4dda25e34d` on VM 104 passed the
 second-pass `O_TRUNC` without replacing the inode. The rest of the mixed
 Writeback gate failed: first fill 253,231,104 bytes (required 257,687,552),
