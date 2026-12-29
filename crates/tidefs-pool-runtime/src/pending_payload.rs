@@ -34,22 +34,15 @@ impl CheckpointCredit {
             file_floor: 0, volume_floor: 0 }
     }
 
-    pub(super) fn quote(
-        runtime: &PoolRuntime, host: &tidefs_local_object_store::host_io::HostIo,
-        entries: &[(super::ObjectKey, &[u8])], len: usize,
-    ) -> Result<Self> {
-        let next_price = runtime.pool.data_object_append_cost(len as u64)?;
-        let mut draw = next_price;
-        for (_, bytes) in entries {
-            draw = draw.checked_add(runtime.pool.data_object_append_cost(bytes.len() as u64)?)
-                .ok_or(PoolRuntimeError::Bounds)?;
-        }
+    /// Capture the balance before spending it. Only the exact submitted
+    /// Pool plan can supply the draw and price of the next root.
+    pub(super) fn snapshot(runtime: &PoolRuntime, host: &tidefs_local_object_store::host_io::HostIo) -> Result<Self> {
         Ok(Self {
             host: host.clone(),
-            available: Self::available(runtime)?.saturating_sub(draw),
+            available: Self::available(runtime)?,
             raw: 0,
             workspace: 0,
-            next_price,
+            next_price: 0,
             file_floor: runtime.file_claim_grant_floor(runtime.root.file_reservations.total, true)?,
             volume_floor: runtime.volume_write_file_floor()?,
         })
@@ -57,7 +50,12 @@ impl CheckpointCredit {
 
     /// Once the provider owns the cut, inability to observe a safe residual
     /// balance disables new claims. It cannot turn a post into a refusal.
-    pub(super) fn after_issue(mut self, runtime: &PoolRuntime) -> Self {
+    pub(super) fn after_issue(mut self, runtime: &PoolRuntime,
+        charge: Option<tidefs_local_object_store::pool::CheckpointCharge>, tail: u64,
+    ) -> Self {
+        let Some(charge) = charge else { self.available = 0; return self; };
+        self.available = self.available.saturating_sub(charge.all_new);
+        self.next_price = charge.next_root;
         if self.available == 0 { return self; }
         let observed = (|| {
             let free = Self::available(runtime).ok()?;
@@ -66,20 +64,14 @@ impl CheckpointCredit {
             Some((free, raw, raw.checked_sub(one)?))
         })();
         if let Some((free, raw, workspace)) = observed {
-            self.available = self.available.min(free);
-            self.raw = raw;
+            // A post-selection tail must fit both projections, including
+            // when a peer resizes a live grant. Never debit the graph twice.
+            self.available = self.available.min(free).saturating_sub(tail);
+            self.raw = raw.saturating_sub(tail);
             self.workspace = workspace;
         } else {
             self.available = 0;
         }
-        self
-    }
-
-    /// A post-selection derivative must remain payable in *both*
-    /// capacity projections, including when a peer resizes a live grant.
-    pub(super) fn protect_tail(mut self, bytes: u64) -> Self {
-        self.available = self.available.saturating_sub(bytes);
-        self.raw = self.raw.saturating_sub(bytes);
         self
     }
 

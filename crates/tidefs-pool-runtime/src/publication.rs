@@ -96,9 +96,11 @@ pub(super) struct RootOffer<'a> {
     pub len: usize,
     pub protected: u64,
     pub contract: RootContract,
+    pub deadline: Option<Instant>,
 }
 
 pub(super) enum RootIssue<'a> {
+    Unfunded(RootClosure<'a>),
     Declined(RootClosure<'a>),
     Posted(RootFlight),
 }
@@ -199,7 +201,7 @@ impl PoolRuntime {
             return Err(PoolRuntimeError::PublicationRequiresReopen);
         };
         self.pool.require_host(host)?;
-        let RootOffer { mut closure, len, protected, contract } = offer;
+        let RootOffer { mut closure, len, protected, contract, deadline } = offer;
         let single = self.raw_canonical_selection;
         if single != self.pool.raw_canonical_selection() { return Ok(RootIssue::Declined(closure)); }
         self.check_root_for_selection(&mut closure.next)?;
@@ -208,7 +210,7 @@ impl PoolRuntime {
         // write cannot convert a file reservation altered by this root.
         let residual = |unchanged: bool| {
             if can_place_file && unchanged && self.root.file_reservations.total == closure.next.file_reservations.total {
-                CheckpointCredit::quote(self, host, &closure.entries, len)
+                CheckpointCredit::snapshot(self, host)
             } else { Ok(CheckpointCredit::exclusive(host)) }
         };
         let (grant, derivative, inventory) = match contract {
@@ -247,12 +249,15 @@ impl PoolRuntime {
         let generation = self.root.generation;
         let epoch = self.pool.placement_epoch();
         let RootClosure { next, entries } = &mut closure;
-        let post = self.pool.post_host_checkpoint(turn, protection, entries, len, protected, |frontiers| {
+        let Some(funded) = self.pool.fund_checkpoint(entries, len, CheckpointBudget::Combined(protected))?
+            else { return Ok(RootIssue::Unfunded(closure)); };
+        if deadline.is_some_and(|end| Instant::now() >= end) { return Ok(RootIssue::Declined(closure)); }
+        let post = funded.post_host_checkpoint(turn, protection, |frontiers| {
             next.member_next_records = frontiers;
             next.encode_for_selection()
         });
-        let pending = match post {
-            Ok(Some(job)) => job,
+        let (pending, charge) = match post {
+            Ok(Some(posted)) => posted,
             Ok(None) if !host.lost() && !self.publication_requires_reopen() => return Ok(RootIssue::Declined(closure)),
             Ok(None) => {
                 self.publication_requires_reopen = true;
@@ -265,9 +270,9 @@ impl PoolRuntime {
             Err(error) => return Err(error.into()),
         };
         self.publisher = match grant {
-            Publisher::File(credit) => Publisher::File(credit.after_issue(self).protect_tail(pending.protected_tail())),
+            Publisher::File(credit) => Publisher::File(credit.after_issue(self, charge, pending.protected_tail())),
             Publisher::Volume { own, peers, placement, credit } => Publisher::Volume {
-                own, peers, placement, credit: credit.after_issue(self).protect_tail(pending.protected_tail()),
+                own, peers, placement, credit: credit.after_issue(self, charge, pending.protected_tail()),
             },
             other => other,
         };

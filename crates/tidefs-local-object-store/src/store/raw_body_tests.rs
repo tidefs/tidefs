@@ -352,8 +352,9 @@ fn canonical_append_allows_one_disjoint_write_but_no_detached_selection_before_j
         let key = ObjectKey::from_name(b"detached peer");
         let other = ObjectKey::from_name(b"a second detached peer");
         let original = pool.raw_primary_store().pool_member_append_capacity().unwrap();
-        let mut checkpoint = pool.post_host_checkpoint(&turn, crate::pool::CheckpointProtection::Selected, &[(dep, b"dependency")], after.len(), 0,
-            |_| after.to_vec()).unwrap().unwrap();
+        let (mut checkpoint, _) = pool.fund_checkpoint(&[(dep, b"dependency")], after.len(), crate::pool::CheckpointBudget::Combined(0))
+            .unwrap().expect("funded raw checkpoint").post_host_checkpoint(&turn, crate::pool::CheckpointProtection::Selected,
+                |_| after.to_vec()).unwrap().unwrap();
         // Drive the real positioned WRITE on the follower lane, but keep
         // the synthetic Store framing witness out of Pool receipt issuance.
         let follower = host.transactions().begin_install(crate::pool::transactions::Placement::Follower).unwrap();

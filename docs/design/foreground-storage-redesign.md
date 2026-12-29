@@ -582,6 +582,42 @@ guarded checkpoint remains coupled. No named scope acquires permission
 to issue a root-only orphan tail, perform a split fallback, or retire the
 root's queue by qualifying for a projected sync.
 
+### One physical plan per checkpoint attempt
+
+At `5588236580`, file sync and volume flush ask the Pool whether a
+combined checkpoint fits. The Pool reads the predecessor receipt, plans
+its replacement and discards both. The hosted publisher does the work
+again. The guarded shared publisher has its own version. The Runtime also
+walks the dependencies to estimate what younger writers can spend.
+
+Give the Pool the closure, its protected balance and the kind of credit
+it can use. Under the same exclusive borrow, fund every member, including
+all candidate dependencies as new, the receipts, cleanup, handoff and
+selector work. Only a guarded singleton with no peer claims can draw on
+the commit reserve. A combined publication must fit ordinary Data space.
+Keep the distinct obligations for generation refill, retirement and a
+post-selection append. Check the actual span, prior writer exclusion and
+all copies before transfer. Use the resulting placement and predecessor
+directly. No reusable authorization leaves this borrow.
+
+Only the charge can survive issue. Younger writes must fit both the old
+balance less the full draw and the live balance after the append. Do not
+subtract the draw twice. A paid volume prefix stays charged to its owner
+but is not a new suffix dependency. A blocked publisher pricing a possible
+independent placement gets no authority to publish later. A different
+attempt needs a fresh plan, even when it uses the same typed successor.
+On a 2+1 volume, withhold every receipt and place the root first. The
+separate dependency seal spends that plan's remaining credit on missing
+shards. A reused row cannot change the root's replay certificate or lend
+its receipt to another writer. Keep all post-prepare and post-selection
+checks. An uncertain transfer fences the import and must never choose
+another writer.
+
+Test exact capacity and one byte short on all three rosters, a moved predecessor
+between attempts, a paid prefix, a held barrier and a failed recheck. Verify
+the selected bytes on cold reopen. This removes planning under the owner,
+not the cost of the remaining media reads, signing or two ordered barriers.
+
 ### Share a placement before the first sync
 
 At `f92c7e653a` a local file sync runs the close protocol before asking
@@ -626,6 +662,30 @@ partial and held writes, refusal and member failure on real carriers.
 Reject extra allocation, lost reclaim work, an early reply, incorrect
 recovery or a gain that disappears through the last sync and cold reopen.
 The serial dirty-close floor and full manifest encoding remain separate.
+
+Four interleaved rounds on disposable members tested this change at
+`5588236580`. One writer replaced eight existing 4 KiB files in order,
+synced them in reverse order, and repeated this twelve times. The clock
+includes opens, all 96 writes and file syncs, close and final directory
+sync. It excludes creation and initial sync under the same owner. Each
+round cut the guest after sync and verified names and contents on fresh
+import. All 16 checks matched.
+
+| Package | Total (s) | First sync per group, median (ms) | All syncs, p95 (ms) | Device flushes | First content check (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Shared placement `5588236580` | 2.37 | 128.70 | 165.24 | 36 | 36.06 |
+| Separate placements `f92c7e653a` | 11.40 | 91.88 | 293.29 | 292.5 | 25.64 |
+| Stock `8932c1e37b` | 4.59 | 284.22 | 347.87 | 124.5 | 20.20 |
+| OpenZFS | 3.27 | 15.41 | 151.80 | 96 | 2.36 |
+
+The table gives medians of run statistics, with nearest-rank p95 per
+run. Device flushes count requests at the guest disk, not physical media
+operations. The four shared runs issued 36, 36, 36 and 45. Sharing erased
+the throughput regression here, but the first caller paid for its peers.
+The p95 exceeded the OpenZFS result by more than 5%, and the first check
+after import was slower than stock. These noisy nested-guest results do
+not qualify the change or establish a gain for serial archive extraction.
+Run log SHA-256: `61b9c3b0f78cc30e5bb6ccfde509abdffc91fab104674209c842d2760a7205fd`.
 
 ### Publish a dependency set, not an arrival prefix
 

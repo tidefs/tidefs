@@ -73,7 +73,6 @@ struct VolumeCheckpoint {
 }
 
 struct Payment<'a> {
-    combined: bool,
     #[cfg(test)]
     unspent: u64,
     floor: u64,
@@ -84,19 +83,19 @@ struct Payment<'a> {
 }
 
 impl Payment<'_> {
-    /// The caller holds the one Pool turn. There is deliberately no second
-    /// root price, extra selector, or fresh receipt allocation on a retry.
-    fn post(&mut self, runtime: &mut PoolRuntime, turn: &CheckpointTurn, inventory: bool)
+    /// The caller holds the one Pool turn. A new attempt keeps the
+    /// semantic debit, but must fund the exact remaining physical work.
+    fn post(&mut self, runtime: &mut PoolRuntime, turn: &CheckpointTurn, inventory: bool, deadline: Option<Instant>)
         -> Result<Option<RootFlight>>
     {
         let own = self.floor.checked_sub(self.protected).ok_or(PoolRuntimeError::Bounds)?;
         let closure = self.closure.take().ok_or_else(stale)?;
         match runtime.issue_root(turn, RootOffer {
-            closure, len: self.len, protected: self.protected,
+            closure, len: self.len, protected: self.protected, deadline,
             contract: RootContract::Volume { own, peers: self.peers, inventory },
         })? {
             RootIssue::Posted(flight) => Ok(Some(flight)),
-            RootIssue::Declined(closure) => { self.closure = Some(closure); Ok(None) }
+            RootIssue::Declined(closure) | RootIssue::Unfunded(closure) => { self.closure = Some(closure); Ok(None) }
         }
     }
 
@@ -186,12 +185,8 @@ impl PreparedLocalVolumeFlush<'_> {
         // canonical publication prices its own remaining append below.
         let unspent = own - installed;
         runtime.check_payload_capacity(unspent, protected, unspent)?;
-        // A combined-plan decline can also mean receipt refill or a
-        // different framing limit. Keep the priced suffix distinct from
-        // a changed root shape; the guarded publisher must price that suffix itself.
-        let combined = runtime.pool.can_append_combined_raw_checkpoint(&deps, root_len, protected)?;
         Ok(Some(Payment {
-            combined, floor, peers, protected, closure: Some(RootClosure { next, entries: deps }), len: root_len,
+            floor, peers, protected, closure: Some(RootClosure { next, entries: deps }), len: root_len,
             #[cfg(test)]
             unspent,
         }))
@@ -326,9 +321,13 @@ impl<'a> PreparedLocalVolumeFlush<'a> {
         // actual pre-effect wait may justify placing disjoint bytes first.
         let Some(turn) = runtime.pool.try_host_checkpoint(host, None) else {
             if host.lost() { return Err(PoolRuntimeError::PublicationRequiresReopen); }
-            let can_place = payment.combined && !mirror && !runtime.volume_publication_waiting(host, standalone)
+            // The one case in which a read-only price is required: B may
+            // place, but not select. A later cut must fund the suffix anew.
+            let can_place = !mirror && !runtime.volume_publication_waiting(host, standalone)
                 && !host.transactions().installing() && !runtime.pool.checkpoint_needs_receipt_refill(5)
-                && runtime.pool.raw_primary_store().raw_hosted_runway_ready(payment.floor);
+                && runtime.pool.raw_primary_store().raw_hosted_runway_ready(payment.floor)
+                && runtime.pool.fund_checkpoint(&payment.closure.as_ref().ok_or_else(stale)?.entries,
+                    payment.len, CheckpointBudget::Combined(payment.protected))?.is_some();
             drop(payment);
             if let Some(parent) = can_place.then(|| self.hosted_prefix()).flatten() {
                 let objects = &self.prepared.objects;
@@ -350,7 +349,7 @@ impl<'a> PreparedLocalVolumeFlush<'a> {
         }
         // The real cut, not the preflight probe, authorizes this closure.
         self.current(runtime)?;
-        let posted = if payment.combined { payment.post(runtime, &turn, mirror)? } else { None };
+        let posted = payment.post(runtime, &turn, mirror, deadline)?;
         let Some(job) = posted else {
             if turn.publication_host().is_none() || runtime.publication_requires_reopen() {
                 runtime.publication_requires_reopen = true;
@@ -527,15 +526,7 @@ impl PendingVolumeInstall<'_> {
         // declined post, never the disposition of an issued job. Only a
         // confirmed lack of transfer permits the guarded suffix below.
         if deadline.is_some_and(|end| Instant::now() >= end) { return Ok(false); }
-        let posted = if payment.combined {
-            payment.post(runtime, &turn, false)?
-        } else {
-            if self.host.lost() || runtime.publication_requires_reopen() {
-                runtime.publication_requires_reopen = true;
-                return Err(PoolRuntimeError::PublicationRequiresReopen);
-            }
-            None
-        };
+        let posted = payment.post(runtime, &turn, false, deadline)?;
         if let Some(job) = posted {
             self.phase = payment.selecting(job, turn);
             return Ok(false);

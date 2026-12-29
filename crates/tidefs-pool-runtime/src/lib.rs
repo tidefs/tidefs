@@ -48,7 +48,7 @@ use tidefs_dataset_properties::{
     resolve_access_readonly_for_mount_authority, PropertyDefinitionV1, PropertySet, PropertyValue,
 };
 use tidefs_local_object_store::pool::{
-    CanonicalImage,
+    CanonicalImage, CheckpointBudget,
     CanonicalRootReplacement, Pool, PoolConfig, PoolProperties, PoolRedundancyPolicy,
     IngestStartupRootIdentity,
     MemberMapWalk, MirrorMapWalk, ObservedMemberNode, ObservedMirrorMapNode, ObservedTwoPaths, PreparedMemberMapPair,
@@ -944,7 +944,11 @@ struct RootClosure<'a> {
     entries: Vec<(ObjectKey, &'a [u8])>,
 }
 
-struct CombinedQuote {
+/// Only a funded but unsupported shared shape can use the coupled
+/// publisher. A clean capacity refusal cannot spend combined credit.
+enum SharedIssue { Unfunded, Declined, Selected }
+
+struct FileObligations {
     len: usize,
     protected: u64,
     preview: u64,
@@ -2479,13 +2483,9 @@ impl PoolRuntime {
         {
             self.refill_standalone_checkpoint_receipts(dependencies, len, protected)?;
         }
-        if self.try_select_shared_checkpoint(
-            &mut next,
-            len,
-            dependencies,
-            protected,
-            inventory_owns_mirror_predecessor,
-            before_unscoped,
+        if let SharedIssue::Selected = self.try_select_shared_checkpoint(
+            &mut next, len, dependencies, CheckpointBudget::Guarded(protected),
+            inventory_owns_mirror_predecessor, before_unscoped,
         )? {
             return self.finish_root_publication(next, len, true);
         }
@@ -2519,12 +2519,18 @@ impl PoolRuntime {
         let protected = other_claims.checked_add(self.volume_write_file_floor()?)
             .ok_or(PoolRuntimeError::Bounds)?;
         let preview = self.protect_root_growth(protected, len)?;
-        if !self.pool.can_append_combined_raw_checkpoint(dependencies, len, preview)? {
-            return Ok(Some(next));
-        }
+        let Some(funded) = self.pool.fund_checkpoint(dependencies, len, CheckpointBudget::Combined(preview))?
+            else { return Ok(Some(next)); };
         // An attempted coupled append never retries through the split path.
         before_unscoped();
-        self.publish_root_with_required_dependencies(next, dependencies, Some(protected))?;
+        let mut started = false;
+        let result = funded.select_erasure(&mut started, |frontiers| {
+            next.member_next_records = frontiers;
+            next.encode_for_selection()
+        });
+        self.finish_coupled_publication(next, len, started, result)?;
+        #[cfg(test)]
+        FUNDED_ERASURE_VOLUMES.with(|calls| calls.set(calls.get() + 1));
         Ok(None)
     }
 
@@ -2551,19 +2557,16 @@ impl PoolRuntime {
         next: &mut CanonicalPoolRoot,
         len: usize,
         dependencies: &[(ObjectKey, &[u8])],
-        protected_data: u64,
+        budget: CheckpointBudget,
         inventory_owns_mirror_predecessor: bool,
         before_unscoped: &mut dyn FnMut(),
-    ) -> Result<bool> {
+    ) -> Result<SharedIssue> {
         self.check_root_for_selection(next)?;
+        let Some(funded) = self.pool.fund_checkpoint(dependencies, len, budget)?
+            else { return Ok(SharedIssue::Unfunded); };
         let mut started = false;
-        let result = self.pool.try_put_canonical_root_with_shared_dependencies(
-            dependencies,
-            len,
-            protected_data,
-            inventory_owns_mirror_predecessor,
-            &mut started,
-            before_unscoped,
+        let result = funded.select_shared(
+            inventory_owns_mirror_predecessor, &mut started, before_unscoped,
             |frontiers| {
                 next.member_next_records = frontiers;
                 next.encode_for_selection()
@@ -2574,7 +2577,9 @@ impl PoolRuntime {
                 self.publication_requires_reopen = true;
                 Err(PoolRuntimeError::PublicationOutcomeUncertain(error))
             }
-            result => result.map_err(Into::into),
+            Err(error) => Err(error.into()),
+            Ok(false) => Ok(SharedIssue::Declined),
+            Ok(true) => Ok(SharedIssue::Selected),
         }
     }
 
@@ -2650,31 +2655,24 @@ impl PoolRuntime {
         reclaim: Option<FilesystemReclaimQueueUpdate<'_>>,
         transaction: &[(ObjectKey, Vec<u8>)],
     ) -> Result<bool> {
-        let Some(mut plan) = self.plan_combined_filesystem_checkpoint(update, reclaim, transaction, false)?
+        let Some(plan) = self.plan_combined_filesystem_checkpoint(update, reclaim, transaction, false)?
             else { return Ok(false); };
-        let Some(quote) = self.quote_combined_filesystem(&mut plan)? else { return Ok(false); };
-        self.select_combined_filesystem(plan, quote)?;
-        Ok(true)
+        self.select_combined_filesystem(plan).map(|unfunded| unfunded.is_none())
     }
 
-    fn select_combined_filesystem(&mut self, plan: RootClosure<'_>, quote: CombinedQuote) -> Result<()> {
-        let RootClosure { mut next, entries } = plan;
-        let CombinedQuote { len, protected, preview } = quote;
-        // The filesystem quote funds these exact dependencies and the
-        // checkpoint without spending any held Data credit. Keep this owner
-        // through shared preparation; a clean refusal still uses the
-        // protected publisher, and an attempted write must never fall back.
-        if self.try_select_shared_checkpoint(
-            &mut next,
-            len,
-            &entries,
-            preview,
-            false,
-            &mut || {},
-        )? {
-            return self.finish_root_publication(next, len, true);
+    /// Keep the signed candidate for the floor publisher on a clean
+    /// capacity refusal. A shared shape refusal still needs the entire
+    /// funded transaction, not a split publication with weaker protection.
+    fn select_combined_filesystem<'a>(&mut self, mut plan: RootClosure<'a>) -> Result<Option<RootClosure<'a>>> {
+        let FileObligations { len, protected, preview } = self.file_obligations(&mut plan)?;
+        match self.try_select_shared_checkpoint(&mut plan.next, len, &plan.entries,
+            CheckpointBudget::Combined(preview), false, &mut || {})?
+        {
+            SharedIssue::Unfunded => return Ok(Some(plan)),
+            SharedIssue::Selected => self.finish_root_publication(plan.next, len, true)?,
+            SharedIssue::Declined => self.publish_root_with_required_dependencies(plan.next, &plan.entries, Some(protected))?,
         }
-        self.publish_root_with_required_dependencies(next, &entries, Some(protected))
+        Ok(None)
     }
 
     fn plan_combined_filesystem_checkpoint<'a>(
@@ -2710,21 +2708,14 @@ impl PoolRuntime {
         Ok(Some(plan))
     }
 
-    fn quote_combined_filesystem(&self, plan: &mut RootClosure<'_>) -> Result<Option<CombinedQuote>> {
+    fn file_obligations(&self, plan: &mut RootClosure<'_>) -> Result<FileObligations> {
         #[cfg(all(target_os = "linux", test))]
-        COMBINED_QUOTES.with(|calls| calls.set(calls.get() + 1));
-        let RootClosure { next, entries } = plan;
-        next.member_next_records = self.pool.raw_member_next_records();
-        let len = next.encoded_len();
+        FILE_OBLIGATIONS.with(|calls| calls.set(calls.get() + 1));
+        plan.next.member_next_records = self.pool.raw_member_next_records();
+        let len = plan.next.encoded_len();
         let protected = self.held_independent_file_payload(self.root.file_reservations.total)?;
         let preview = self.protect_root_growth(protected, len)?;
-        if !self
-            .pool
-            .can_append_combined_raw_checkpoint(entries, len, preview)?
-        {
-            return Ok(None);
-        }
-        Ok(Some(CombinedQuote { len, protected, preview }))
+        Ok(FileObligations { len, protected, preview })
     }
 
     /// The signed dependencies and typed successor stay under this one
@@ -2763,14 +2754,15 @@ impl PoolRuntime {
         }
         let Some(mut plan) = self.plan_combined_filesystem_checkpoint(update, reclaim, transaction, true)?
             else { return Ok(NotApplicable); };
-        let eligible = self.quote_combined_filesystem(&mut plan)?;
-        if let (Some(quote), Some(source)) = (&eligible, self.dataset_root(update.dataset_id)) {
+        let mut unfunded = false;
+        if let Some(source) = self.dataset_root(update.dataset_id) {
+            let quote = self.file_obligations(&mut plan)?;
             let successor = plan.next.dataset_roots.get(&update.dataset_id).ok_or(
                 PoolRuntimeError::InvalidFilesystem("combined checkpoint lost its filesystem successor"),
             )?;
             let queue = plan.next.filesystem_reclaim_indexes.get(&update.dataset_id).copied();
             let offer = RootOffer {
-                closure: plan, len: quote.len, protected: quote.preview,
+                closure: plan, len: quote.len, protected: quote.preview, deadline: None,
                 contract: RootContract::File { source, derivative: after_selection },
             };
             match self.issue_root(turn, offer)? {
@@ -2778,6 +2770,7 @@ impl PoolRuntime {
                     flight, source, successor, queue, post_only: cut.post_only(), host: host.clone(),
                 })),
                 RootIssue::Declined(closure) => plan = closure,
+                RootIssue::Unfunded(closure) => { plan = closure; unfunded = true; }
             }
         }
         if turn.publication_host().is_none() {
@@ -2804,12 +2797,8 @@ impl PoolRuntime {
             }
             FilesystemFallback::Ordinary => {
                 self.ensure_filesystem_fallback(update)?;
-                let fresh = if eligible.is_some() { self.quote_combined_filesystem(&mut plan)? } else { None };
-                if let Some(fresh) = fresh {
-                    self.select_combined_filesystem(plan, fresh)?;
-                } else {
-                    self.select_filesystem_floor(update, plan, None)?;
-                }
+                let remaining = if unfunded { Some(plan) } else { self.select_combined_filesystem(plan)? };
+                if let Some(plan) = remaining { self.select_filesystem_floor(update, plan, None)?; }
             }
         }
         Ok(Selected)
@@ -5783,6 +5772,12 @@ impl PoolRuntime {
         } else {
             self.pool.put_canonical_root_with_dependencies(entries, len, protected_data, &mut started, encode)
         };
+        self.finish_coupled_publication(next, len, started, result)
+    }
+
+    fn finish_coupled_publication(&mut self, next: CanonicalPoolRoot, len: usize, started: bool,
+        result: tidefs_local_object_store::Result<bool>,
+    ) -> Result<()> {
         match result {
             Ok(pool_barrier_complete) => self.finish_root_publication(next, len, pool_barrier_complete),
             Err(error) if started => {
@@ -9120,21 +9115,15 @@ impl PoolVolume {
                 Ok(()) => {},
             }
         }
-        if !matches!(runtime.pool.can_append_combined_raw_checkpoint(&dependencies, len, protected), Ok(true)) {
-            return Ok(false);
-        }
         match runtime.try_select_shared_checkpoint(
-            &mut next,
-            len,
-            &dependencies,
-            protected,
+            &mut next, len, &dependencies, CheckpointBudget::Combined(protected),
             // The standalone owner already services named inventory retirement.
             runtime.pool.has_complete_raw_protection_mirror(),
             &mut || {},
         ) {
-            Ok(true) => runtime.finish_root_publication(next, len, true)?,
+            Ok(SharedIssue::Selected) => runtime.finish_root_publication(next, len, true)?,
             Err(error @ PoolRuntimeError::PublicationOutcomeUncertain(_)) => return Err(error),
-            Ok(false) | Err(_) => return Ok(false), // No checkpoint write started.
+            Ok(SharedIssue::Unfunded | SharedIssue::Declined) | Err(_) => return Ok(false), // No checkpoint write started.
         }
         for (volume, pack) in [(self, left_pack), (other, right_pack)] {
             let Some(PreparedVolumeObjects { successor: PreparedVolumeSuccessor::Ready(encoded), .. }) = pack.take() else {
@@ -10634,9 +10623,10 @@ fn load_volume_reclaim_plan(pool: &Pool, reference: ImmutableObjectRef) -> Resul
 #[cfg(test)]
 std::thread_local! {
     #[cfg(target_os = "linux")]
-    static COMBINED_QUOTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static FILE_OBLIGATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     #[cfg(target_os = "linux")]
     static ROOT_CANDIDATES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static FUNDED_ERASURE_VOLUMES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static POOL_ROOT_ENCODINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -11160,6 +11150,39 @@ mod tests {
                 "inconsistent span payload length"
             ))
         ));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires the Store distributed-repair feature"]
+    fn funded_erasure_volume_reopens_at_the_last_flush() {
+        let dir = tempfile::tempdir().unwrap();
+        let devices: Vec<_> = (0..3).map(|i| {
+            let path = dir.path().join(format!("member-{i}.img"));
+            std::fs::File::create(&path).unwrap().set_len(64 << 20).unwrap();
+            path
+        }).collect();
+        let policy = PoolRedundancyPolicy::erasure(2, 1);
+        let options = StoreOptions::default();
+        let mut writer = PoolRuntime::open_block_devices(dir.path(), &devices, "funded-ec", policy, &options).unwrap();
+        let id = create_volume(&mut writer, "vol", 42);
+        let mut volume = writer.open_volume("vol").unwrap();
+        let before = writer.generation();
+        let attempts = FUNDED_ERASURE_VOLUMES.get();
+        for byte in [0x21, 0x42] {
+            volume.write_blocks(&writer, 0, &[byte; 4096]).unwrap();
+            volume.flush(&mut writer).unwrap();
+        }
+        assert_eq!(FUNDED_ERASURE_VOLUMES.get() - attempts, 2);
+        assert_eq!(writer.generation(), before + 2);
+        let selected = writer.dataset_root(id).unwrap();
+        volume.write_blocks(&writer, 0, &[0x63; 4096]).unwrap();
+        drop(volume);
+        drop(writer);
+        let reader = PoolRuntime::open_block_devices_read_only(dir.path(), &devices, "funded-ec", policy, &options).unwrap();
+        assert_eq!(reader.generation(), before + 2);
+        assert_eq!(reader.dataset_root(id), Some(selected));
+        assert_eq!(reader.open_volume("vol").unwrap().read_blocks(&reader, 0, 1).unwrap(), [0x42; 4096]);
     }
 
     #[test]
@@ -18796,10 +18819,8 @@ mod tests {
         assert!(!owner
             .try_publish_combined_filesystem_checkpoint(&update, None, &oversized)
             .unwrap());
-        assert!(!owner
-            .pool()
-            .can_append_combined_raw_checkpoint(&[], 64, u64::MAX)
-            .unwrap());
+        assert!(owner.pool_mut().fund_checkpoint(&[], 64, CheckpointBudget::Combined(u64::MAX))
+            .unwrap().is_none());
         owner.pool_mut().set_low_watermark_bytes(1);
         assert!(!owner.try_publish_combined_filesystem_checkpoint(&update, None, &[]).unwrap());
         owner.pool_mut().set_low_watermark_bytes(0);
@@ -19049,7 +19070,7 @@ mod tests {
         let generation = owner.generation();
         let frontier = owner.pool().raw_member_next_records();
         let before = ROOT_CANDIDATES.get();
-        let quotes = COMBINED_QUOTES.get();
+        let prices = FILE_OBLIGATIONS.get();
         let ports = host.activity().collect::<Vec<_>>();
         if saturated {
             // No late bypass. A port with no active member I/O is still
@@ -19057,7 +19078,7 @@ mod tests {
             let held = host.reserve(Lane::Barrier).unwrap().unwrap();
             assert!(host.transactions().try_checkpoint().is_none());
             assert_eq!(owner.generation(), generation);
-            assert_eq!((ROOT_CANDIDATES.get(), COMBINED_QUOTES.get()), (before, quotes));
+            assert_eq!((ROOT_CANDIDATES.get(), FILE_OBLIGATIONS.get()), (before, prices));
             assert_eq!(owner.pool().raw_member_next_records(), frontier);
             drop(held);
             assert_eq!(host.activity().collect::<Vec<_>>(), ports);
@@ -19085,7 +19106,7 @@ mod tests {
             assert_eq!(host.activity().collect::<Vec<_>>(), activity(1, 0));
         }
         assert_eq!(ROOT_CANDIDATES.get() - before, 1);
-        assert_eq!(COMBINED_QUOTES.get() - quotes, 1);
+        assert_eq!(FILE_OBLIGATIONS.get() - prices, 1);
         assert_eq!(owner.generation(), generation + 1);
         drop(turn);
         assert!(!host.transactions().checkpoint_active());

@@ -33,7 +33,7 @@ impl Observation {
         receipt: &PlacementReceipt) -> Result<(Self, Pending)>
     {
         let key = receipt.object_key;
-        if !offer.reserved_by(host) || !roster.contains(&member) || !pool.host_checkpoint_targets(receipt, roster)
+        if !offer.reserved_by(host) || !roster.contains(&member) || !pool.checkpoint_targets(receipt, roster)
             || pool.pending_deletions.has_subject(key) || receipt.epoch != pool.placement_epoch
             || receipt.generation > pool.reserved_placement_receipt_generation_through
         { return Err(invalid("dependency lost its placement authority")); }
@@ -311,47 +311,51 @@ impl Pool {
             || self.host_selector_busy() || !self.has_host_checkpoint_layout(&[0]) { return None; }
         transactions.cut_over_file()
     }
+}
 
+impl FundedCheckpoint<'_, '_> {
     /// One closure and exactly one live Pool ticket. The caller supplies
     /// the pre-existing floor excluding this operation's own derivative;
     /// its price is computed here once, before any custody transfer.
     pub fn post_host_checkpoint<Image: Into<CanonicalImage>>(
-        &mut self, turn: &CheckpointTurn, protection: CheckpointProtection,
-        entries: &[(ObjectKey, &[u8])], len: usize, protected_data: u64,
+        self, turn: &CheckpointTurn, protection: CheckpointProtection,
         encode: impl FnOnce(BTreeMap<[u8; 16], u64>) -> Image,
-    ) -> Result<Option<PendingHostCheckpoint>> {
+    ) -> Result<Option<(PendingHostCheckpoint, Option<CheckpointCharge>)>> {
+        let Self { pool, entries, budget, plan } = self;
+        let CheckpointBudget::Combined(protected_data) = budget else { return Ok(None); };
+        let checkpoint_funding::Plan { root, members, roster: funded } = plan;
+        let len = root.len;
         let Some(host) = turn.publication_host() else {
-            self.raw_store_mutation_allowed.fence_transition();
+            pool.raw_store_mutation_allowed.fence_transition();
             return Err(invalid("hosted canonical checkpoint lost its turn"));
         };
-        self.require_host(host)?;
+        pool.require_host(host)?;
         use CheckpointProtection::*;
         let (roster, expected_predecessor_digest, handoff): (&'static [usize], _, _) = match protection {
             Selected | WithDerivative { .. } => (&[0], None, false),
             MirrorInventory { predecessor } => (&[0, 1], Some(predecessor), false),
             MirrorHandoff { predecessor } => (&[0, 1], Some(predecessor), true),
         };
-        self.ensure_writable_owner("post hosted canonical checkpoint")?;
-        if self.raw_store_mutation_allowed.host_selecting() {
+        pool.ensure_writable_owner("post hosted canonical checkpoint")?;
+        if pool.raw_store_mutation_allowed.host_selecting() {
             return Err(io_error("wait for hosted canonical selector", path(), std::io::ErrorKind::WouldBlock.into()));
         }
-        if entries.is_empty() || !self.has_host_checkpoint_layout(roster)
-            || !self.replacement_generations_fit(entries.len().saturating_add(1))
+        if entries.is_empty() || roster != funded || !pool.has_host_checkpoint_layout(roster)
         { return Ok(None); }
         if host.lost() {
-            self.raw_store_mutation_allowed.fence_transition();
+            pool.raw_store_mutation_allowed.fence_transition();
             return Err(invalid("hosted canonical checkpoint lost its import"));
         }
         let derivative = if let WithDerivative { key, bytes } = protection {
             if !turn.permits_follower() || len > 64 * 1024
                 || crate::is_pool_placement_scan_internal_key(key)
                 || crate::store::is_pool_pending_deletion_key(key)
-                || !self.devices[0].store().full_sync_only_barriers_raw_member()
+                || !pool.devices[0].store().full_sync_only_barriers_raw_member()
                 || entries.iter().any(|(dependency, _)| *dependency == key
                     || placement_receipt_object_key(*dependency) == key
                     || *dependency == placement_receipt_object_key(key))
             { return Ok(None); }
-            let Some(price) = self.quote_hosted_post_selection_pair(key, bytes, entries.len())?
+            let Some(price) = pool.quote_hosted_post_selection_pair(key, bytes, entries.len())?
                 else { return Ok(None); };
             Some(DerivativePromise { key, len: bytes, price, origin: None })
         } else { None };
@@ -359,77 +363,61 @@ impl Pool {
             else { return Ok(None); };
         let mut custody = turn.claim_checkpoint()
             .ok_or_else(|| invalid("hosted canonical checkpoint has no live checkpoint turn"))?;
-        let key = Self::canonical_root_key();
-        let receipt_cost = self.placement_receipt_record_bytes()?;
+        let key = root.key;
         let mirror = roster == [0, 1];
         let pending_bytes = if handoff { LocalObjectStore::root_handoff_append_cost() / 2 } else { 0 };
         let mut prior = if custody.prior_file() {
-            let Some(key) = self.prior_file.as_ref() else { return Ok(None); };
+            let Some(key) = pool.prior_file.as_ref() else { return Ok(None); };
             if mirror { return Ok(None); }
-            let Some(certificate) = self.devices[0].store().certify_prior_body(key) else { return Ok(None); };
+            let Some(certificate) = pool.devices[0].store().certify_prior_body(key) else { return Ok(None); };
             Some(certificate)
         } else { None };
-        let mut quotes = Vec::with_capacity(roster.len());
-        let mut root_credit = BTreeMap::new();
+        let mut firsts = [0; 2];
         for &idx in roster {
-            let store = self.devices[idx].store();
-            let dependencies = entries.iter().fold(0u64, |sum, (_, bytes)| {
-                sum.saturating_add(store.payload_append_cost(bytes.len() as u64)).saturating_add(receipt_cost)
-            });
-            let bound = dependencies.saturating_add(store.payload_append_cost(len as u64))
-                .saturating_add(receipt_cost).saturating_add(pending_bytes);
+            let store = pool.devices[idx].store();
+            let charge = members[idx];
+            let bound = charge.framed.saturating_add(pending_bytes);
             if bound > MAX_SHARED_PREPARE_BYTES
                 || store.hosted_checkpoint_offset_with_prior(bound.saturating_add(pending_bytes)
                     .saturating_add(derivative.map_or(0, |row| row.price)), prior.as_ref()).is_none()
                 || handoff && !store.full_sync_only_barriers_raw_member()
-            {
-                return Ok(None);
+                || !charge.fits_prefix(store, mirror, protected_data)
+            { return Ok(None); }
+            // The after-selection tail is an extra obligation at this cut.
+            if derivative.is_some() {
+                let (capacity, free) = store.pool_member_append_capacity().ok_or(StoreError::NoSpace)?;
+                if charge.spent.checked_add(protected_data).is_none_or(|cost| cost > data_append_credit(capacity, free)) {
+                    return Ok(None);
+                }
             }
-            let first = store.raw_member_next_record().ok_or_else(|| invalid("hosted checkpoint requires a raw append frontier"))?;
-            let (capacity, free) = store.pool_member_append_capacity().ok_or(StoreError::NoSpace)?;
-            root_credit.insert(idx, free.checked_sub(dependencies.saturating_add(receipt_cost)).ok_or(StoreError::NoSpace)?);
-            quotes.push((idx, first, bound, capacity, free));
+            firsts[idx] = store.raw_member_next_record().ok_or_else(|| invalid("hosted checkpoint requires a raw append frontier"))?;
         }
-        let mut root = RootAppendPlan { key, len, predecessor: None, placement: None, protected_data: None };
-        match self.reserve_root_append(&mut root, roster, &mut root_credit) {
-            Ok(()) => {}
-            Err(StoreError::NoSpace) => return Ok(None),
-            Err(error) => return Err(error),
-        }
-        if mirror || protected_data != 0 {
-            for &(idx, _, _, capacity, free) in &quotes {
-                let spent = free - root_credit[&idx];
-                if !self.devices[idx].store().can_share_raw_checkpoint_prefix(spent)
-                    || spent.checked_add(protected_data).is_none_or(|cost| cost > data_append_credit(capacity, free))
-                { return Ok(None); }
-            }
-        }
-        let Some(predecessor) = root.predecessor.as_ref().filter(|prior| prior.epoch == self.placement_epoch) else { return Ok(None); };
+        let Some(predecessor) = root.predecessor.as_ref().filter(|prior| prior.epoch == pool.placement_epoch) else { return Ok(None); };
         if mirror {
-            if !self.host_checkpoint_targets(predecessor, roster)
+            if !pool.checkpoint_targets(predecessor, roster)
                 || expected_predecessor_digest != Some(predecessor.payload_digest)
             { return Ok(None); }
-            self.verify_mirror_checkpoint_predecessor(predecessor)?;
+            pool.verify_mirror_checkpoint_predecessor(predecessor)?;
         }
         let obsolete = if handoff {
             // A recoverable hidden predecessor is not the lifetime being
             // enqueued. The ordinary serial path handles that case.
-            if self.devices.iter().any(|member| member.store().raw_replacement_predecessor_locations(key).is_none()) {
+            if pool.devices.iter().any(|member| member.store().raw_replacement_predecessor_locations(key).is_none()) {
                 return Ok(None);
             }
-            let placements = self.obsolete_physical_placements(predecessor)?;
+            let placements = pool.obsolete_physical_placements(predecessor)?;
             let [left, right] = placements.as_slice() else { return Ok(None); };
             if [left, right].into_iter().enumerate().any(|(idx, row)| {
                 row.device_index != idx || row.object_key != key
-                    || !self.devices[idx].store().can_host_pending_root_reclaim(row.reclaim_object_id)
+                    || !pool.devices[idx].store().can_host_pending_root_reclaim(row.reclaim_object_id)
             }) { return Ok(None); }
             Some([*left, *right])
         } else { None };
-        self.validate_receipt_generation_high_water()?;
-        self.check_write_admission(IoClass::Data, len as u64)?;
+        pool.validate_receipt_generation_high_water()?;
+        pool.check_write_admission(IoClass::Data, len as u64)?;
         let mut unique = BTreeMap::new();
         for &(dependency, bytes) in entries {
-            if dependency == key || crate::is_pool_placement_scan_internal_key(dependency)
+            if crate::is_pool_placement_scan_internal_key(dependency)
                 || crate::store::is_pool_pending_deletion_key(dependency)
                 || (handoff && crate::store::is_dead_object_reclaim_entry_state_key(dependency))
             { return Err(invalid("hosted canonical dependency uses a reserved key")); }
@@ -444,15 +432,15 @@ impl Pool {
             if (mirror || prior.is_some()) && (!physical_names.insert(dependency)
                 || !physical_names.insert(placement_receipt_object_key(dependency)))
             { return Err(invalid("hosted checkpoint has overlapping physical names")); }
-            match self.read_prepublication_input(IoClass::Data, dependency)? {
+            match pool.read_prepublication_input(IoClass::Data, dependency)? {
                 Some((current, receipt)) if current.as_slice() == bytes => {
-                    if !self.host_checkpoint_targets(&receipt, roster) || receipt.epoch != self.placement_epoch
-                        || receipt.generation > self.reserved_placement_receipt_generation_through
+                    if !pool.checkpoint_targets(&receipt, roster) || receipt.epoch != pool.placement_epoch
+                        || receipt.generation > pool.reserved_placement_receipt_generation_through
                     { return Ok(None); }
-                    if mirror { self.verify_host_mirror_dependency(&receipt, bytes, roster)?; }
+                    if mirror { pool.verify_host_mirror_dependency(&receipt, bytes, roster)?; }
                     // Price the entire recheck before the prepare write.
                     for &idx in roster {
-                        let store = self.devices[idx].store();
+                        let store = pool.devices[idx].store();
                         let (_, bounds, pair, _) = store.checkpoint_view(host, dependency, placement_receipt_object_key(dependency))?;
                         let [Some(payload), Some(wire)] = [pair.0, pair.1].map(|at| bounds.hosted_range(at))
                             else { return Err(invalid("checkpoint dependency outside member")); };
@@ -462,52 +450,55 @@ impl Pool {
                 }
                 Some(_) => return Err(StoreError::ImmutableKeyOccupied { key: dependency }),
                 None => {
-                    if (mirror || prior.is_some()) && roster.iter().any(|&idx| !self.devices[idx].store()
+                    if (mirror || prior.is_some()) && roster.iter().any(|&idx| !pool.devices[idx].store()
                         .raw_body_slots_available(dependency, placement_receipt_object_key(dependency)))
                     { return Ok(None); }
                     absent.push((dependency, bytes));
                 }
             }
         }
-        let mut data_credit = self.batch_member_credit_at(IoClass::Data, roster, absent.len(), false, true)?;
-        let initial_generation = self.next_placement_receipt_generation;
+        let mut data_credit = pool.batch_member_credit_at(IoClass::Data, roster, absent.len(), false, true)?;
+        let initial_generation = pool.next_placement_receipt_generation;
         let mut wires = Vec::with_capacity(absent.len());
         for (i, &(dependency, bytes)) in absent.iter().enumerate() {
-            let mut receipt = self.plan_pool_wide_placement_with_credit(IoClass::Data, dependency,
+            let mut receipt = pool.plan_pool_wide_placement_with_credit(IoClass::Data, dependency,
                 bytes.len(), roster, &data_credit, true)?;
-            if !self.host_checkpoint_targets(&receipt, roster) {
+            if !pool.checkpoint_targets(&receipt, roster) {
                 return Err(invalid("hosted canonical dependency lost its admitted target"));
             }
             for &idx in roster {
                 let left = data_credit.get_mut(&idx).ok_or(StoreError::NoSpace)?;
-                *left = left.checked_sub(self.devices[idx].payload_append_cost(bytes.len() as u64)).ok_or(StoreError::NoSpace)?;
+                *left = left.checked_sub(pool.devices[idx].payload_append_cost(bytes.len() as u64)).ok_or(StoreError::NoSpace)?;
             }
             receipt.generation = initial_generation + i as u64;
             receipt.payload_digest = digest32(bytes);
             for target in &mut receipt.targets { target.stored_digest = receipt.payload_digest; }
-            self.validate_placement_receipt_publication(&receipt, ReceiptPublicationDurability::PreflightedAbsentBatch)?;
+            pool.validate_placement_receipt_publication(&receipt, ReceiptPublicationDurability::PreflightedAbsentBatch)?;
             wires.push(receipt.encode()?);
         }
         let mut receipt = root.placement.ok_or_else(|| invalid("hosted canonical checkpoint lost its planned root"))?;
-        if !self.host_checkpoint_targets(&receipt, roster) { return Ok(None); }
+        if !pool.checkpoint_targets(&receipt, roster) { return Ok(None); }
         let mut frontiers = BTreeMap::new();
-        for &(idx, first, _, _, _) in &quotes {
+        for &idx in roster {
+            let first = firsts[idx];
             let frontier = first.checked_add(2 * absent.len() as u64).ok_or(StoreError::NoSpace)?;
             // Two canonical records and, for strict handoff, the pending
             // and final attached row. The encoder still names the root birth.
             frontier.checked_add(if handoff { 4 } else { 2 }).ok_or(StoreError::NoSpace)?;
-            frontiers.insert(self.device_guids[idx], frontier);
+            frontiers.insert(pool.device_guids[idx], frontier);
         }
         receipt.generation = initial_generation + absent.len() as u64;
         let bytes: CanonicalImage = encode(frontiers).into();
         if bytes.len() != len { return Err(invalid("encoded canonical root size differs from its append plan")); }
         receipt.payload_digest = bytes.digest();
-        let encoded = if mirror { self.prepare_mirror_checkpoint_receipt(&mut receipt)? }
-            else { self.prepare_single_raw_checkpoint(&mut receipt, Some(predecessor))? };
+        let encoded = if mirror { pool.prepare_mirror_checkpoint_receipt(&mut receipt)? }
+            else { pool.prepare_single_raw_checkpoint(&mut receipt, Some(predecessor))? };
         let rows = absent.iter().zip(&wires).map(|(&(key, bytes), wire)| (key, bytes, wire.as_slice())).collect::<Vec<_>>();
         let mut places = Vec::with_capacity(roster.len());
-        for (idx, first, bound, _, _) in quotes {
-            let store = self.devices[idx].store();
+        for &idx in roster {
+            let first = firsts[idx];
+            let bound = members[idx].framed + pending_bytes;
+            let store = pool.devices[idx].store();
             let prefix = rows.iter().try_fold(store.payload_append_cost(len as u64)
                 .saturating_add(store.payload_append_cost(encoded.len() as u64)).saturating_add(pending_bytes), |sum, &(_, bytes, wire)| {
                 sum.checked_add(store.payload_append_cost(bytes.len() as u64))?
@@ -521,39 +512,39 @@ impl Pool {
         // All clean shape refusals leave the offer with the admission
         // turn. After transfer, only this job can finish its barriers.
         let Some(offer) = turn.take_barrier() else {
-            self.raw_store_mutation_allowed.fence_transition();
+            pool.raw_store_mutation_allowed.fence_transition();
             return Err(invalid("checkpoint lost its reserved barrier port"));
         };
         custody.begin_effects();
         let mut job = PendingHostCheckpoint {
-            owner: Arc::clone(&self.raw_store_mutation_allowed), host: host.clone(), custody: Some(custody),
+            owner: Arc::clone(&pool.raw_store_mutation_allowed), host: host.clone(), custody: Some(custody),
             pending: None, raw: Vec::with_capacity(roster.len()), roster,
-            ceiling: self.reserved_placement_receipt_generation_through, receipt, reused, obsolete,
+            ceiling: pool.reserved_placement_receipt_generation_through, receipt, reused, obsolete,
             fresh: rows.iter().map(|(_, bytes, _)| bytes.len()).collect(),
             phase: Phase::Prepare(0), full: None, derivative, derivative_post: None,
         };
         let posted = (|| {
             // High water and every target have been validated; no refill or
             // label write can sneak into the funded append.
-            self.next_placement_receipt_generation = job.receipt.generation + 1;
-            self.close_joined_rebuild_reader();
+            pool.next_placement_receipt_generation = job.receipt.generation + 1;
+            pool.close_joined_rebuild_reader();
             if let Some(obsolete) = job.obsolete {
                 for &(idx, start, prefix, first) in &places {
-                    self.devices[idx].store_mut().fund_host_pending_root_reclaim(start, prefix, first)?;
+                    pool.devices[idx].store_mut().fund_host_pending_root_reclaim(start, prefix, first)?;
                 }
-                let staged = self.persist_pending_obsolete_placements(predecessor, job.receipt.generation)?;
+                let staged = pool.persist_pending_obsolete_placements(predecessor, job.receipt.generation)?;
                 if staged.as_slice() != obsolete.as_slice() {
                     return Err(invalid("hosted mirror handoff lost its exact obsolete lifetimes"));
                 }
             }
             // Hold all gathered images before either provider write.
             for (idx, start, prefix, first) in places {
-                let store = self.devices[idx].store_mut();
+                let store = pool.devices[idx].store_mut();
                 let raw = match (prior.take(), job.obsolete) {
                     (Some(prior), None) => store.stage_host_checkpoint_with_prior(start, prefix, first, &rows, &bytes, &encoded, Some(prior))?,
                     (None, Some(obsolete)) => {
                         let generation = job.receipt.generation;
-                        let entry = DeadObjectEntry::new(obsolete[idx].reclaim_object_id, self.pool_guid, generation, true, generation);
+                        let entry = DeadObjectEntry::new(obsolete[idx].reclaim_object_id, pool.pool_guid, generation, true, generation);
                         store.stage_host_checkpoint_with_reclaim(start, prefix, first, &rows, &bytes, &encoded, entry)?
                     }
                     (None, None) => match job.derivative {
@@ -573,12 +564,19 @@ impl Pool {
         })();
         if let Err(error) = posted {
             job.abort();
-            self.finish_host_checkpoint_attempt(&job, false);
+            pool.finish_host_checkpoint_attempt(&job, false);
             return Err(error);
         }
-        Ok(Some(job))
+        // The layout check above excludes transforms. Physical framing
+        // equals the Runtime's logical draw on this direct singleton only.
+        let charge = (!mirror).then_some(CheckpointCharge {
+            all_new: members[0].framed, next_root: members[0].root,
+        });
+        Ok(Some((job, charge)))
     }
+}
 
+impl Pool {
     pub fn collect_host_checkpoint(&mut self, job: &mut PendingHostCheckpoint) -> Result<bool> {
         if !Arc::ptr_eq(&job.owner, &self.raw_store_mutation_allowed) {
             job.abort();
@@ -598,7 +596,7 @@ impl Pool {
     fn advance_host_checkpoint(&mut self, job: &mut PendingHostCheckpoint) -> Result<bool> {
         self.ensure_writable_owner("collect hosted canonical checkpoint")?;
         if job.host.lost() || !job.current_turn() || !job.owner.host_selecting() || !self.has_host_checkpoint_layout(job.roster)
-            || self.placement_epoch != job.receipt.epoch || !self.host_checkpoint_targets(&job.receipt, job.roster)
+            || self.placement_epoch != job.receipt.epoch || !self.checkpoint_targets(&job.receipt, job.roster)
             || job.custody.as_ref().and_then(|cut| cut.next_generation(job.receipt.generation))
                 != Some(self.next_placement_receipt_generation)
             || self.reserved_placement_receipt_generation_through != job.ceiling
@@ -877,7 +875,7 @@ impl Pool {
         if !matches!(job.phase, Phase::Finished) || !Arc::ptr_eq(&job.owner, &self.raw_store_mutation_allowed)
             || !job.host.transactions().holds_stamp(stamp) || self.placement_epoch != job.receipt.epoch
         { return Err(invalid("lost hosted full sync authority")); }
-        if !self.has_host_checkpoint_layout(job.roster) || !self.host_checkpoint_targets(&job.receipt, job.roster)
+        if !self.has_host_checkpoint_layout(job.roster) || !self.checkpoint_targets(&job.receipt, job.roster)
             || job.roster.iter().any(|&idx| {
                 let store = self.devices[idx].store();
                 store.raw_member_next_record() != Some(end[idx]) || store.space_accounting_dirty()
@@ -890,13 +888,6 @@ impl Pool {
             self.devices[idx].store_mut().verify_live_checkpoint_receipt_selector()?;
         }
         Ok(true)
-    }
-
-    fn host_checkpoint_targets(&self, receipt: &PlacementReceipt, roster: &[usize]) -> bool {
-        receipt.policy == (PoolRedundancyPolicy::Replicated { copies: roster.len() as u8 })
-            && receipt.targets.len() == roster.len()
-            && roster.iter().all(|&idx| receipt.targets.iter()
-                .any(|target| self.resolve_receipt_target(target) == Some(idx)))
     }
 
     fn verify_host_mirror_dependency(

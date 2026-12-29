@@ -145,6 +145,59 @@ Print Assumptions admitted_combined_preserves_held_credit.
 Print Assumptions only_unattempted_combined_publication_falls_back.
 Print Assumptions combined_publication_requires_prepare_and_selection.
 
+(* The same per-member plan supplies the append and the balance for younger
+   claims. The append consumes work in addition to the framed graph. Only
+   an unprotected, guarded singleton can draw on the commit reserve. The
+   pre and post observations of spendable space are alternative ceilings. *)
+Module CheckpointFunding.
+Inductive route := Combined | Guarded.
+Definition ceiling (r : route) (mirror : bool) (held ordinary free : nat) :=
+  match r, mirror, held with
+  | Guarded, false, 0 => free
+  | _, _, _ => ordinary
+  end.
+Definition admit r mirror held ordinary free work root limit possible :=
+  quote_combined (ceiling r mirror held ordinary free) limit (work + held) root possible.
+
+Theorem reserve_is_exclusive r m h d f w root limit possible :
+  admit r m h d f w root limit possible = true ->
+  d < root + fold_right Nat.add 0 possible + (w + h) ->
+  r = Guarded /\ m = false /\ h = 0.
+Proof.
+  unfold admit, quote_combined. rewrite andb_true_iff, !Nat.leb_le.
+  destruct r, m, h; simpl; intuition lia.
+Qed.
+
+Theorem combined_leaves_peers m h d f w root limit possible actual spent :
+  admit Combined m h d f w root limit possible = true ->
+  actual <= root -> actual_costs spent possible ->
+  w + h <= d - (actual + fold_right Nat.add 0 spent).
+Proof. exact (admitted_combined_preserves_held_credit d limit (w + h) root actual possible spent). Qed.
+
+(* Withholding the bodies before placement and withholding them after
+   planning the root give the same capacity on a complete roster. This
+   does not assert equal replay certificates across the two orders. *)
+Theorem complete_roster_balance (free receipts bodies root work held : nat) :
+  receipts + bodies + root + work + held <= free ->
+  free - receipts - bodies - (root + work) = free - receipts - (root + work) - bodies /\
+  held <= free - receipts - (root + work) - bodies.
+Proof. lia. Qed.
+Print Assumptions complete_roster_balance.
+
+Definition residual before after draw tail := Nat.min (before - draw) after - tail.
+Theorem follower_keeps_both_balances before after draw tail actual next :
+  0 < next -> next <= residual before after draw tail -> actual <= draw ->
+  actual + tail + next <= before /\ tail + next <= after.
+Proof. unfold residual. lia. Qed.
+Theorem no_second_debit before draw tail :
+  residual before (before - draw) draw tail = before - (draw + tail).
+Proof. unfold residual. rewrite Nat.min_id. lia. Qed.
+Print Assumptions reserve_is_exclusive.
+Print Assumptions combined_leaves_peers.
+Print Assumptions follower_keeps_both_balances.
+Print Assumptions no_second_debit.
+End CheckpointFunding.
+
 (* The retained-snapshot read is a fresh check of the typed predecessor;
    equality of the observed and required identities is assumed exact. A
    filesystem-only publication carries the same selected snapshot map.

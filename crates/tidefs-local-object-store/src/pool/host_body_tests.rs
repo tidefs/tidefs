@@ -348,8 +348,15 @@ fn detached_file_follower_of_prefix_stays_held_across_later_volume_cut() {
     let refuse = pool.try_host_checkpoint(&host, None).expect("sole live prior WRITE");
     assert!(!refuse.belongs_to(&host), "a prior file cut is not guarded fallback authority");
     for (dependency, floor) in [(b, 0), (c, u64::MAX)] {
-        assert!(pool.post_host_checkpoint::<Vec<u8>>(&refuse, crate::pool::CheckpointProtection::Selected, &[(dependency, b"volume map")], successor.len(), floor,
-            |_| panic!("a held name or an unfunded closure must refuse before staging")).unwrap().is_none());
+        let entries = [(dependency, &b"volume map"[..])];
+        let funded = pool.fund_checkpoint(&entries, successor.len(), CheckpointBudget::Combined(floor)).unwrap();
+        if floor == 0 {
+            assert!(funded.expect("held name fits, but cannot be installed")
+                .post_host_checkpoint::<Vec<u8>>(&refuse, CheckpointProtection::Selected,
+                    |_| panic!("a held name must refuse before staging")).unwrap().is_none());
+        } else {
+            assert!(funded.is_none(), "a protected sibling's floor cannot be spent");
+        }
         assert_eq!(pool.raw_member_next_records(), before);
         assert_eq!(pool.next_placement_receipt_generation, generation);
         assert_eq!(pool.raw_primary_store().test_hosted_span_copies(), selectors);
@@ -361,8 +368,9 @@ fn detached_file_follower_of_prefix_stays_held_across_later_volume_cut() {
     assert!(host.transactions().try_checkpoint().is_none());
 
     let turn = pool.try_host_checkpoint(&host, None).expect("refusal did not consume B");
-    let mut checkpoint = pool.post_host_checkpoint(&turn, crate::pool::CheckpointProtection::Selected, &[(c, b"volume map")], successor.len(), 1 << 20,
-        |_| successor.to_vec()).unwrap().unwrap();
+    let (mut checkpoint, _) = pool.fund_checkpoint(&[(c, b"volume map")], successor.len(), crate::pool::CheckpointBudget::Combined(1 << 20))
+        .unwrap().expect("funded raw checkpoint").post_host_checkpoint(&turn, crate::pool::CheckpointProtection::Selected,
+            |_| successor.to_vec()).unwrap().unwrap();
     let paid = pool.raw_member_next_records();
     assert_ne!(before, paid);
     assert_eq!(pool.next_placement_receipt_generation, generation + 2);
@@ -405,8 +413,9 @@ fn canonical_follower_receipts_are_charged_once_and_next_cut_keeps_original_writ
     let c = key(b"next canonical dependency");
     let before = pool.next_placement_receipt_generation;
     let turn = host.transactions().try_checkpoint().unwrap();
-    let mut checkpoint = pool.post_host_checkpoint(&turn, crate::pool::CheckpointProtection::Selected, &[(a, b"map A")], 6, 1 << 20,
-        |_| b"root A".to_vec()).unwrap().unwrap();
+    let (mut checkpoint, _) = pool.fund_checkpoint(&[(a, b"map A")], 6, crate::pool::CheckpointBudget::Combined(1 << 20))
+        .unwrap().expect("funded raw checkpoint").post_host_checkpoint(&turn, crate::pool::CheckpointProtection::Selected,
+            |_| b"root A".to_vec()).unwrap().unwrap();
     let mut file = pool.post_host_file_batch(&host, &[], b, 1 << 20,
         |_| b"detached file".to_vec()).unwrap().unwrap();
     let held = locations(&file);
@@ -432,8 +441,9 @@ fn canonical_follower_receipts_are_charged_once_and_next_cut_keeps_original_writ
     drop(turn);
     let turn = pool.try_host_checkpoint(&host, None).expect("generation charge is not a second live install");
     assert!(pool.try_reuse_hosted_full_sync(&mut checkpoint).is_err(), "earlier terminal cannot cover a later turn");
-    let mut checkpoint = pool.post_host_checkpoint(&turn, crate::pool::CheckpointProtection::Selected, &[(c, b"map C")], 6, 1 << 20,
-        |_| b"root C".to_vec()).unwrap().unwrap();
+    let (mut checkpoint, _) = pool.fund_checkpoint(&[(c, b"map C")], 6, crate::pool::CheckpointBudget::Combined(1 << 20))
+        .unwrap().expect("funded raw checkpoint").post_host_checkpoint(&turn, crate::pool::CheckpointProtection::Selected,
+            |_| b"root C".to_vec()).unwrap().unwrap();
     assert_eq!(pool.next_placement_receipt_generation, before + 5);
     for joined in [false, true] {
         await_completion(checkpoint.readiness());
@@ -945,9 +955,9 @@ fn canonical_derivative_has_two_protected_appends_and_keeps_paid_follower() {
     let next_root = b"canonical successor with a fresh derivative";
     let turn = host.transactions().try_checkpoint().unwrap();
     let room = pool.quote_hosted_post_selection_pair(marker, payload.len() as u64, 1).unwrap().unwrap();
-    let mut job = pool.post_host_checkpoint(&turn,
-        crate::pool::CheckpointProtection::WithDerivative { key: marker, bytes: payload.len() as u64 },
-        &[(dep, b"map")], next_root.len(), 1 << 20, |_| next_root.to_vec()).unwrap().unwrap();
+    let (mut job, _) = pool.fund_checkpoint(&[(dep, b"map")], next_root.len(), crate::pool::CheckpointBudget::Combined(1 << 20))
+        .unwrap().expect("funded raw checkpoint").post_host_checkpoint(&turn, crate::pool::CheckpointProtection::WithDerivative { key: marker, bytes: payload.len() as u64 },
+            |_| next_root.to_vec()).unwrap().unwrap();
     let barrier_fd = std::os::fd::AsRawFd::as_raw_fd(&job.readiness());
     assert_eq!(job.protected_tail(), room);
     assert!(pool.post_host_file_batch(&host, &[], marker, 1 << 20, |_| b"alias".to_vec()).unwrap().is_none());
@@ -1019,9 +1029,9 @@ fn wrong_tail_after_canonical_selection_fences_without_writing_a_marker() {
     let other = key(b"not the promised marker");
     let root = b"selected despite a refused derivative";
     let turn = host.transactions().try_checkpoint().unwrap();
-    let mut job = pool.post_host_checkpoint(&turn,
-        crate::pool::CheckpointProtection::WithDerivative { key: marker, bytes: 1 },
-        &[(key(b"dependency"), b"row")], root.len(), 1 << 20, |_| root.to_vec()).unwrap().unwrap();
+    let (mut job, _) = pool.fund_checkpoint(&[(key(b"dependency"), b"row")], root.len(), crate::pool::CheckpointBudget::Combined(1 << 20))
+        .unwrap().expect("funded raw checkpoint").post_host_checkpoint(&turn, crate::pool::CheckpointProtection::WithDerivative { key: marker, bytes: 1 },
+            |_| root.to_vec()).unwrap().unwrap();
     for joined in [false, true] {
         await_completion(job.readiness());
         assert_eq!(pool.collect_host_checkpoint(&mut job).unwrap(), joined);
@@ -1048,9 +1058,9 @@ fn explicit_abort_revokes_prepare_or_unpaid_derivative_before_releasing_work() {
         let marker = key(b"abandoned derivative");
         let root = b"selected root before derivative abandonment";
         let turn = host.transactions().try_checkpoint().unwrap();
-        let mut job = pool.post_host_checkpoint(&turn,
-            crate::pool::CheckpointProtection::WithDerivative { key: marker, bytes: 1 },
-            &[(key(b"dependency before abort"), b"row")], root.len(), 1 << 20, |_| root.to_vec()).unwrap().unwrap();
+        let (mut job, _) = pool.fund_checkpoint(&[(key(b"dependency before abort"), b"row")], root.len(), crate::pool::CheckpointBudget::Combined(1 << 20))
+            .unwrap().expect("funded raw checkpoint").post_host_checkpoint(&turn, crate::pool::CheckpointProtection::WithDerivative { key: marker, bytes: 1 },
+                |_| root.to_vec()).unwrap().unwrap();
         if selected {
             for joined in [false, true] {
                 await_completion(job.readiness());
@@ -1496,8 +1506,15 @@ fn canonical_reuse_must_observe_each_copy_before_first_choice() {
         let protection = if count == 1 { crate::pool::CheckpointProtection::Selected }
             else { crate::pool::CheckpointProtection::MirrorInventory { predecessor: prior.1.payload_digest } };
         let turn = host.transactions().try_checkpoint().unwrap();
-        let mut job = pool.post_host_checkpoint(&turn, protection, &[(dep, data)], next.len(), 1 << 20,
-            |_| next.to_vec()).unwrap().expect("funded raw checkpoint");
+        let price = pool.data_object_append_cost(next.len() as u64).unwrap();
+        let draw = price + pool.data_object_append_cost(data.len() as u64).unwrap();
+        let calls = ROOT_PLACEMENTS.get();
+        let entries = [(dep, data.as_slice())];
+        let funded = pool.fund_checkpoint(&entries, next.len(), CheckpointBudget::Combined(1 << 20))
+            .unwrap().expect("funded raw checkpoint");
+        let (mut job, charge) = funded.post_host_checkpoint(&turn, protection, |_| next.to_vec()).unwrap().unwrap();
+        assert_eq!(charge, (count == 1).then_some(CheckpointCharge { all_new: draw, next_root: price }));
+        assert_eq!(ROOT_PLACEMENTS.get() - calls, 1);
         let fd = job.readiness().as_raw_fd();
         // Both normal work lanes may be full. No resubmission or work
         // from the foreground accounts is required to complete the cut.
