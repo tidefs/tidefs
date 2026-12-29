@@ -582,6 +582,51 @@ guarded checkpoint remains coupled. No named scope acquires permission
 to issue a root-only orphan tail, perform a split fallback, or retire the
 root's queue by qualifying for a projected sync.
 
+### Share a placement before the first sync
+
+At `f92c7e653a` a local file sync runs the close protocol before asking
+the Pool which dependencies to select. That lets B pass A, but leaves
+only B installed when both could have shared one write. On a disposable
+raw singleton, write eight existing 4 KiB files, sync them one at a time
+in reverse order and repeat twelve times. Include closes and a final
+directory sync. Across four interleaved rounds the median fell from 366
+to 60 ms for the first sync but **rose from 5.35 to 11.13 s overall**.
+Virtual disk flushes rose from 120 to 288. Stock took 5.04 s and OpenZFS
+3.89 s. All sixteen cut and cold import checks matched. This rejects the
+change in isolation. Coalescing replies cannot help a serial caller.
+
+Decide at the first ordered sync, before any file takes an install turn.
+The filesystem can offer complete replacements that need no peer I/O to
+prepare. The existing publication check already observes each content
+manifest and checks the chunks it names. For a single material chunk,
+keep the exact parent and leaf births together in the existing bounded
+evidence table. The Pool can omit implied keys and fixed record offsets
+from an in-memory comparison only after checking those fields. Require
+the same scoped keys, roster, locations, receipts, lengths, checksums,
+grain, file version and authenticated allocation. This is not a read
+authority, and a cold import starts with no such proof.
+
+Use the ordinary drain ticket for a single paid graph containing the
+requested file. Reject the offer if any pending file needs a base read,
+an earlier install, a second graph or another file's grant. Never wait
+to fill the graph. Use the same complete-image builder, ordered receipt
+join, space accounting and retirement rules in file and namespace drains.
+An unissued refusal must still allow just the requested file to proceed.
+After transfer, require a terminal for the entire graph, recheck all
+versions and only then hand off to the existing prepare and selection.
+Do not grant readiness to a subset. A new disjoint write during transfer
+still belongs to the successor. A real close still waits for its own
+member result. There is no change to the volume barrier, format, replay
+or error contract.
+
+Small hosts can run out of preparation credit; many writers can exceed
+the single graph limit. Neither extends a file's wait to include another
+batch. Check warm and cold selection, zero replacement, changed births,
+partial and held writes, refusal and member failure on real carriers.
+Reject extra allocation, lost reclaim work, an early reply, incorrect
+recovery or a gain that disappears through the last sync and cold reopen.
+The serial dirty-close floor and full manifest encoding remain separate.
+
 ### Publish a dependency set, not an arrival prefix
 
 Suppose A, B and C are open. Overwrite A, then B, then C. Sync C. If

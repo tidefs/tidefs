@@ -1023,6 +1023,40 @@ pub struct RawReceiptIdentity {
     receipt: ObjectLocation,
 }
 
+/// Evidence indexed by an exact external key. The data key, receipt key,
+/// segment and payload offsets are implied *only* for canonical raw PUTs.
+/// Compare within the same import and under the same key. This is not a
+/// location for I/O and cannot authorize a new placement.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct KeyedRawBirth {
+    member: [u8; 16],
+    topology: u64,
+    payload: RawFrame,
+    receipt: RawFrame,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct RawFrame {
+    offset: u64,
+    len: u64,
+    sequence: u64,
+    checksum: crate::IntegrityDigest64,
+}
+
+impl RawReceiptIdentity {
+    pub fn under_key(&self, key: ObjectKey) -> Option<KeyedRawBirth> {
+        fn frame(row: &ObjectLocation, expected: ObjectKey) -> Option<RawFrame> {
+            if row.key != expected || row.segment_id != 0
+                || row.record_offset.checked_add(crate::record_wire::RECORD_HEADER_LEN_U64)? != row.payload_offset
+            { return None; }
+            Some(RawFrame { offset: row.record_offset, len: row.payload_len,
+                sequence: row.sequence, checksum: row.payload_checksum })
+        }
+        Some(KeyedRawBirth { member: self.member, topology: self.topology,
+            payload: frame(&self.payload, key)?, receipt: frame(&self.receipt, placement_receipt_object_key(key))? })
+    }
+}
+
 /// A strictly read cold pair. This carries physical evidence only; its
 /// filesystem owner must still prove absence before requesting omission.
 #[cfg(target_os = "linux")]

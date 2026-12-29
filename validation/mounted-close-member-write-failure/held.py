@@ -527,18 +527,30 @@ def order_test():
     # deliberately different. Nobody may close a handle before owner loss.
     files = ('older', 'cold', 'younger')
     updates['cold'] = data('middle edit')
-    count = {'hold-order-first': 1, 'hold-order-second': 2,
-             'hold-order-all': 3, 'hold-order-error': 0}[stage]
+    together = stage in {'hold-order-group', 'hold-order-data', 'hold-order-group-error', 'hold-order-seal-error'}
+    body_failure = stage == 'hold-order-seal-error'
+    prior = {name: data('published ' + name) for name in files} if together else seed
+    count = {'hold-order-first': 1, 'hold-order-second': 2, 'hold-order-all': 3,
+             'hold-order-group': 3, 'hold-order-data': 3, 'hold-order-error': 0,
+             'hold-order-group-error': 0, 'hold-order-seal-error': 0}[stage]
     if phase == 'verify':
         assert {p.name for p in root.iterdir()} == set(files)
         for name in files:
-            expected = updates[name] if name in files[:count] else seed[name]
+            expected = updates[name] if name in files[:count] else prior[name]
             assert (root / name).read_bytes() == expected, (stage, name)
         print('cold recovery:', stage, 'installed:', files[:count], 'old:', files[count:], flush=True)
         return
     assert phase == 'write'
     owner_fd = os.pidfd_open(int(owner))
     handles = {name: os.open(root / name, os.O_RDWR) for name in files}
+    if together:
+        # Ordinary reads cannot mint publication evidence. Give this owner
+        # a selected predecessor for every name, without the fault marker.
+        for name in files:
+            assert os.pwrite(handles[name], prior[name], 0) == page
+            os.fsync(handles[name])
+        assert not arrived.exists()
+        before = status()['lanes']['barrier']['terminal']
     with member.open('rb') as raw:
         initial = choices(raw.fileno())
         assert len(initial[0]) == 216 and initial == [initial[0]] * 3
@@ -546,7 +558,8 @@ def order_test():
             assert os.pwrite(handles[name], updates[name], 0) == page
         assert choices(raw.fileno()) == initial
         with futures.ThreadPoolExecutor(1) as clients:
-            first = clients.submit(os.fsync, handles[files[0]])
+            sync = os.fdatasync if stage == 'hold-order-data' else os.fsync
+            first = clients.submit(sync, handles[files[0]])
             try:
                 limit = time.monotonic() + 6
                 while not arrived.exists():
@@ -555,9 +568,18 @@ def order_test():
                     assert time.monotonic() < limit
                     time.sleep(.005)
                 live = status()
-                assert live['selecting'] and live['lanes']['barrier']['held'] == 1, live
+                assert live['selecting'] == (not body_failure) and live['lanes']['barrier']['held'] == 1, live
                 primary, mate, witness = choices(raw.fileno())
-                assert primary == mate == initial[0] and number(witness, 0) == number(primary, 0) + 1
+                assert primary == mate == initial[0]
+                if body_failure:
+                    assert witness == primary and live['installing'], live
+                else:
+                    assert number(witness, 0) == number(primary, 0) + 1
+                if together:
+                    assert live['lanes']['barrier']['terminal'] == before + int(not body_failure), live
+                    with mmap.mmap(raw.fileno(), 0, access=mmap.ACCESS_READ) as media:
+                        for name in files:
+                            assert media.find(updates[name]) >= 0, (stage, name, 'missing grouped payload')
                 assert not first.done()
             finally:
                 release.touch()
@@ -570,8 +592,11 @@ def order_test():
                 for name in files[1:count]:
                     os.fsync(handles[name])
                     selected = choices(raw.fileno())
-                    assert selected == [selected[0]] * 3 and number(selected[0], 0) == number(witness, 0) + 1
-                    witness = selected[0]
+                    if together:
+                        assert selected == [witness] * 3, (stage, name, 'second selection')
+                    else:
+                        assert selected == [selected[0]] * 3 and number(selected[0], 0) == number(witness, 0) + 1
+                        witness = selected[0]
                 # Read only after the final requested selection: atime is a
                 # separate edit and would invalidate the independence proof.
                 for name, fd in handles.items():
@@ -581,7 +606,7 @@ def order_test():
         # Even a failed metadata prepare follows a successful first seal.
         with mmap.mmap(raw.fileno(), 0, access=mmap.ACCESS_READ) as media:
             for i, name in enumerate(files):
-                assert (media.find(updates[name]) >= 0) == (i < max(1, count)), (name, stage)
+                assert (media.find(updates[name]) >= 0) == (together or i < max(1, count)), (name, stage)
     os.close(owner_fd)
 
 

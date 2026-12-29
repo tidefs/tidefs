@@ -15595,15 +15595,6 @@ impl PoolDatasetOwner {
         #[cfg(feature = "policy-observation")]
         self.record_policy_allocation_claim(inode_id, new_blocks, record.data_version);
 
-        self.filesystem
-            .inode_cache
-            .borrow_mut()
-            .invalidate(inode_id);
-        if uses_pending_version {
-            self.filesystem
-                .buffered_write_base_records
-                .remove(&inode_id);
-        }
         if !uses_pending_version || record.data_version != planned_tick {
             self.mark_inode_metadata_dirty(inode_id);
             Arc::make_mut(&mut self.filesystem.state.inodes).insert(inode_id, record.clone());
@@ -15613,23 +15604,31 @@ impl PoolDatasetOwner {
                 .invalidate(inode_id);
             self.mark_inode_content_dirty(inode_id);
         }
+        if uses_pending_version {
+            self.install_buffered_version(&record, rewrite_trim_plan, receipted_allocation_entries);
+            return Ok(record);
+        }
         self.account_rewrite_replaced_data(rewrite_trim_plan.replaced_data_bytes);
-        let committed = if uses_pending_version {
-            // Write acceptance already assigned this version to the current
-            // commit group. Materializing its bytes during writeback is part
-            // of closing that commit group, not a new mutation that may start
-            // another commit recursively. The closing group owns this debt.
-            self.apply_rewrite_trim_plan(rewrite_trim_plan);
-            record
-        } else {
-            self.commit_content_rewrite(record, rewrite_trim_plan)?
-        };
+        let committed = self.commit_content_rewrite(record, rewrite_trim_plan)?;
         if let Some(entries) = receipted_allocation_entries {
-            self.filesystem
-                .authenticated_content_allocation_cache
-                .record_live_entries(&committed, &entries);
+            self.filesystem.authenticated_content_allocation_cache.record_live_entries(&committed, &entries);
         }
         Ok(committed)
+    }
+
+    /// One installation rule for singly and jointly receipted images.
+    /// Admission assigned the version and charged the dirty bytes. Do
+    /// not begin a new edit or commit recursively while settling it.
+    fn install_buffered_version(&mut self, record: &InodeRecord, trim: RewriteTrimPlan,
+        entries: Option<BTreeMap<ObjectKey, u64>>,
+    ) {
+        self.filesystem.inode_cache.borrow_mut().invalidate(record.inode_id);
+        self.filesystem.buffered_write_base_records.remove(&record.inode_id);
+        self.account_rewrite_replaced_data(trim.replaced_data_bytes);
+        self.apply_rewrite_trim_plan(trim);
+        if let Some(entries) = entries {
+            self.filesystem.authenticated_content_allocation_cache.record_live_entries(record, &entries);
+        }
     }
 
     fn allows_detached_file_encoding(&self) -> bool {
@@ -16036,7 +16035,32 @@ impl PoolDatasetOwner {
         self.apply_small_file_group(group, outcomes)
     }
 
-    fn prepare_small_file_group(&mut self, inodes: &[InodeId], bytes: usize) -> Result<Option<SmallFileGroup>> {
+    fn replacement_leaf(&self, base: &InodeRecord) -> Option<&ContentChunkRef> {
+        let entries = self.filesystem.authenticated_content_allocation_cache.live_entries(base)?;
+        self.filesystem.publication_chunk_evidence.complete_base(&self.mounted_content_reader(), base, entries)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn group_current(&self, group: &SmallFileGroup) -> bool {
+        group.files.len() == group.old_layouts.len()
+            && group.files.iter().zip(&group.old_layouts).all(|(file, old)| {
+                let Some(base) = self.filesystem.buffered_write_base_records.get(&file.record.inode_id)
+                    else { return false; };
+                let ContentLayout::Chunked(layout) = old.layout() else { return false; };
+                if layout.inode_id != base.inode_id || layout.data_version != base.data_version
+                    || layout.file_size != base.size || layout.chunk_size != content_chunk_size()
+                { return false; }
+                match layout.chunks.as_slice() {
+                    [] => base.size == 0,
+                    [row] => self.replacement_leaf(base) == Some(row),
+                    _ => false,
+                }
+            })
+    }
+
+    /// Determine the largest complete prefix without reading any old
+    /// objects, allocating images or taking a physical placement turn.
+    fn group_width(&self, inodes: &[InodeId], bytes: usize) -> usize {
         if inodes.len() < 2
             || self.filesystem.dedup_enabled
             || self.filesystem.allocator_policy.content_capacity_bytes != u64::MAX
@@ -16044,11 +16068,11 @@ impl PoolDatasetOwner {
                 != ContentCompressionAlgorithm::None
             || cfg!(feature = "policy-observation")
         {
-            return Ok(None);
+            return 0;
         }
         #[cfg(feature = "quorum-write")]
         if self.filesystem.quorum_store.is_some() {
-            return Ok(None);
+            return 0;
         }
 
         // Bound both record overhead and transient encoded bytes regardless
@@ -16064,10 +16088,11 @@ impl PoolDatasetOwner {
             ) else {
                 break;
             };
-            if base.size != 0
-                || !matches!(record.kind(), NodeKind::File)
-                || record.data_version == base.data_version
-                || record.size > u64::from(content_chunk_size())
+            if record.kind() != NodeKind::File || record.data_version <= base.data_version
+                || record.size > u64::from(content_chunk_size()) || record.generation != base.generation
+                || base.size != 0 && (base.size != record.size || self.replacement_leaf(base).is_none())
+                || self.filesystem.buffered_space.get(&inode_id).and_then(|row| row.grain)
+                    .is_some_and(|grain| grain != content_chunk_size())
             {
                 break;
             }
@@ -16081,6 +16106,11 @@ impl PoolDatasetOwner {
             credit -= data.len();
             selected += 1;
         }
+        selected
+    }
+
+    fn prepare_small_file_group(&mut self, inodes: &[InodeId], bytes: usize) -> Result<Option<SmallFileGroup>> {
+        let selected = self.group_width(inodes, bytes);
         if selected < 2 {
             return Ok(None);
         }
@@ -16091,14 +16121,20 @@ impl PoolDatasetOwner {
         for &inode_id in &inodes[..selected] {
             let base = &self.filesystem.buffered_write_base_records[&inode_id];
             Self::ensure_file_like_content(inode_id, base)?;
-            let old = self.mounted_content_reader().read_patch_predecessor(inode_id, base)?;
-            if !matches!(old.layout(), ContentLayout::Chunked(manifest)
-                if manifest.chunks.is_empty() && manifest.chunk_size == content_chunk_size())
-            {
-                // Preserve the ordinary behavior for legacy or unexpected
-                // empty layouts rather than synthesizing a different base.
-                return Ok(None);
-            }
+            let reader = self.mounted_content_reader();
+            let old = if base.size == 0 {
+                let old = reader.read_patch_predecessor(inode_id, base)?;
+                if !matches!(old.layout(), ContentLayout::Chunked(manifest)
+                    if manifest.chunks.is_empty() && manifest.chunk_size == content_chunk_size())
+                {
+                    // Preserve legacy empty layouts for the ordinary writer.
+                    return Ok(None);
+                }
+                old
+            } else {
+                let Some(row) = self.replacement_leaf(base) else { return Ok(None); };
+                reader.complete_predecessor(base, row)
+            };
             let record = self.filesystem.state.inodes[&inode_id].clone();
             let (_, data) = self.filesystem.write_buffers[&inode_id]
                 .segments()
@@ -16109,6 +16145,7 @@ impl PoolDatasetOwner {
                 record,
                 data,
                 &self.filesystem.content_compression_policy,
+                &old,
             )?);
             old_layouts.push(old);
         }
@@ -16126,13 +16163,14 @@ impl PoolDatasetOwner {
             .zip(&old_layouts)
             .zip(&outcomes)
             .map(|((file, old), outcome)| {
-                self.rewrite_side_state_after_content_write(
-                    file.record.inode_id,
-                    old.layout(),
-                    old.is_implicit_empty(),
-                    &file.record,
-                    outcome,
-                )
+                let (mut trim, entries) = self.rewrite_side_state_after_content_write(
+                    file.record.inode_id, old.layout(), old.is_implicit_empty(), &file.record, outcome,
+                )?;
+                // The only nonempty predecessor is one material leaf of
+                // exactly this length. Price it like a full patch.
+                let size = file.record.size;
+                trim.replaced_data_bytes = Self::materialized_layout_bytes_in_ranges(old.layout(), size, &[(0, size)])?;
+                Ok((trim, entries))
             })
             .collect::<Result<_>>()?;
 
@@ -16144,19 +16182,7 @@ impl PoolDatasetOwner {
             }
             let record = file.record;
             let inode_id = record.inode_id;
-            self.filesystem
-                .inode_cache
-                .borrow_mut()
-                .invalidate(inode_id);
-            self.filesystem
-                .buffered_write_base_records
-                .remove(&inode_id);
-            if let Some(entries) = entries {
-                self.filesystem
-                    .authenticated_content_allocation_cache
-                    .record_live_entries(&record, &entries);
-            }
-            self.apply_rewrite_trim_plan(trim);
+            self.install_buffered_version(&record, trim, entries);
             let buffer = self
                 .filesystem
                 .write_buffers

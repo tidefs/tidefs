@@ -233,6 +233,44 @@ impl FileRequirement {
     pub fn datasync(&self) -> bool { self.datasync }
     pub fn may_propose(&self) -> bool { !self.datasync }
 
+    /// Before placing a local file individually, offer the complete
+    /// dependency set. Refusal owns no provider work and creates no wait.
+    /// A caller already projecting around an install keeps that exact cut.
+    pub fn offer(&self, carrier: &SharedPoolDatasetOwner, inode: InodeId) -> Reply<Option<HostedSync>> {
+        if self.carrier_prepared || self.projection.cut.is_some() { return Ok(None); }
+        let host = carrier.host_io().filter(|h| !h.lost()).ok_or(Errno::EIO)?;
+        let mut owner = match carrier.try_borrow_checked() {
+            Ok(guard) => guard.owner,
+            Err(Errno::EBUSY) => return Ok(None),
+            Err(errno) => return Err(errno),
+        };
+        let fs = &owner.filesystem;
+        if !FileDrain::fits_group(fs.write_buffers.len()) || !fs.write_buffers.contains_key(&inode)
+            || carrier.dependencies.materializing(carrier.dataset) || host.transactions().quiescing()
+        { return Ok(None); }
+        let Some(turn) = host.transactions().try_guarded_edit() else { return Ok(None); };
+        if !turn.current(host) { return Err(Errno::EIO); }
+        owner.ensure_mounted_fence("offer complete file group").map_err(|error| map_errno(&error))?;
+        if !owner.store.pool().host_file_prefix_layout_supported() || !owner.isolatable_file_group()
+            || !fs.complete_overwrites(inode) { return Ok(None); }
+        let mut ids = [InodeId::new(0); FileDrain::WIDTH];
+        let ids = &mut ids[..fs.write_buffers.len()];
+        for (slot, &id) in ids.iter_mut().zip(fs.write_buffers.keys()) { *slot = id; }
+        if owner.group_width(ids, Group::BYTES) != ids.len() { return Ok(None); }
+        let version = owner.file_version(inode).ok_or(Errno::EIO)?;
+        let target = Target::File(inode, self.datasync);
+        let Some(mut drain) = carrier.capture_drain(&owner, target, self.may_propose(), Some(version))?
+            else { return Ok(None); };
+        // The ticket now protects all versions. A physical post needs
+        // its own turn, never the temporary reservation used above.
+        drop(turn);
+        if host.transactions().quiescing() { return Ok(None); }
+        match drain.post_group(&mut owner, host, ids, true)? {
+            HostedStep::Pending(()) => Ok(Some(HostedSync(Progress::Drain(Box::new(drain))))),
+            HostedStep::Busy | HostedStep::Complete => Ok(None),
+        }
+    }
+
     /// Only the ordinary turn may enter the carrier's writeback hook. A
     /// hook that already completed the barrier returns false. Never run
     /// it on a declined proposal, or after any member transfer.
@@ -403,24 +441,10 @@ impl SharedPoolDatasetOwner {
                     if host.lost() || owner.mutation_requires_reopen() { return Err(Errno::EIO); }
                 }
             }
-            let fs = &owner.filesystem;
-            if !owner.buffered_keys_match() { return Err(Errno::EIO); }
-            let stamp = DrainStamp::current(&owner);
-            let waiters = fs.sync_gate.clone();
-            // No namespace operation, sync hook or implicit close may
-            // change a row under this offer. Only complete independent
-            // edits of previously clean files get a younger generation.
-            let admit = matches!(&target, Target::File(_, false)) && projected
-                && owner.isolatable_file_group() && fs.forced_group.is_none()
-                && !fs.dirty_set.catalog_dirty
-                && fs.dirty_set.dirty_dirs.is_empty() && !cfg!(feature = "policy-observation");
-            let Some(files) = owner.store.begin_file_drain(self.dataset, admit.then_some(stamp.generation),
-                fs.buffered_space.iter().map(|(id, row)| Some((owner.file_version(*id)?, &row.claim))))
-                .map_err(|error| map_errno(&error.into()))? else { return Ok(HostedStep::Busy); };
-            drop(owner);
+            let Some(drain) = self.capture_drain(&owner, target, projected, None)?
+                else { return Ok(HostedStep::Busy); };
             // Return drops the guard (or declined projection's turn).
             // The drain never owns it across a physical installation.
-            let drain = Drain { owner: self.clone(), target, files, stamp, waiters, next: 0, pending: None, awaiting_group_port: None };
             return Ok(HostedStep::Pending(HostedSync(Progress::Drain(Box::new(drain)))));
         }
         let turn = guard.into_checkpoint(host).ok_or(Errno::EIO)?;
@@ -429,6 +453,28 @@ impl SharedPoolDatasetOwner {
             HostedStep::Busy => HostedStep::Busy,
             HostedStep::Complete => HostedStep::Complete,
         })
+    }
+
+    fn capture_drain(&self, owner: &PoolDatasetOwner, target: Target, projected: bool,
+        offer: Option<FileVersion>,
+    ) -> Reply<Option<Drain>> {
+        let fs = &owner.filesystem;
+        if !owner.buffered_keys_match() { return Err(Errno::EIO); }
+        let stamp = DrainStamp::current(owner);
+        // Only disjoint overwrites of previously clean files can enter
+        // a successor. Every other dependency remains in the frozen cut.
+        let admit = matches!(&target, Target::File(_, false)) && projected
+            && owner.isolatable_file_group() && fs.forced_group.is_none()
+            && !fs.dirty_set.catalog_dirty && fs.dirty_set.dirty_dirs.is_empty()
+            && !cfg!(feature = "policy-observation");
+        let tail = admit.then_some(stamp.generation);
+        let rows = fs.buffered_space.iter().map(|(id, row)| Some((owner.file_version(*id)?, &row.claim)));
+        let files = match offer {
+            Some(version) => owner.store.offer_file_group(self.dataset, tail, version, rows),
+            None => owner.store.begin_file_drain(self.dataset, tail, rows),
+        }.map_err(|error| map_errno(&error.into()))?;
+        Ok(files.map(|files| Drain { owner: self.clone(), target, files, stamp, waiters: fs.sync_gate.clone(),
+            next: 0, pending: None, awaiting_group_port: None }))
     }
 }
 
@@ -578,7 +624,8 @@ impl Drain {
         let (batch, count) = self.files.batch(self.next);
         if count == 0 { return Ok(HostedStep::Complete); }
         let inode = InodeId::new(batch[0]);
-        let host = self.owner.host_io().ok_or(Errno::EIO)?;
+        let carrier = self.owner.clone();
+        let host = carrier.host_io().ok_or(Errno::EIO)?;
         if host.lost() { return Err(Errno::EIO); }
         if host.transactions().exclusive_active() || host.transactions().installing() || host.transactions().refill_requested() { return Ok(HostedStep::Busy); }
         if let Some((wait, _)) = &self.awaiting_group_port {
@@ -586,38 +633,14 @@ impl Drain {
         }
         if count >= 2 {
             let ids = batch.map(InodeId::new);
-            let mut owner = match self.owner.try_borrow_checked() {
+            let mut owner = match carrier.try_borrow_checked() {
                 Ok(guard) => guard.owner,
                 Err(Errno::EBUSY) => return Ok(HostedStep::Busy),
                 Err(errno) => return Err(errno),
             };
-            if !self.stamp.matches(&owner, &self.files) { return Err(Errno::EIO); }
-            self.bind_ticket(&mut owner)?;
-            let mut prepared = if let Some((_, prepared)) = self.awaiting_group_port.take() {
-                Some(prepared)
-            } else {
-                Group::prepare(&mut owner, host, self, &ids[..count]).map_err(|error| map_errno(&error))?
-            };
-            if let Some(work) = &mut prepared {
-                match Group::post(&mut owner, host, self, work) {
-                    Ok(Some((body, bindings, pins))) => {
-                        let PreparedGroup { group, assembly } = prepared.take().expect("posted group");
-                        self.files.place(Some(&body));
-                        self.pending = Some(Body::Group(Box::new(Group { body, group, bindings, pins, assembly })));
-                        return Ok(HostedStep::Pending(()));
-                    }
-                    Ok(None) => (),
-                    Err(FileSystemError::Store(error)) => {
-                        if let Some(wait) = FileBodyWait::from_error(&error) {
-                            self.awaiting_group_port = Some((wait, prepared.take().expect("unposted group")));
-                            return Ok(HostedStep::Busy);
-                        }
-                        if !matches!(error, StoreError::ImmutableKeyOccupied { .. }) {
-                            return Err(map_errno(&error.into()));
-                        }
-                    }
-                    Err(error) => return Err(map_errno(&error)),
-                }
+            match self.post_group(&mut owner, host, &ids[..count], false)? {
+                HostedStep::Complete => (),
+                posted => return Ok(posted),
             }
         }
         match self.owner.post_file_body(inode, Some(self)) {
@@ -628,6 +651,40 @@ impl Drain {
             Err(errno) => return Err(errno),
         }
         Ok(HostedStep::Pending(()))
+    }
+
+    /// Complete means no placement; only an already mandatory drain can
+    /// park a prepared prefix on a port. A posted body never changes path.
+    fn post_group(&mut self, owner: &mut PoolOwnerTurn<'_>, host: &tidefs_local_object_store::host_io::HostIo,
+        ids: &[InodeId], whole: bool,
+    ) -> Reply<HostedStep> {
+        if !self.stamp.matches(owner, &self.files) { return Err(Errno::EIO); }
+        self.bind_ticket(owner)?;
+        let prepared = if let Some((_, prepared)) = self.awaiting_group_port.take() {
+            // A mandatory drain may have parked the graph waiting for a
+            // port. Recheck both old placements before spending any credit.
+            if !owner.group_current(&prepared.group) { return Ok(HostedStep::Complete); }
+            prepared
+        } else {
+            let Some(work) = Group::prepare(owner, host, self, ids, whole).map_err(|error| map_errno(&error))?
+                else { return Ok(HostedStep::Complete); };
+            work
+        };
+        match Group::post(owner, host, self, &prepared) {
+            Ok(Some((body, bindings, pins))) => {
+                let PreparedGroup { group, assembly } = prepared;
+                self.files.place(Some(&body));
+                self.pending = Some(Body::Group(Box::new(Group { body, group, bindings, pins, assembly })));
+                Ok(HostedStep::Pending(()))
+            }
+            Ok(None) | Err(FileSystemError::Store(StoreError::ImmutableKeyOccupied { .. })) => Ok(HostedStep::Complete),
+            Err(FileSystemError::Store(error)) => {
+                let Some(wait) = FileBodyWait::from_error(&error) else { return Err(map_errno(&error.into())); };
+                if !whole { self.awaiting_group_port = Some((wait, prepared)); }
+                Ok(HostedStep::Busy)
+            }
+            Err(error) => Err(map_errno(&error)),
+        }
     }
 }
 
@@ -646,8 +703,10 @@ impl Drop for Drain {
 }
 
 impl Group {
+    const BYTES: usize = 448 << 10;
+
     fn prepare(owner: &mut PoolDatasetOwner, host: &tidefs_local_object_store::host_io::HostIo,
-        drain: &Drain, inodes: &[InodeId]) -> Result<Option<PreparedGroup>>
+        drain: &Drain, inodes: &[InodeId], whole: bool) -> Result<Option<PreparedGroup>>
     {
         // Bound both member-plan bytes and the number of simultaneous seal
         // tickets. The Pool prices actual frames (including zero files).
@@ -656,16 +715,17 @@ impl Group {
         let available = inodes.iter().take_while(|id| {
             drain.matches_row(owner, **id)
         }).count();
-        if available < 2 { return Ok(None); }
+        if available < 2 || whole && available != inodes.len() { return Ok(None); }
         let inodes = &inodes[..available];
-        let Some(group) = owner.prepare_small_file_group(inodes, 448 << 10)? else { return Ok(None); };
+        let Some(group) = owner.prepare_small_file_group(inodes, Self::BYTES)? else { return Ok(None); };
+        if whole && group.files.len() != inodes.len() { return Ok(None); }
         Ok(Some(PreparedGroup { group, assembly }))
     }
 
     fn post(owner: &mut PoolDatasetOwner, host: &tidefs_local_object_store::host_io::HostIo,
         drain: &Drain, prepared: &PreparedGroup,
     ) -> Result<Option<(PendingHostBody, SmallFileBindings, Vec<(PayloadSeal, DetachedFileImage)>)>> {
-        let mut credits = [0; 16];
+        let mut credits = [0; FileDrain::WIDTH];
         let mut pins = Vec::with_capacity(prepared.group.files.len());
         for (index, file) in prepared.group.files.iter().enumerate() {
             let inode = file.record.inode_id;
@@ -685,7 +745,7 @@ impl Group {
     fn join(self, owner: &mut PoolDatasetOwner, receipts: Vec<tidefs_local_object_store::pool::PlacementReceipt>) -> Result<()> {
         let Self { body, group, bindings, pins, assembly: _assembly } = self;
         drop(body);
-        let current = pins.iter().all(|(seal, image)| {
+        let current = owner.group_current(&group) && pins.iter().all(|(seal, image)| {
             let inode = image.record.inode_id;
             owner.filesystem.buffered_space.get(&inode).is_some_and(|claim| seal.covers(&claim.claim))
                 && owner.detached_file_image_is_current(inode, image)
@@ -693,7 +753,7 @@ impl Group {
         drop(pins);
         if !current {
             // Never install a subset or steal the latest writer's debit.
-            // No inherited rows occur in a complete new-file graph.
+            // A complete image never inherits an old leaf.
             for receipt in receipts { owner.nominate_retired_graph([Some(receipt.object_key), None, None]); }
             return Err(FileSystemError::CorruptState { reason: "drained group lost its exact buffered versions" });
         }

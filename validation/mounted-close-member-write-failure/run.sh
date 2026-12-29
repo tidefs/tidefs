@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 set -euo pipefail
 if [[ $# -lt 2 || $# -gt 3 || $EUID != 0 ]]; then
-    echo "usage (root on a disposable Linux QA guest): $0 TIDEFSCTL SCRATCH_PARENT [write|barrier|tail|complete-cut|torn-cut|hold-close|hold-error|hold-sync|hold-preseal|hold-order-{first,second,all,error}|hold-{create,stamp}[-cut|-error]|hold-rename|hold-rename-cut|hold-rename-marker-error|hold-rename-receipt-cut|hold-mixed|sync-cut|mirror-{hold,write,before-sync,after-sync,tail}-{first,second}|mirror-half-cut|mirror-fsync-{handoff,create}[-error|-cut]]" >&2
+    echo "usage (root on a disposable Linux QA guest): $0 TIDEFSCTL SCRATCH_PARENT [write|barrier|tail|complete-cut|torn-cut|hold-close|hold-error|hold-sync|hold-preseal|hold-order-{first,second,all,error,group,data,seal-error,group-error}|hold-{create,stamp}[-cut|-error]|hold-rename|hold-rename-cut|hold-rename-marker-error|hold-rename-receipt-cut|hold-mixed|sync-cut|mirror-{hold,write,before-sync,after-sync,tail}-{first,second}|mirror-half-cut|mirror-fsync-{handoff,create}[-error|-cut]]" >&2
     exit 2
 fi
 # Keep the instrumented service private, including on an aborted run.
@@ -23,15 +23,15 @@ case $stage in
     tail) injected=S8_INJECTED_POST_SYNC_STOP ;;
     complete-cut|torn-cut) injected=S8_INJECTED_CLOSE_CUT ;;
     hold-close|hold-sync|hold-mixed|sync-cut) injected= ;;
-    hold-order-first|hold-order-second|hold-order-all|\
+    hold-order-first|hold-order-second|hold-order-all|hold-order-group|hold-order-data|\
     hold-preseal|hold-rename|hold-rename-cut|hold-create|hold-create-cut|hold-stamp|hold-stamp-cut)
         injected=; fault_stage=hold-sync ;;
     hold-batch-file|hold-batch-directory|hold-batch-sync|hold-batch-cut|hold-batch-pressure|hold-batch-bitmap)
         injected=; fault_stage=hold-sync ;;
-    hold-order-error|hold-batch-error|hold-create-error|hold-stamp-error) injected=S8_INJECTED_MEMBER_BARRIER; fault_stage=hold-sync-error ;;
+    hold-order-error|hold-order-group-error|hold-batch-error|hold-create-error|hold-stamp-error) injected=S8_INJECTED_MEMBER_BARRIER; fault_stage=hold-sync-error ;;
     hold-rename-marker-error|hold-rename-receipt-cut)
         injected=; fault_stage=${stage#hold-}; rename_tail=$fault_stage ;;
-    hold-error) injected=S8_INJECTED_MEMBER_BARRIER ;;
+    hold-error|hold-order-seal-error) injected=S8_INJECTED_MEMBER_BARRIER; fault_stage=hold-error ;;
     mirror-hold-first|mirror-hold-second|mirror-write-first|mirror-write-second|mirror-before-sync-first|mirror-before-sync-second|mirror-after-sync-first|mirror-after-sync-second|mirror-tail-first|mirror-tail-second)
         injected=
         case $stage in *-first) mirror_leg=0 ;; *-second) mirror_leg=1 ;; esac

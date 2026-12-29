@@ -790,6 +790,10 @@ pub struct FileDrain {
 
 #[cfg(target_os = "linux")]
 impl FileDrain {
+    pub const WIDTH: usize = SEALS;
+
+    pub fn fits_group(count: usize) -> bool { (2..=Self::WIDTH).contains(&count) }
+
     pub fn ticket(&self, runtime: &PoolRuntime, dataset: [u8; 16]) -> Option<u64> {
         (Arc::ptr_eq(&runtime.pending_payload, &self.cut.import) && self.dataset == dataset)
             .then_some(self.ticket)
@@ -911,6 +915,22 @@ impl PoolRuntime {
     pub fn begin_file_drain<'a>(&self, dataset: [u8; 16], allow_tail_at: Option<u64>,
         claims: impl ExactSizeIterator<Item = Option<(FileVersion, &'a PayloadClaim)>>,
     ) -> Result<Option<FileDrain>> {
+        self.freeze_files(dataset, allow_tail_at, None, claims)
+    }
+
+    /// A sync can take the group's one physical turn only if the entire
+    /// set, including the requested version, fits right now. An existing
+    /// install is not a reason to wait for a peer or split an offer.
+    pub fn offer_file_group<'a>(&self, dataset: [u8; 16], allow_tail_at: Option<u64>, target: FileVersion,
+        claims: impl ExactSizeIterator<Item = Option<(FileVersion, &'a PayloadClaim)>>,
+    ) -> Result<Option<FileDrain>> {
+        if !FileDrain::fits_group(claims.len()) { return Ok(None); }
+        self.freeze_files(dataset, allow_tail_at, Some(target), claims)
+    }
+
+    fn freeze_files<'a>(&self, dataset: [u8; 16], allow_tail_at: Option<u64>, target: Option<FileVersion>,
+        claims: impl ExactSizeIterator<Item = Option<(FileVersion, &'a PayloadClaim)>>,
+    ) -> Result<Option<FileDrain>> {
         let invalid = || PoolRuntimeError::InvalidPayloadClaim;
         let mut rows = Vec::with_capacity(claims.len());
         for entry in claims {
@@ -921,6 +941,12 @@ impl PoolRuntime {
         }
         if rows.is_empty() { return Err(invalid()); }
         let mut ledger = self.pending_payload.lock();
+        if let Some(target) = target {
+            if !rows.iter().any(|row| row.file == target)
+                || ledger.seals.iter().filter(|slot| slot.is_none()).count() < rows.len()
+                || ledger.seals.iter().flatten().any(|seal| rows.iter().any(|row| row.revision == seal.birth))
+            { return Ok(None); }
+        }
         if ledger.drains.iter().flatten().any(|d| d.dataset == dataset) { return Ok(None); }
         let Some(slot) = ledger.drains.iter().position(Option::is_none) else { return Ok(None); };
         let cut = PayloadCut { import: Arc::clone(&self.pending_payload), through: ledger.frontier };

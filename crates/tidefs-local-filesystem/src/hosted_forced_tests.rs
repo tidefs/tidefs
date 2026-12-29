@@ -14,14 +14,11 @@ fn forced_close_selects_only_installed_files_in_either_admission_order() {
     forced_cut(true, false);
 }
 
-fn forced_cut(earlier: bool, idle: bool) {
+fn pair(idle: bool, allocator_policy: LocalStorageAllocatorPolicy) -> (tempfile::TempDir, SharedPoolDatasetOwner, InodeId, InodeId, usize) {
     let dir = tempfile::tempdir().unwrap();
     let member = dir.path().join("member.img");
     File::create(&member).unwrap().set_len(64 << 20).unwrap();
-    let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
-        dir.path(), std::slice::from_ref(&member), "tidefs", PoolRedundancyPolicy::default(),
-        StoreOptions::default(), RootAuthenticationKey::demo_key(), RecoveryPolicy::default(),
-    ).unwrap();
+    let mut fs = crate::hosted_sibling_tests::open_member(dir.path(), &member, allocator_policy, RecoveryPolicy::default());
     fs.stop_background_scheduler();
     fs.set_auto_commit(false).unwrap();
     fs.set_write_buffer_flush_threshold_bytes(1 << 20).unwrap();
@@ -39,6 +36,83 @@ fn forced_cut(earlier: bool, idle: bool) {
     flock(&claim, FlockOperation::LockShared).unwrap();
     root.borrow().store.pool().admit_fixture_host(claim).unwrap();
     root.join_host_io(Some(1), true).unwrap();
+    (dir, root, a, b, len)
+}
+
+#[test]
+#[ignore = "requires isolated Linux root and a running production tidefs-io provider"]
+fn whole_overwrites_share_one_placement_without_grouping_a_real_close() {
+    use tidefs_local_object_store::host_io::Lane;
+    use crate::{FileRequirement, HostedStep};
+    let (_dir, root, a, b, len) = pair(true, LocalStorageAllocatorPolicy::pool_backed());
+    let host = root.host_io().unwrap();
+    // Attaching the mounted budget discarded the uncharged rows. Even
+    // bytes published by this process cannot authorize an offer yet.
+    {
+        let mut owner = root.borrow_mut();
+        owner.write_file("/a", 0, &vec![0x31; len]).unwrap();
+        owner.write_file("/b", 0, &vec![0x41; len]).unwrap();
+        assert!(owner.filesystem.complete_overwrites(b));
+    }
+    assert!(FileRequirement::new(false).offer(&root, b).unwrap().is_none());
+    assert!(!root.dependencies.materializing(root.dataset));
+    root.borrow_mut().fsync_all().unwrap();
+    let prior = root.borrow().filesystem.state.space_accounting.counters().physical_used_bytes;
+    for (datasync, value) in [(false, 0), (true, 0x81), (false, 0x82)] {
+        let sync = FileRequirement::new(datasync);
+        let image = vec![value; len];
+        let other = vec![value + 1; len];
+        let (epoch, generation, waiter) = {
+            let mut owner = root.borrow_mut();
+            owner.write_file("/a", 0, &image).unwrap();
+            owner.write_file("/b", 0, &other).unwrap();
+            assert!(owner.filesystem.complete_overwrites(b));
+            for id in [a, b] {
+                let base = &owner.filesystem.buffered_write_base_records[&id];
+                assert!(owner.replacement_leaf(base).is_some(), "missing checked pair for {id:?} before {value}");
+            }
+            (owner.filesystem.commit_group.current_commit_group().0, owner.store.generation(),
+                owner.filesystem.sync_gate.prepare_syncfs())
+        };
+        let port = host.reserve(Lane::Barrier).unwrap().unwrap();
+        assert!(sync.offer(&root, b).unwrap().is_none());
+        assert!(!root.dependencies.materializing(root.dataset));
+        drop(port);
+        let mut work = sync.offer(&root, b).unwrap().expect("one graph containing the last row");
+        assert_eq!(work.pending_body_is_grouped(), Some(true));
+        assert!(root.dependencies.materializing(root.dataset));
+        assert!(matches!(root.post_hosted_close(a).unwrap(), HostedClosePost::WaitForPublication));
+        assert!(!waiter.is_finished());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(Instant::now() < deadline);
+            if let Some(fd) = work.readiness() {
+                let mut fds = [PollFd::new(&fd, PollFlags::IN)];
+                assert_eq!(poll(&mut fds, Some(&Timespec { tv_sec: 1, tv_nsec: 0 })).unwrap(), 1);
+            }
+            if matches!(work.collect().unwrap(), HostedStep::Complete) { break; }
+        }
+        assert!(waiter.is_finished());
+        waiter.wait().unwrap();
+        assert!(!root.dependencies.materializing(root.dataset));
+        let owner = root.borrow();
+        assert_eq!(owner.store.generation(), generation + 1);
+        assert_eq!(owner.filesystem.commit_group.last_commit_log.as_ref().unwrap().commit_group.0, epoch);
+        assert_eq!(owner.filesystem.state.space_accounting.counters().physical_used_bytes, prior);
+        assert!(owner.filesystem.write_buffers.is_empty() && owner.filesystem.buffered_space.is_empty());
+        // Do not change atime (or accidentally supply the next layout).
+        for id in [a, b] {
+            let record = &owner.filesystem.state.inodes[&id];
+            assert!(owner.replacement_leaf(record).is_some(), "zero over data is not a hole");
+        }
+    }
+    let owner = root.borrow();
+    assert_eq!(owner.read_file("/a").unwrap(), vec![0x82; len]);
+    assert_eq!(owner.read_file("/b").unwrap(), vec![0x83; len]);
+}
+
+fn forced_cut(earlier: bool, idle: bool) {
+    let (_dir, root, a, b, len) = pair(idle, LocalStorageAllocatorPolicy::default());
     let (group, waiter) = {
         let mut owner = root.borrow_mut();
         let mut writes = [("/a", 0x31), ("/b", 0x41)];

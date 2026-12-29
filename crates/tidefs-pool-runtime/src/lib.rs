@@ -11830,6 +11830,44 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn group_offer_requires_the_requested_revision_and_unspent_grants() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = runtime(dir.path());
+        pool.create_dataset_with_root(
+            "root", ROOT_DATASET_ID, DatasetType::Filesystem, Vec::new(),
+            DatasetFlags::NONE, SyncGuarantee::Local, 1, b"predecessor",
+        ).unwrap();
+        let dataset = *ROOT_DATASET_ID.as_bytes();
+        let fund = || {
+            let mut claim = pool.payload_claim();
+            claim.replace_filesystem(&pool, ROOT_DATASET_ID, 0, std::iter::empty(),
+                pool.canonical_root_append_cost() + 4096, false).unwrap();
+            claim
+        };
+        let (mut a, b) = (fund(), fund());
+        let first = FileVersion { inode: 3, birth: 1, version: 7, base: 2 };
+        let last = FileVersion { inode: 9, birth: 2, version: 6, base: 1 };
+        let offer = |target, claim: &PayloadClaim| pool.offer_file_group(dataset, Some(7), target,
+            [Some((first, claim)), Some((last, &b))].into_iter()).unwrap();
+        let before = pool.pool().raw_member_next_records();
+        let paid = pool.pending_payload.total();
+        assert!(offer(FileVersion { version: 5, ..last }, &a).is_none());
+        let busy = a.pin_file(&pool).unwrap().unwrap();
+        assert!(offer(last, &a).is_none());
+        assert!(!pool.file_dependencies().materializing(dataset));
+        drop(busy);
+        let drain = offer(last, &a).unwrap();
+        assert_eq!(drain.batch(0).1, 2);
+        assert!(offer(first, &a).is_none());
+        drop(drain);
+        assert!(!pool.file_dependencies().materializing(dataset));
+        assert_eq!(pool.pending_payload.total(), paid);
+        assert_eq!(pool.pool().raw_member_next_records(), before);
+        assert!(!FileDrain::fits_group(1) && !FileDrain::fits_group(FileDrain::WIDTH + 1));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn an_open_root_covers_live_claims_but_never_supersedes_a_drain() {
         let dir = tempfile::tempdir().unwrap();
         let mut pool = runtime(dir.path());

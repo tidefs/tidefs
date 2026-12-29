@@ -316,6 +316,16 @@ and a sync of the oldest edit must fail. The marked body is present but
 unselected. Neither other body may have reached the device. All three
 files must reopen with the old bytes.
 
+`hold-order-group` and `hold-order-data` first write and sync distinct
+predecessors through the **same** mounted owner. Repeat the three edits.
+Before releasing the first `fsync` or `fdatasync`, require all three new
+payloads on the raw member and just one completed data barrier. Both
+later syncs must leave the selector unchanged. All new bytes must survive
+owner loss. `hold-order-seal-error` instead fails the first barrier after
+checking all three appends; `hold-order-group-error` fails the following
+prepare. Require `EIO` for both the original and a different writer's sync
+and recover exactly the three predecessors, not the initial import.
+
 ### A new name and its times share a paid root
 
 `hold-batch-file` keeps two new regular files open in one paid group.

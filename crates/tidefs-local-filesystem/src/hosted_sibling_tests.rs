@@ -35,11 +35,22 @@ fn configure(fs: &mut LocalFileSystem) {
     fs.set_write_buffer_flush_threshold_bytes(1 << 20).unwrap();
 }
 
-fn read_only_root(dir: &Path, member: &PathBuf) -> LocalFileSystem {
-    LocalFileSystem::open_with_block_devices_and_recovery_policy(
-        dir, std::slice::from_ref(member), "tidefs", PoolRedundancyPolicy::default(),
-        StoreOptions::default(), RootAuthenticationKey::demo_key(), RecoveryPolicy::ReadOnly,
+// Use the mounted allocator policy when testing shared placement. The
+// default imposes a second content cap and requires per-file admission.
+pub(super) fn open_member(dir: &Path, member: &PathBuf, allocator_policy: LocalStorageAllocatorPolicy,
+    recovery_policy: RecoveryPolicy,
+) -> LocalFileSystem {
+    LocalFileSystem::open_named_pool_with_allocator_policy_and_root_authentication_key(
+        dir, "tidefs", PoolRedundancyPolicy::default(), LocalFileSystemOpenConfig {
+            options: StoreOptions::default(), allocator_policy, root_authentication_key: RootAuthenticationKey::demo_key(),
+            encryption: None, compression: None, log_device_device_path: None, recovery_policy,
+            block_devices: Some(std::slice::from_ref(member)),
+        },
     ).unwrap()
+}
+
+fn read_only_root(dir: &Path, member: &PathBuf) -> LocalFileSystem {
+    open_member(dir, member, LocalStorageAllocatorPolicy::default(), RecoveryPolicy::ReadOnly)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -940,10 +951,7 @@ fn run_unreaped_body_edit(frozen_count: usize, independent: bool) {
     let dir = tempfile::tempdir().unwrap();
     let member = dir.path().join("member.img");
     File::create(&member).unwrap().set_len(64 << 20).unwrap();
-    let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
-        dir.path(), std::slice::from_ref(&member), "tidefs", PoolRedundancyPolicy::default(),
-        StoreOptions::default(), RootAuthenticationKey::demo_key(), RecoveryPolicy::default(),
-    ).unwrap();
+    let mut fs = open_member(dir.path(), &member, LocalStorageAllocatorPolicy::pool_backed(), RecoveryPolicy::default());
     configure(&mut fs);
     fs.set_commit_group_throughput_profile().unwrap();
     let len = (content_chunk_size() as usize).min(4096);
@@ -1086,7 +1094,7 @@ fn run_unreaped_body_edit(frozen_count: usize, independent: bool) {
     engine.abandon_release(&handle).unwrap();
     root.borrow_mut().filesystem.recovery_policy = RecoveryPolicy::ReadOnly;
     drop((sync, image, engine, root));
-    let cold = read_only_root(dir.path(), &member);
+    let cold = open_member(dir.path(), &member, LocalStorageAllocatorPolicy::pool_backed(), RecoveryPolicy::ReadOnly);
     assert_eq!(cold.read_file("/ready").unwrap(), vec![0x41; len]);
     for (i, (name, _)) in frozen.iter().enumerate() {
         assert_eq!(cold.read_file(name).unwrap(), vec![if independent && i == 1 { 0 } else { 0x51 + i as u8 }; len]);

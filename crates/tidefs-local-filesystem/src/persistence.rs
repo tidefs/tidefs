@@ -1893,7 +1893,7 @@ fn checked_pool_content_manifest_entries(
             if let Some(evidence) = chunk_evidence.as_deref_mut() {
                 let retained = prior_manifest
                     .and_then(|prior| prior.entry(entry.object_key)) == Some(&entry);
-                evidence.verify(&authority, manifest.inode_id, chunk_ref, retained)?;
+                evidence.verify(&authority, &manifest, chunk_ref, retained)?;
             } else if recovery.is_none() {
                 authority.read_chunk(manifest.inode_id, chunk_ref)?;
             }

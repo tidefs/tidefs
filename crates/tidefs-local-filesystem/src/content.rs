@@ -15,7 +15,7 @@ use tidefs_dataset_lifecycle::DatasetId;
 #[cfg(feature = "data-policy")]
 use tidefs_dedup::{decide_inline_dedup, InlineDedupDecision};
 use tidefs_local_object_store::pool::{
-    PlacementReceipt, PoolStoreMut, PreparedMemberMetadata, PreparedMemberReads, PrepublicationLeaf, PrepublicationParent, PreparedMirrorMetadata, RawProtectionIdentity, RawReceiptIdentity,
+    KeyedRawBirth, PlacementReceipt, PoolStoreMut, PreparedMemberMetadata, PreparedMemberReads, PrepublicationLeaf, PrepublicationParent, PreparedMirrorMetadata, RawProtectionIdentity, RawReceiptIdentity,
     DETACHED_MEMBER_METADATA_LIMIT,
 };
 use tidefs_local_object_store::worker_budget::WorkerBudget;
@@ -1003,65 +1003,112 @@ impl MountedPatchPredecessor {
 /// plaintext length. The Pool's witness binds the selected physical births.
 #[derive(Debug, Default)]
 pub(crate) struct PublicationChunkEvidence {
-    verified: HashMap<ObjectKey, (ContentChunkRef, RawReceiptIdentity)>,
+    verified: HashMap<ObjectKey, VerifiedChunk>,
     sealed: HashMap<ObjectKey, (ContentChunkRef, RawReceiptIdentity)>,
 }
 
+#[derive(Debug)]
+struct VerifiedChunk {
+    reference: ContentChunkRef,
+    birth: KeyedRawBirth,
+    // Present only if this exact leaf was the whole checked layout and
+    // both scoped keys are implied by inode, dataset and data version.
+    parent: Option<KeyedRawBirth>,
+}
+
+const _: () = assert!(size_of::<VerifiedChunk>() <= size_of::<(ContentChunkRef, RawReceiptIdentity)>());
 const MAX_VERIFIED_CHUNKS: usize = 8_192;
 
 impl PublicationChunkEvidence {
-    fn remember(
-        entries: &mut HashMap<ObjectKey, (ContentChunkRef, RawReceiptIdentity)>,
-        key: ObjectKey,
-        reference: &ContentChunkRef,
-        birth: RawReceiptIdentity,
-    ) {
+    fn remember<T>(entries: &mut HashMap<ObjectKey, T>, key: ObjectKey, row: T) {
         if entries.len() >= MAX_VERIFIED_CHUNKS && !entries.contains_key(&key) {
             entries.clear();
         }
-        entries.insert(key, (reference.clone(), birth));
+        entries.insert(key, row);
     }
 
     pub(crate) fn record_checked_batch(&mut self, write: &mut ContentWriteOutcome) {
         for (key, reference, birth) in write.checked_batch_chunks.drain(..) {
-            Self::remember(&mut self.sealed, key, &reference, birth);
+            Self::remember(&mut self.sealed, key, (reference, birth));
         }
     }
 
     pub(crate) fn verify(
         &mut self,
         reader: &MountedContentReadAuthority<'_>,
-        inode_id: InodeId,
+        manifest: &ContentManifestObject,
         reference: &ContentChunkRef,
         retained: bool,
     ) -> Result<()> {
-        let key = reader.keyspace.content_chunk(
-            inode_id,
-            reference.data_version,
-            reference.chunk_index,
-        );
-        let witness = reader.pool.raw_receipt_identity(DeviceIoClass::Data, key);
+        // Publication already verified this parent under the same owner.
+        // Never derive its contents from the allocation index or a read hit.
+        let parent = if manifest.chunks.as_slice() == std::slice::from_ref(reference)
+            && reference.chunk_index == 0 && reference.placement_receipt_generation != 0
+            && reference.data_version == manifest.data_version && manifest.chunk_size == content_chunk_size()
+            && manifest.file_size == u64::from(reference.len)
+        {
+            reader.checked_birth(reader.keyspace.content(manifest.inode_id, manifest.data_version))
+        } else { None };
+        self.verify_chunk(reader, manifest.inode_id, reference, retained, parent)
+    }
+
+    fn verify_chunk(&mut self, reader: &MountedContentReadAuthority<'_>, inode_id: InodeId,
+        reference: &ContentChunkRef, retained: bool, parent: Option<KeyedRawBirth>,
+    ) -> Result<()> {
+        let key = reader.keyspace.content_chunk(inode_id, reference.data_version, reference.chunk_index);
+        let witness = reader.checked_birth(key);
         let sealed = self.sealed.remove(&key);
-        if let Some(witness) = witness {
+        if let Some(birth) = witness {
             if sealed.as_ref().is_some_and(|(checked_ref, checked_birth)|
-                checked_ref == reference && *checked_birth == witness
+                checked_ref == reference && checked_birth.under_key(key) == Some(birth)
             ) {
-                Self::remember(&mut self.verified, key, reference, witness);
+                Self::remember(&mut self.verified, key, VerifiedChunk { reference: reference.clone(), birth, parent });
                 return Ok(());
             }
-            if retained && self.verified.get(&key).is_some_and(|(checked_ref, checked_birth)|
-                checked_ref == reference && *checked_birth == witness
-            ) {
+            if retained && self.verified.get(&key).is_some_and(|row| row.reference == *reference && row.birth == birth) {
                 return Ok(());
             }
         }
         let (_, redirect) = reader.read_chunk_with_redirect(inode_id, reference, false)?;
         // A redirect also depends on an independently placed canonical
         // object. Keep both reads strict rather than retaining partial evidence.
-        if let Some(witness) = witness.filter(|_| !redirect && !reference.is_hole()) {
-            Self::remember(&mut self.verified, key, reference, witness);
+        if let Some(birth) = witness.filter(|_| !redirect && !reference.is_hole()) {
+            Self::remember(&mut self.verified, key, VerifiedChunk { reference: reference.clone(), birth, parent });
         }
         Ok(())
+    }
+
+    /// A complete replacement consumes no old bytes. Reconstruct only the
+    /// already checked layout needed to account for and retire those bytes.
+    pub(crate) fn complete_base(&self, reader: &MountedContentReadAuthority<'_>, base: &InodeRecord,
+        allocation: &[(ObjectKey, u64)],
+    ) -> Option<&ContentChunkRef> {
+        let key = reader.keyspace.content_chunk(base.inode_id, base.data_version, 0);
+        let row = self.verified.get(&key)?;
+        let reference = &row.reference;
+        if row.parent.is_none() || reference.data_version != base.data_version || reference.is_hole()
+            || reference.chunk_index != 0 || u64::from(reference.len) != base.size
+            || allocation != [(key, u64::from(content_chunk_size()))]
+            || reader.checked_birth(key)? != row.birth
+            || reader.checked_birth(reader.keyspace.content(base.inode_id, base.data_version))? != row.parent?
+        { return None; }
+        Some(reference)
+    }
+}
+
+impl MountedContentReadAuthority<'_> {
+    fn checked_birth(&self, key: ObjectKey) -> Option<KeyedRawBirth> {
+        self.pool.raw_receipt_identity(DeviceIoClass::Data, key)?.under_key(key)
+    }
+
+    pub(crate) fn complete_predecessor(&self, base: &InodeRecord, reference: &ContentChunkRef) -> MountedPatchPredecessor {
+        MountedPatchPredecessor {
+            keyspace: self.keyspace, inode_id: base.inode_id, data_version: base.data_version,
+            file_size: base.size, implicit_empty: false,
+            layout: ContentLayout::Chunked(ContentManifestObject { inode_id: base.inode_id,
+                data_version: base.data_version, file_size: base.size, chunk_size: content_chunk_size(),
+                chunks: vec![reference.clone()] }),
+        }
     }
 }
 
@@ -4194,7 +4241,7 @@ fn sparse_manifest_with_placement<'a>(
     }
 }
 
-/// The owner has accepted a complete, at most single-chunk new-file image.
+/// The owner has accepted a complete, at most single-chunk image.
 /// Keep encoding separate from Pool I/O so the group shares one seal.
 pub(crate) struct PreparedSmallFile {
     pub(crate) record: InodeRecord,
@@ -4207,10 +4254,17 @@ impl PreparedSmallFile {
         record: InodeRecord,
         bytes: &[u8],
         compression_policy: &ContentCompressionPolicy,
+        old: &MountedPatchPredecessor,
     ) -> Result<Self> {
         debug_assert_eq!(record.size, bytes.len() as u64);
         debug_assert!(record.size <= u64::from(content_chunk_size()));
-        let chunk = prepare_complete_sparse_chunk(&workers.budget, &record, 0, bytes, compression_policy)?;
+        // As in omit_zeros_over_holes, an all-zero replacement of real
+        // data is material. Only a new file can omit that leaf here.
+        let chunk = if old.file_size == 0 {
+            prepare_complete_sparse_chunk(&workers.budget, &record, 0, bytes, compression_policy)?
+        } else {
+            Some(prepare_encoded_chunk(&workers.budget, &record, 0, bytes, compression_policy)?)
+        };
         Ok(Self { record, chunk })
     }
 
@@ -6706,7 +6760,7 @@ mod tests {
         };
         let mut evidence = PublicationChunkEvidence::default();
         let verify = |pool: &Pool, evidence: &mut PublicationChunkEvidence, reference: &ContentChunkRef, retained| {
-            evidence.verify(&MountedContentReadAuthority::new(pool), record.inode_id, reference, retained)
+            evidence.verify_chunk(&MountedContentReadAuthority::new(pool), record.inode_id, reference, retained, None)
         };
         verify(&pool, &mut evidence, &reference, false).unwrap();
         assert_eq!(evidence.verified.len(), 1);
@@ -6777,20 +6831,35 @@ mod tests {
         let reader = MountedContentReadAuthority::new(&pool);
         evidence.record_checked_batch(&mut result);
         assert_eq!(evidence.sealed.len(), 1);
-        evidence.verify(&reader, record.inode_id, &reference, false).unwrap();
+        let entries = [(key, u64::from(content_chunk_size()))];
+        assert!(evidence.complete_base(&reader, &record, &entries).is_none());
+        let old = reader.read_patch_predecessor(record.inode_id, &record).unwrap();
+        let ContentLayout::Chunked(manifest) = old.layout() else { panic!("expected one real chunk"); };
+        evidence.verify(&reader, manifest, &reference, false).unwrap();
         assert!(evidence.sealed.is_empty());
         assert_eq!(evidence.verified.len(), 1);
+        assert_eq!(evidence.complete_base(&reader, &record, &entries), Some(&reference));
+        assert!(evidence.complete_base(&reader, &record, &[]).is_none());
+        // Rewrite only the parent, byte for byte. Neither the old child
+        // receipt nor the unmodified reference can certify this graph.
+        let parent = content_object_key_for_version(record.inode_id, record.data_version);
+        let (bytes, _) = reader.read_current_object(parent).unwrap().unwrap();
+        pool.put_with_receipt(DeviceIoClass::Data, parent, &bytes).unwrap();
+        let reader = MountedContentReadAuthority::new(&pool);
+        assert!(evidence.complete_base(&reader, &record, &entries).is_none());
+        evidence.verify(&reader, manifest, &reference, false).unwrap();
+        assert_eq!(evidence.complete_base(&reader, &record, &entries), Some(&reference));
 
         let mut wrong_len = reference.clone();
         wrong_len.len += 1;
         let mut checked_again = publish(&mut pool, &record, plain.clone(), payload.len() as u32);
         evidence.record_checked_batch(&mut checked_again);
-        assert!(evidence.verify(&MountedContentReadAuthority::new(&pool), record.inode_id, &wrong_len, false).is_err());
+        assert!(evidence.verify_chunk(&MountedContentReadAuthority::new(&pool), record.inode_id, &wrong_len, false, None).is_err());
 
         let mut checked_again = publish(&mut pool, &record, plain.clone(), payload.len() as u32);
         let next = pool.put_with_receipt(DeviceIoClass::Data, key, &plain).unwrap().1;
         evidence.record_checked_batch(&mut checked_again);
-        assert!(matches!(evidence.verify(&MountedContentReadAuthority::new(&pool), record.inode_id, &reference, false),
+        assert!(matches!(evidence.verify_chunk(&MountedContentReadAuthority::new(&pool), record.inode_id, &reference, false, None),
             Err(FileSystemError::ReceiptAuthorityStale { observed_generation, .. }) if observed_generation == next.generation));
 
         let next_record = test_record(5, 8, payload.len() as u64);

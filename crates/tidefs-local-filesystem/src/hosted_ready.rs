@@ -59,6 +59,68 @@ impl Obligation {
     }
 }
 
+impl FilesystemDatasetEngine {
+    /// Both handing a row forward and sharing an early install require
+    /// the same independence proof. A mere byte count proves neither.
+    fn independent_edit(&self, id: InodeId, work: &InodeWork,
+        tracker: &crate::dirty_page_tracker::DirtyPageTracker,
+    ) -> Option<FileEdit<'_>> {
+        let fs = self;
+        let d = fs.mutation_delta.as_ref()?;
+        let state = &fs.state;
+        let buffered = &fs.write_buffers;
+        let old = d.old_inodes.get(&id)?.as_ref()?;
+        let live = state.inodes.get(&id)?;
+        if !state.dirty_inodes.contains(&id) || !state.dirty_content.contains(&id)
+            || !state.dirty_extent_maps.contains(&id) || !fs.pending_permits.contains_key(&id)
+            || !state.committed_inode_keys.contains_key(&id) || old.kind() != NodeKind::File
+            || old.nlink != 1 || old.mode & 0o6000 != 0 || live.generation != old.generation
+            || live.size != old.size || live.metadata_version != live.data_version
+            || work.metadata != work.buffered || work.base_version != old.data_version
+            || work.base_size != old.size || work.last_version != live.data_version
+            || old.metadata_version > d.old_generation || old.metadata_version >= work.first_version
+            || live.posix_time.atime_ns != old.posix_time.atime_ns || work.bytes > old.size
+        { return None; }
+        let pending = if let Some(buffer) = buffered.get(&id) {
+            // A re-buffered file could still owe a prior close tick.
+            // Only an untouched buffer has no such debt to transfer.
+            if work.materialized_version.is_some() { return None; }
+            let [range] = tracker.dirty_ranges(id)? else { return None; };
+            if range.offset != 0 || range.length != old.size || range.writeback_error.is_some()
+                || range.lifecycle != crate::dirty_page_tracker::DirtyLifecycleState::Dirty
+            { return None; }
+            if old != fs.buffered_write_base_records.get(&id)?
+                || !buffer.contains_range(0, old.size) || work.bytes != old.size
+            { return None; }
+            Some(&fs.buffered_space.get(&id)?.claim)
+        } else {
+            if work.materialized_version?.get() != live.data_version { return None; }
+            None
+        };
+        Some(FileEdit {
+            file: FileVersion { inode: id.get(), birth: live.generation.get(),
+                version: live.data_version, base: old.data_version },
+            first: work.first_version, writes: work.buffered, inherited: work.inherited,
+            bytes: work.bytes, pending,
+        })
+    }
+
+    pub(super) fn complete_overwrites(&self, required: InodeId) -> bool {
+        let group = &self.commit_group;
+        let rows = &self.dirty_set.dirty_inodes;
+        if !FileDrain::fits_group(rows.len()) || rows.len() != self.write_buffers.len()
+            || !rows.contains_key(&required) || group.phase != CommitGroupPhase::Open
+            || group.inflight_writes != 0 || group.backpressure_active || group.staged_roots.is_some()
+            || self.forced_group.is_some() || self.dirty_set.catalog_dirty || !self.dirty_set.dirty_dirs.is_empty()
+            || !self.state.dirty_dirs.is_empty() || self.staged_checkpoint.as_ref().is_some_and(|s| s.funds_metadata_group())
+        { return false; }
+        let Ok(tracker) = self.writeback_range_tracker.lock() else { return false; };
+        tracker.dirty_inode_count() == rows.len() && rows.iter().all(|(&id, work)| {
+            self.independent_edit(id, work, &tracker).is_some_and(|edit| edit.pending.is_some() && edit.bytes != 0)
+        })
+    }
+}
+
 impl DeferredFiles {
     /// A complete decomposition is a precondition to changing any table.
     /// The caller holds the selector turn and has ruled out live intents,
@@ -105,42 +167,7 @@ impl DeferredFiles {
         if tracker.dirty_inode_count() != buffered.len() {
             return None;
         }
-        let edits = rows.iter().map(|(&id, work)| {
-            let old = d.old_inodes.get(&id)?.as_ref()?;
-            let live = state.inodes.get(&id)?;
-            if !state.dirty_inodes.contains(&id) || !state.dirty_content.contains(&id)
-                || !state.dirty_extent_maps.contains(&id) || !fs.pending_permits.contains_key(&id)
-                || !state.committed_inode_keys.contains_key(&id) || old.kind() != NodeKind::File
-                || old.nlink != 1 || old.mode & 0o6000 != 0 || live.generation != old.generation
-                || live.size != old.size || live.metadata_version != live.data_version
-                || work.metadata != work.buffered || work.base_version != old.data_version
-                || work.base_size != old.size || work.last_version != live.data_version
-                || old.metadata_version > d.old_generation || old.metadata_version >= work.first_version
-                || live.posix_time.atime_ns != old.posix_time.atime_ns || work.bytes > old.size
-            { return None; }
-            let pending = if let Some(buffer) = buffered.get(&id) {
-                // A re-buffered file could still owe a prior close tick.
-                // Only an untouched buffer has no such debt to transfer.
-                if work.materialized_version.is_some() { return None; }
-                let [range] = tracker.dirty_ranges(id)? else { return None; };
-                if range.offset != 0 || range.length != old.size || range.writeback_error.is_some()
-                    || range.lifecycle != crate::dirty_page_tracker::DirtyLifecycleState::Dirty
-                { return None; }
-                if old != fs.buffered_write_base_records.get(&id)?
-                    || !buffer.contains_range(0, old.size) || work.bytes != old.size
-                { return None; }
-                Some(&fs.buffered_space.get(&id)?.claim)
-            } else {
-                if work.materialized_version?.get() != live.data_version { return None; }
-                None
-            };
-            Some(FileEdit {
-                file: FileVersion { inode: id.get(), birth: live.generation.get(),
-                    version: live.data_version, base: old.data_version },
-                first: work.first_version, writes: work.buffered, inherited: work.inherited,
-                bytes: work.bytes, pending,
-            })
-        });
+        let edits = rows.iter().map(|(&id, work)| fs.independent_edit(id, work, &tracker));
         let plan = owner.store.partition_files(owner.object_keyspace().dataset_id(), batch, edits)?;
         drop(tracker);
         let from = CommitGroupId(group.current_commit_group.0);

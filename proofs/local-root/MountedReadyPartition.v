@@ -99,6 +99,56 @@ Print Assumptions exact_split.
 Print Assumptions no_second_charge.
 Print Assumptions strict_progress.
 Print Assumptions repeated_handoff.
+(* The compact witness omits the already known scoped names and the
+   offsets implied by the raw frame. Reject a different shape before
+   dropping these fields. A position includes owner, roster, length,
+   checksum and physical birth, independently for parent and leaf. *)
+Section CompleteGraph.
+Context {Position : Type}.
+Record Frame := Bound { name : nat; segment : nat; start : nat;
+                        payload : nat; position : Position }.
+Definition ordinary key header f := name f = key /\ segment f = 0 /\
+                                    payload f = start f + header.
+Definition compact f := (start f, position f).
+Theorem compact_exact key header a b :
+  ordinary key header a -> ordinary key header b -> compact a = compact b -> a = b.
+Proof. destruct a,b; unfold ordinary, compact; simpl.
+  intros (A & B & C) (D & E & F) G. inversion G; subst; reflexivity.
+Qed.
+Theorem graph_exact leaf parent header la lb pa pb :
+  ordinary leaf header la -> ordinary leaf header lb ->
+  ordinary parent header pa -> ordinary parent header pb ->
+  (compact la, compact pa) = (compact lb, compact pb) -> la = lb /\ pa = pb.
+Proof. intros A B C D H. split.
+  - eapply compact_exact; [exact A | exact B | exact (f_equal fst H)].
+  - eapply compact_exact; [exact C | exact D | exact (f_equal snd H)].
+Qed.
+End CompleteGraph.
+
+(* One already admitted drain. The required inode is a member, not the
+   first sorted row. No individual row is deemed joined on refusal. *)
+Definition joined r := Edit (base r) (first r) (last r) (ticks r)
+                            (inherited r) (charge r) true.
+Definition group_cut (exact : bool) rows := if exact then map joined rows else rows.
+Theorem shared_reply_covers_target rows r :
+  In r rows -> In (joined r) (group_cut true rows) /\
+  recover true (joined r) = last r /\ recover false (joined r) = base r.
+Proof. intro H. split; [apply in_map; assumption | split; reflexivity]. Qed.
+Theorem group_no_recharge rows :
+  cost charge (group_cut true rows) = cost charge rows /\
+  cost ticks (group_cut true rows) = cost ticks rows /\ group_cut false rows = rows.
+Proof. induction rows as [|r rs IH]; simpl; [auto|].
+  destruct IH as (H & K & _). unfold group_cut in *. simpl in *. now rewrite H,K.
+Qed.
+Theorem unavailable_peer_preserves_group ready rows r :
+  In r rows -> ready r = false -> group_cut (forallb ready rows) rows = rows.
+Proof. intros A B. destruct (forallb ready rows) eqn:E; [|reflexivity].
+  rewrite forallb_forall in E. specialize (E r A); congruence.
+Qed.
+Print Assumptions graph_exact.
+Print Assumptions shared_reply_covers_target.
+Print Assumptions unavailable_peer_preserves_group.
+Print Assumptions group_no_recharge.
 End MountedReadyPartition.
 
 (* Same-version mtime and ctime belong to write acceptance. A separate

@@ -640,6 +640,12 @@ impl FileBarrier {
             checkpoint: None, reply: Some(reply) }
     }
 
+    fn carrier(adapter: &FuseVfsAdapter, b: Binding) -> Result<(bool, bool), Errno> {
+        let local = adapter.engine.lock().unwrap().local_file_barrier(&b.handle)?;
+        let mirror = adapter.block_volume.lock().map_err(|_| Errno::EIO)?.is_some();
+        Ok((local, mirror))
+    }
+
     fn post(&mut self, owner: &SharedPoolDatasetOwner, adapter: &FuseVfsAdapter,
         b: Binding, ctx: &RequestCtx, held: Option<InodeId>) -> Result<HostedStep<HostedSync>, Errno>
     {
@@ -656,8 +662,7 @@ impl FileBarrier {
             }
         }
         let _guard = adapter.write_cache_reconciliation.lock(b.ino);
-        let local = adapter.engine.lock().unwrap().local_file_barrier(&b.handle)?;
-        let mirror = adapter.block_volume.lock().map_err(|_| Errno::EIO)?.is_some();
+        let (local, mirror) = Self::carrier(adapter, b)?;
         let independent = local && !mirror && matches!(&self.reply, Some(SyncReply::File(_)));
         let state = match held {
             Some(earlier) => FileBoundary::BeforeClose(earlier),
@@ -685,11 +690,26 @@ impl FileBarrier {
     }
 
     fn seal_file(&mut self, owner: &SharedPoolDatasetOwner, adapter: &FuseVfsAdapter,
-        b: Binding, expired: bool, retry: &mut Option<Instant>) -> Result<bool, Errno>
+        b: Binding, ordered: bool, expired: bool, retry: &mut Option<Instant>) -> Result<bool, Errno>
     {
         if !adapter.read_only && self.dirty.is_none() {
+            let offer = ordered && !expired && matches!(&self.reply, Some(SyncReply::File(_)));
+            if offer {
+                match b.current(adapter) {
+                    Err(Errno::EAGAIN) => { *retry = Some(Instant::now() + RETRY); return Ok(false); }
+                    result => result.map_err(crate::fuse_flush_fsync::flush_errno)?,
+                }
+            }
             let _guard = adapter.write_cache_reconciliation.lock(b.ino);
             self.dirty = Some(adapter.capture_file_sync_dirty(b.handle.inode_id));
+            // No carrier hook is owed for a plain local file. Ask the
+            // semantic owner before issuing a standalone close. A sync
+            // preparing behind another cut cannot take its turn here.
+            if offer && Self::carrier(adapter, b)? == (true, false) {
+                self.checkpoint = self.requirement.offer(owner, b.handle.inode_id)
+                    .map_err(crate::fuse_flush_fsync::flush_errno)?;
+                if self.checkpoint.is_some() { return Ok(false); }
+            }
         }
         self.seal.advance(owner, adapter, b, expired, retry).map_err(crate::fuse_flush_fsync::flush_errno)
     }
@@ -709,7 +729,7 @@ impl FileBarrier {
                 HostedStep::Busy => (),
             }
         } else {
-            if !self.seal_file(owner, adapter, b, expired, retry)? {
+            if !self.seal_file(owner, adapter, b, true, expired, retry)? {
                 return Ok(false);
             }
             match self.post(owner, adapter, b, ctx, None)? {
@@ -976,7 +996,7 @@ impl Edit {
                     // The preceding cut on this very receiver cannot join
                     // in the middle of this call. Do not enter post(),
                     // acknowledge the sync or consume its dirty boundary.
-                    if let Err(errno) = barrier.seal_file(owner, adapter, b, expired, &mut self.retry) {
+                    if let Err(errno) = barrier.seal_file(owner, adapter, b, false, expired, &mut self.retry) {
                         barrier.seal = Seal::Failed(errno);
                     }
                     return false;
