@@ -422,7 +422,7 @@ fn abort_only_retracts_the_groups_own_orphan_observations() {
     fs.finalize_orphan_inode(source).unwrap();
     let unnamed = fs.create_unlinked_regular_file(ROOT_INODE_ID, 0o600, 0, 0, BTreeMap::new()).unwrap();
     fs.link_file_by_inode(unnamed.inode_id, left, b"tmp", "/left/tmp").unwrap();
-    // The background service can append more checks after our queue edit.
+    // A later scan of the same ID is independent of our edit.
     fs.pending_orphan_deletions.lock().unwrap().push(source.get());
     fs.rollback_transaction().unwrap();
     assert_eq!(fs.orphan_index.lock().unwrap().collect_inode_ids(), vec![source.get()]);
@@ -434,4 +434,42 @@ fn abort_only_retracts_the_groups_own_orphan_observations() {
     assert!(fs.finalize_orphan_inode(source).unwrap());
     fs.sync_all().unwrap();
     assert!(fs.orphan_index.lock().unwrap().is_empty());
+}
+
+#[test]
+fn relink_and_unlink_use_the_selected_link_count_not_the_first_nomination() {
+    let (dir, mut fs) = seeded();
+    let left = fs.stat("/left").unwrap().inode_id;
+    let id = fs.stat("/left/source").unwrap().inode_id;
+    fs.unlink_child_by_inode(left, b"source", "/left/source", true).unwrap();
+    fs.sync_all().unwrap();
+    // The scanner saw the orphan before either relink. Its queue is
+    // independent of the two nominations by the transaction below.
+    fs.pending_orphan_deletions.lock().unwrap().push(id.get());
+    fs.begin_transaction().unwrap();
+    for _ in 0..2 {
+        fs.link_file_by_inode(id, left, b"new", "/left/new").unwrap();
+        fs.unlink_child_by_inode(left, b"new", "/left/new", true).unwrap();
+    }
+    assert_eq!(fs.pending_orphan_deletions.lock().unwrap().as_slice(), &[id.get()]);
+    assert_eq!(fs.reclaim_stats().pending_orphan_deletions, 2);
+    fs.commit_transaction().unwrap();
+    assert!(fs.orphan_index.lock().unwrap().contains(id.get()));
+    assert_eq!(fs.get_inode_by_id(id).unwrap().nlink, 0);
+    assert_eq!(fs.reclaim_stats().pending_orphan_deletions, 0);
+    // A cold-but-allocated inode is not an absent one.
+    let mut index = fs.orphan_index.lock().unwrap().clone();
+    let mut image = fs.state.clone();
+    std::sync::Arc::make_mut(&mut image.inodes).remove(&id);
+    image.check_selected_marker(&mut index, id);
+    assert!(index.contains(id.get()));
+    drop(image);
+    fs.link_file_by_inode(id, left, b"kept", "/left/kept").unwrap();
+    fs.sync_all().unwrap();
+    assert!(fs.orphan_index.lock().unwrap().is_empty());
+    fs.recovery_policy = RecoveryPolicy::ReadOnly;
+    drop(fs);
+    let cold = open(dir.path(), RecoveryPolicy::ReadOnly);
+    assert_eq!(cold.stat("/left/kept").unwrap().inode_id, id);
+    assert!(!cold.orphan_index.lock().unwrap().contains(id.get()));
 }

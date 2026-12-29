@@ -8,6 +8,37 @@ reduce the durability contract or change deployed Pools.
 
 ## Succession design and acceptance
 
+### A background observation is not a transaction edit
+
+At `923f0831d6`, a directory sync after unlinking a held file failed with
+`EIO`. Posting a fresh marker, running one orphan scanner tick and then
+collecting the same checkpoint reproduces the failure without a member
+fault. The worker does not change the marker. It nominates an ID to check
+against a selected inode. The owner was also using that queue to stage
+unselected last releases and relinks. A new nomination could veto a valid
+root after selection. Rolling back a snapshot replacement could truncate
+a concurrent worker's nominations.
+
+Keep the owner's intention with the inode's first observation. Snapshot
+replacement asks to check all markers, not a particular prefix of the
+scanner queue. A clean refusal discards only the edit. The owner processes
+retirements only after verifying the selected root. A scanner cannot
+change the quote, cancel a verified write or authorize removal. A held
+zero-link inode keeps its marker. Recheck a stale observation against the
+current inode, never the state at observation time. An evicted inode does
+not prove absence.
+
+Keep unpriced retirement on the guarded path. A fresh posted marker must
+still match the selected inode state and the original reservation. Retain
+the in-memory edit count of the same mounted index through both barriers;
+take a new reading only for the owner's own selected rename insertion.
+Disable posting at saturation. This is not a new disk field or permission
+to skip recovery. A failed transfer or a real change in marker
+state still fences the owner. Force the scanner to run on both sides of
+root collection, including while the marker write is outstanding. Read the
+unlinked bytes, close, drain and recover. Do not retry an uncertain root
+or suppress the worker's observations.
+
 ### Carry an inode's bindings through its last reference
 
 At `89d420cd13` removing an ordinary name discarded the selected metadata

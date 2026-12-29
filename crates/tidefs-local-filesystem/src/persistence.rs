@@ -611,13 +611,14 @@ impl CombinedFilesystemCheckpoint {
         runtime: &mut PoolRuntime,
         queue: &mut BPlusTreeReclaimQueue,
         pending: Option<crate::reclaim_persistence::PendingQueue>,
+        tail: crate::HostedTail,
     ) -> Result<StatePost> {
         let (update, reclaim) = self.updates(&pending)?;
         use tidefs_pool_runtime::{FilesystemFallback, FilesystemIssue};
         if cut.post_only() && self.suffix.is_some() {
             return Err(FileSystemError::DirtyAdmissionDeferred);
         }
-        if self.suffix.is_some_and(|(key, _)| {
+        if self.suffix != tail.price(self.keyspace) || self.suffix.is_some_and(|(key, _)| {
             self.keyspace.dataset_id() != tidefs_pool_runtime::ROOT_DATASET_ID || key != self.keyspace.orphan_index()
         }) {
             return Err(FileSystemError::CorruptState { reason: "filesystem derivative has the wrong key scope" });
@@ -651,7 +652,7 @@ impl CombinedFilesystemCheckpoint {
             job,
             keyspace: self.keyspace,
             predecessor,
-            suffix: self.suffix,
+            tail,
             phase: Some(Posting::Root(self.candidate, self.publication)),
         })))
     }
@@ -672,7 +673,7 @@ pub(crate) struct PostedState {
     job: tidefs_pool_runtime::PostedFilesystemCheckpoint,
     keyspace: FilesystemObjectKeyspace,
     predecessor: BPlusTreeReclaimQueue,
-    suffix: Option<(ObjectKey, u64)>,
+    tail: crate::HostedTail,
     phase: Option<Posting>,
 }
 
@@ -708,7 +709,7 @@ impl PostedState {
     ) -> Result<Option<crate::VerifiedFilesystemRoot>> {
         if owner.object_keyspace().dataset_id() != self.keyspace.dataset_id()
             || owner.filesystem.state.dataset_id() != self.keyspace.dataset_id()
-            || (proposed.is_some() && self.suffix.is_none())
+            || (proposed.is_some() && matches!(self.tail, crate::HostedTail::Quiet))
         {
             self.abort(&mut owner.store);
             return Err(owner.store.fence_hosted_publication("hosted checkpoint lost its dataset or derivative scope").into());
@@ -722,7 +723,7 @@ impl PostedState {
                 })?;
                 if !complete { return Ok(None); }
                 let Some(Posting::Derivative(verified)) = self.phase.take() else { unreachable!() };
-                return Ok(Some(verified));
+                return self.finish_marker(owner, verified).map(Some);
             }
             Some(Posting::Root(..)) => (),
         }
@@ -743,15 +744,29 @@ impl PostedState {
         let verified = owner.verify_selected_filesystem_root(publication).inspect_err(|_| {
             self.abort(&mut owner.store);
         })?;
-        if let Some((key, len)) = self.suffix {
-            let bytes = owner.selected_orphan_bytes(key, len, proposed).inspect_err(|_| {
+        if let crate::HostedTail::Orphan { len, stamp } = self.tail {
+            let key = self.keyspace.orphan_index();
+            let (bytes, stamp) = owner.selected_orphan_bytes(key, len, stamp, proposed).inspect_err(|_| {
                 self.abort(&mut owner.store);
             })?;
             owner.store.post_filesystem_derivative(&mut self.job, key, &bytes)?;
+            self.tail = crate::HostedTail::Orphan { len, stamp };
             self.phase = Some(Posting::Derivative(verified));
             return Ok(None);
         }
-        Ok(Some(verified))
+        self.finish_marker(owner, verified).map(Some)
+    }
+
+    // The scanner cannot mutate the index. A genuine change to the
+    // granted log, including a same-size substitution, is still fatal.
+    fn finish_marker(&mut self, owner: &mut crate::PoolDatasetOwner, verified: crate::VerifiedFilesystemRoot)
+        -> Result<crate::VerifiedFilesystemRoot>
+    {
+        if !self.tail.current(&owner.filesystem) {
+            self.abort(&mut owner.store);
+            return Err(owner.store.fence_hosted_publication("marker changed during checkpoint").into());
+        }
+        Ok(verified)
     }
 }
 
@@ -875,7 +890,7 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
 #[cfg(target_os = "linux")]
 pub(crate) fn post_state_with_runtime_at_transaction(
     cut: tidefs_pool_runtime::FilesystemCut<'_>,
-    after_selection: Option<(ObjectKey, u64)>,
+    tail: crate::HostedTail,
     runtime: &mut PoolRuntime,
     state: &FileSystemState,
     identity: TransactionIdentity<'_>,
@@ -897,11 +912,12 @@ pub(crate) fn post_state_with_runtime_at_transaction(
     };
     match prepare_runtime_checkpoint(
         runtime, state, identity, root_authentication_key, expected_snapshot_predecessors,
-        mounted_reclaim_queue, chunk_evidence, retain_reclaim_evidence, purpose, route, after_selection,
+        mounted_reclaim_queue, chunk_evidence, retain_reclaim_evidence, purpose, route,
+        tail.price(FilesystemObjectKeyspace::new(state.dataset_id())),
     )? {
         RuntimeCheckpoint::Published(publication) => Ok(StatePost::Ready(publication)),
         RuntimeCheckpoint::Staged { checkpoint, mut queue, pending } if ordinary => {
-            checkpoint.post(cut, runtime, &mut queue, pending)
+            checkpoint.post(cut, runtime, &mut queue, pending, tail)
         }
         RuntimeCheckpoint::Staged { checkpoint, mut queue, pending } => {
             checkpoint.select(runtime, &mut queue, pending).map(StatePost::Ready)

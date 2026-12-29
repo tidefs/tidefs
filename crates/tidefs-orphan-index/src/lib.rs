@@ -135,6 +135,9 @@ pub struct OrphanIndex {
     tree: BPlusTree<OrphanKey, (), MAX_LEAF, MAX_INTERNAL>,
     /// Set to true when the index has been mutated and needs persistence.
     dirty: bool,
+    // Scoped to this in-memory index, not an on-disk generation. The
+    // mounted owner holds the same index through both marker barriers.
+    edit: u64,
     /// Inserts pending the current TXG commit. Tracked so abort_pending
     /// can roll them back.
     pending_inserts: BTreeSet<OrphanKey>,
@@ -159,6 +162,7 @@ impl OrphanIndex {
             pending_inserts: BTreeSet::new(),
             pending_removes: BTreeSet::new(),
             dirty: false,
+            edit: 0,
             watermark: OrphanReplayWatermark::NONE,
         }
     }
@@ -176,6 +180,19 @@ impl OrphanIndex {
         idx
     }
 
+    /// Capture the current log contents for a short exclusive owner turn.
+    /// A stamp is meaningful only on this same index. Scanning does not
+    /// change it. Saturation withdraws the offer rather than wrapping.
+    #[must_use]
+    pub fn log_stamp(&self) -> Option<u64> {
+        (self.edit != u64::MAX && !self.has_pending()).then_some(self.edit)
+    }
+
+    fn edited(&mut self) {
+        self.dirty = true;
+        self.edit = self.edit.saturating_add(1);
+    }
+
     // -- mutation --
 
     /// Insert an inode ID into the orphan index.
@@ -188,7 +205,7 @@ impl OrphanIndex {
     pub fn insert(&mut self, inode_id: u64) -> bool {
         let key = OrphanKey::from_inode_id(inode_id);
         let is_new = self.tree.insert(key, ()).is_none();
-        self.dirty |= is_new;
+        if is_new { self.edited(); }
         is_new
     }
 
@@ -210,7 +227,7 @@ impl OrphanIndex {
         let key = OrphanKey::from_inode_id(inode_id);
         let was_present = self.tree.delete(&key).is_some();
         if was_present {
-            self.dirty = true;
+            self.edited();
         }
         was_present
     }
@@ -252,7 +269,7 @@ impl OrphanIndex {
         self.tree.clear();
         self.pending_inserts.clear();
         self.pending_removes.clear();
-        self.dirty = true;
+        self.edited();
     }
 
     /// Validate the internal B+tree structure.
@@ -431,7 +448,7 @@ impl OrphanIndex {
     /// `position` has been replayed.
     pub fn advance_watermark(&mut self, position: u64) {
         self.watermark = self.watermark.advance_past(position);
-        self.dirty = true;
+        self.edited();
     }
 
     /// Set the watermark from an [`OrphanCursor`].
@@ -454,7 +471,7 @@ impl OrphanIndex {
         let cancelled_remove = self.pending_removes.remove(&key);
         let is_new = self.tree.insert(key, ()).is_none();
         if is_new {
-            self.dirty = true;
+            self.edited();
             if !cancelled_remove {
                 self.pending_inserts.insert(key);
             }
@@ -473,10 +490,11 @@ impl OrphanIndex {
         let key = OrphanKey::from_inode_id(inode_id);
         if self.pending_inserts.remove(&key) {
             self.tree.delete(&key);
+            self.edited();
             return true;
         }
         if self.tree.delete(&key).is_some() {
-            self.dirty = true;
+            self.edited();
             self.pending_removes.insert(key);
             return true;
         }
@@ -494,6 +512,7 @@ impl OrphanIndex {
     /// Abort all pending operations: rolls back inserts and restores
     /// removes to their pre-TXG state.
     pub fn abort_pending(&mut self) {
+        if self.has_pending() { self.edited(); }
         let inserts: Vec<OrphanKey> = self.pending_inserts.iter().copied().collect();
         for key in &inserts {
             if self.pending_removes.contains(key) {
@@ -655,6 +674,30 @@ mod tests {
     use tidefs_types_orphan_index_core::OrphanLogRecoveryClass;
 
     // ── OrphanIndex: basic CRUD ──────────────────────────────────────
+
+    #[test]
+    fn posted_log_stamp_rejects_replacement_abort_watermark_and_exhaustion() {
+        let mut index = OrphanIndex::from_inode_ids(&[5]);
+        let capture = index.log_stamp().unwrap();
+        let before = index.encode_log();
+        assert_eq!(index.log_stamp(), Some(capture));
+        assert!(index.remove(5) && index.insert(7));
+        assert_ne!(index.log_stamp(), Some(capture));
+        assert!(index.remove(7) && index.insert(5));
+        assert_eq!(index.encode_log(), before);
+        assert_ne!(index.log_stamp(), Some(capture));
+        let prior = index.log_stamp().unwrap();
+        assert!(index.remove_crash_safe(5));
+        assert_eq!(index.log_stamp(), None);
+        index.abort_pending();
+        assert_ne!(index.log_stamp(), Some(prior));
+        let prior = index.log_stamp().unwrap();
+        index.advance_watermark(5);
+        assert_ne!(index.log_stamp(), Some(prior));
+        index.edit = u64::MAX - 1;
+        assert!(index.insert(8) && index.remove(8));
+        assert_eq!(index.log_stamp(), None);
+    }
 
     #[test]
     fn empty_index() {

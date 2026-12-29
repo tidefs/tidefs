@@ -290,6 +290,8 @@ impl Selection {
         if !owner.selecting.as_ref().is_some_and(|cut| {
             cut.dataset == owner.filesystem.mounted_dataset_id && cut.dataset == self.owner.dataset
                 && cut.inode == flight.boundary.inode() && !cut.admitting
+                && !owner.filesystem.has_marker_checks()
+                && flight.cut.delta.as_ref().is_none_or(|d| d.marker_checks == MarkerChecks::None)
                 && cut.forced == matches!(&flight.boundary, Boundary::Forced).then_some(flight.cut.schedule.current_commit_group().0)
                 && cut.forced.is_none_or(|group| owner.filesystem.forced_group == Some(group))
         }) {
@@ -731,7 +733,7 @@ impl PoolDatasetOwner {
             && checkpoint_retirement_enabled(self.store.pool()) && canonical_reclaim_evidence_enabled(self.store.pool())
             && fs.intent_log.is_empty()
             && fs.state.snapshots.is_empty() && fs.pending_snapshot_root_rewrites.is_empty()
-            && fs.pending_orphan_deletions.lock().unwrap().is_empty()
+            && !fs.has_marker_checks() && fs.pending_orphan_deletions.lock().unwrap().is_empty()
             && fs.deferred_rewrite_trims.is_empty() && fs.orphan_index.lock().unwrap().is_empty()
             && self.store.pool().raw_primary_store().filesystem_intent_authority(fs.mounted_dataset_id).is_none()
     }
@@ -946,11 +948,18 @@ impl PoolDatasetOwner {
 
     // The verified root is now authoritative. A failed tail fences, never
     // returns to rollback or splices a second proposal into the same row.
-    pub(crate) fn selected_orphan_bytes(&self, key: ObjectKey, len: u64, proposed: Option<InodeId>) -> Result<Vec<u8>> {
-        if key != self.object_keyspace().orphan_index() || len > 4096
-            || !self.filesystem.pending_orphan_deletions.lock().unwrap().is_empty()
-        { return Err(FileSystemError::CorruptState { reason: "selected orphan marker changed shape" }); }
+    pub(crate) fn selected_orphan_bytes(&self, key: ObjectKey, len: u64, stamp: u64, proposed: Option<InodeId>)
+        -> Result<(Vec<u8>, u64)>
+    {
+        // The worker can append nominations while either barrier is
+        // outstanding. It cannot change the index or the sealed edit.
+        if key != self.object_keyspace().orphan_index() || len > 4096 || self.filesystem.has_marker_checks() {
+            return Err(FileSystemError::CorruptState { reason: "selected orphan marker changed shape" });
+        }
         let mut index = self.filesystem.orphan_index.lock().unwrap();
+        if index.log_stamp() != Some(stamp) {
+            return Err(FileSystemError::CorruptState { reason: "orphan log changed after pricing" });
+        }
         if let Some(id) = proposed {
             if !self.filesystem.state.inodes.get(&id).is_some_and(|row| row.nlink == 0) {
                 return Err(FileSystemError::CorruptState { reason: "selected orphan still has links" });
@@ -960,7 +969,8 @@ impl PoolDatasetOwner {
         if index.has_pending() || index.is_empty() || index.encoded_log_size() != Some(len as usize) {
             return Err(FileSystemError::CorruptState { reason: "selected orphan marker differs from grant" });
         }
-        Ok(index.encode_log())
+        let stamp = index.log_stamp().ok_or(FileSystemError::CorruptState { reason: "orphan log stamp exhausted" })?;
+        Ok((index.encode_log(), stamp))
     }
 
     fn join_hosted_checkpoint(&mut self, flight: Flight, publication: VerifiedFilesystemRoot, accessed: BTreeSet<InodeId>) -> Result<Option<InodeId>> {
@@ -1005,8 +1015,6 @@ impl PoolDatasetOwner {
             .and_then(|_| {
                 let quota = self.object_keyspace().scope(quota_table_object_key());
                 if !current_filesystem_table(self.store.pool(), quota, &self.filesystem.state.quota_table.encode())?
-                    || !self.filesystem.pending_orphan_deletions.lock().unwrap().is_empty()
-                    || self.filesystem.orphan_index.lock().unwrap().has_pending()
                     || self.store.pool().raw_primary_store().filesystem_intent_authority(self.filesystem.mounted_dataset_id).is_some()
                 {
                     return Err(FileSystemError::CorruptState { reason: "unexpected work after protected checkpoint" });

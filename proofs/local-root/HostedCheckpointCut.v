@@ -986,3 +986,60 @@ End ServingSelection.
 Print Assumptions ServingSelection.repair_preserves_choice.
 Print Assumptions ServingSelection.dirty_grant.
 Print Assumptions ServingSelection.reader_never_repairs.
+
+(* The worker may record an ID before, during or after a cut. It owns
+   neither the proposed withdrawal nor the marker. The authoritative
+   inode classification is sampled at settlement, not by the worker. *)
+Module MarkerChecks.
+Inductive presence := Unloaded | Held | Linked | Gone.
+Definition stale (p : presence) :=
+  match p with Linked | Gone => true | Held | Unloaded => false end.
+Definition reconcile (marked : bool) (p : presence) := marked && negb (stale p).
+Record work := { due : list nat; observed : list nat }.
+Definition nominate (w : work) id := {| due := id :: due w; observed := observed w |}.
+Definition scan (w : work) ids := {| due := due w; observed := observed w ++ ids |}.
+Definition abandon (w : work) := {| due := []; observed := observed w |}.
+Theorem abort_keeps_later_scans w id later :
+  abandon (scan (nominate w id) later) = scan (abandon w) later.
+Proof. reflexivity. Qed.
+(* Each actual index edit increases the local stamp. Saturation
+   disables lending; the unchanged test cannot succeed after ABA. *)
+Definition exact_stamp limit grant now := (now <? limit) && (now =? grant).
+Theorem changed_cannot_join limit grant edits : 0 < edits ->
+  exact_stamp limit grant (Nat.min limit (grant + edits)) = false.
+Proof.
+  intro H. unfold exact_stamp. apply Bool.andb_false_iff.
+  destruct (le_dec limit (grant + edits)).
+  - left. apply Nat.ltb_ge. lia.
+  - right. apply Nat.eqb_neq. lia.
+Qed.
+Theorem observation_does_not_spend_grant limit grant w ids : grant < limit ->
+  exact_stamp limit grant grant = true /\ due (scan w ids) = due w.
+Proof. intros H. split; [unfold exact_stamp; rewrite Nat.eqb_refl, andb_true_r; apply Nat.ltb_lt; exact H | reflexivity]. Qed.
+Theorem retained p marked :
+  (p = Held \/ p = Unloaded) -> reconcile marked p = marked.
+Proof. destruct p, marked; cbn; intuition discriminate. Qed.
+Theorem only_selected_stale p : reconcile true p = false <-> p = Linked \/ p = Gone.
+Proof. destruct p; cbn; intuition discriminate. Qed.
+Theorem once_or_many marked p :
+  reconcile (reconcile marked p) p = reconcile marked p.
+Proof. destruct marked, p; reflexivity. Qed.
+Definition posted (root exact tail retire : bool) (scans : list nat) :=
+  let phase := PublishedDependency.accept root true in
+  (PublishedDependency.finish phase (exact && tail && negb retire), scans).
+Theorem observe_between_completions root exact tail retire scans i :
+  posted root exact tail retire (i :: scans) =
+  (fst (posted root exact tail retire scans), i :: scans).
+Proof. reflexivity. Qed.
+Theorem ready_requires_both_and_no_retirement root exact tail retire scans :
+  fst (posted root exact tail retire scans) = PublishedDependency.Ready <->
+    root = true /\ exact = true /\ tail = true /\ retire = false.
+Proof. destruct root, exact, tail, retire; cbn; intuition discriminate. Qed.
+End MarkerChecks.
+Print Assumptions MarkerChecks.abort_keeps_later_scans.
+Print Assumptions MarkerChecks.only_selected_stale.
+Print Assumptions MarkerChecks.once_or_many.
+Print Assumptions MarkerChecks.observe_between_completions.
+Print Assumptions MarkerChecks.ready_requires_both_and_no_retirement.
+Print Assumptions MarkerChecks.changed_cannot_join.
+Print Assumptions MarkerChecks.observation_does_not_spend_grant.

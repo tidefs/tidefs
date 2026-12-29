@@ -154,7 +154,7 @@ fn retaining_rename_promotes_only_the_displaced_inode_on_selection() {
     let edit = replacement(&fs);
     let victim = edit.retain.unwrap();
     let _undo = stage(&mut fs, &edit);
-    let Some(HostedTail::Orphan(key, price)) = fs.hosted_checkpoint_tail().unwrap() else {
+    let Some((key, price)) = fs.hosted_checkpoint_tail().unwrap().and_then(|tail| tail.price(fs.object_keyspace())) else {
         panic!("a fresh singleton retaining replacement must price its pending orphan");
     };
     assert_eq!(key, fs.object_keyspace().orphan_index());

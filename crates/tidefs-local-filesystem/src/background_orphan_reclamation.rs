@@ -4,10 +4,10 @@
 //! Incrementally reclaims orphaned inodes from the persistent orphan index
 //! under per-tick budget control. On each `tick()`, the service scans
 //! the orphan index for inode IDs, stores them in a shared pending-deletions
-//! buffer, and advances the cursor. The owning `LocalFileSystem` drains
-//! the buffer after each scheduler cycle and retires only markers whose
-//! canonical committed inode state is linked or absent. A zero-link inode is
-//! retained until final engine-handle close or mount recovery finalizes it.
+//! buffer, and advances the cursor. The owning filesystem drains these
+//! hints at a guarded commit, not in the middle of a posted marker write.
+//! It retires only markers for linked or absent inodes. A zero-link inode
+//! is retained until final engine-handle close or mount recovery finalizes it.
 //!
 //! ## Orphan recovery model
 //!

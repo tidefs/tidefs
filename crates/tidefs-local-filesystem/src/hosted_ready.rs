@@ -70,7 +70,7 @@ impl FilesystemDatasetEngine {
         let state = &fs.state;
         let buffered = &fs.write_buffers;
         let history = d.old_inodes.get(&id)?;
-        if history.inserted_marker || history.queued_check { return None; }
+        if history.inserted_marker || history.check_marker { return None; }
         let old = history.before.as_ref()?;
         let live = state.inodes.get(&id)?;
         if !state.dirty_inodes.contains(&id) || !state.dirty_content.contains(&id)

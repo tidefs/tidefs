@@ -6830,6 +6830,44 @@ fn snapshot_rollback_rechecks_selected_read_only_policy() {
 }
 
 #[test]
+fn snapshot_replacement_can_cancel_only_its_own_marker_checks() {
+    let root = temp_root("snapshot-rollback-held-marker");
+    let mut fs = LocalFileSystem::open_with_options(&root, options()).unwrap();
+    fs.stop_background_scheduler();
+    fs.create_file("/saved", 0o600).unwrap();
+    fs.sync_all().unwrap();
+    fs.create_snapshot("saved").unwrap();
+    let id = fs.create_file("/held", 0o600).unwrap().inode_id;
+    fs.unlink_child_by_inode(crate::ROOT_INODE_ID, b"held", "/held", true).unwrap();
+    fs.sync_all().unwrap();
+    assert!(fs.orphan_index.lock().unwrap().contains(id.get()));
+    fs.pending_orphan_deletions.lock().unwrap().push(id.get());
+    let before = fs.selected_committed_root_summary().unwrap();
+    inject_next_sync_failure_after_boundary(FilesystemCommitBoundary::TransactionObjectsWritten);
+    let error = fs.rollback_to_snapshot("saved").unwrap_err();
+    assert!(matches!(error, FileSystemError::Store(StoreError::Io { .. })), "{error}");
+    assert_eq!(fs.selected_committed_root_summary().unwrap(), before);
+    assert_eq!(fs.pending_orphan_deletions.lock().unwrap().as_slice(), &[id.get()]);
+    assert!(fs.orphan_index.lock().unwrap().contains(id.get()));
+    assert_eq!(fs.get_inode_by_id(id).unwrap().nlink, 0);
+    assert!(!fs.filesystem.has_marker_checks());
+    // The check of a selected replacement cannot depend on the walker.
+    fs.sync_all().unwrap();
+    assert!(fs.pending_orphan_deletions.lock().unwrap().is_empty());
+    assert!(fs.orphan_index.lock().unwrap().contains(id.get()));
+    fs.rollback_to_snapshot("saved").unwrap();
+    assert!(!fs.inode_id_is_allocated(id));
+    assert!(fs.orphan_index.lock().unwrap().is_empty());
+    fs.close_mounted().unwrap();
+    drop(fs);
+    let cold = LocalFileSystem::open_with_options(&root, options()).unwrap();
+    assert!(cold.stat("/saved").is_ok());
+    assert!(!cold.inode_id_is_allocated(id));
+    drop(cold);
+    cleanup(&root);
+}
+
+#[test]
 fn snapshot_rollback_pre_publish_failure_restores_previous_live_state() {
     let root = temp_root("snapshot-rollback-pre-publish-failure");
     let mut fs = LocalFileSystem::open_with_options(&root, options()).expect("open fs");

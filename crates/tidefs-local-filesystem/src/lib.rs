@@ -1366,6 +1366,8 @@ struct MutationDelta {
     // The victim has left the candidate namespace. Live allocator and
     // writeback state are disposed of only after the cut has joined.
     rename_release: Option<InodeId>,
+    // The scanner cannot alter this group, even after it has been posted.
+    marker_checks: MarkerChecks,
     #[cfg(target_os = "linux")]
     // None for the original group. Some records the issuance floor
     // immediately after a handoff, before any new admissions. It need
@@ -1401,13 +1403,19 @@ struct MutationDelta {
     intent_log_seq_at_begin: u64,
 }
 
+// A replacement checks every marker. Ordinary operations visit just the
+// nominated rows in this group's existing inode history, never a shared
+// vector whose length can change behind the selector.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MarkerChecks { None, Edited, All }
+
 /// One first observation for rollback, projection and successor handoff.
 /// Marker membership and nominations from other turns must survive abort.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct InodeHistory {
     before: Option<InodeRecord>,
     inserted_marker: bool,
-    queued_check: bool,
+    check_marker: bool,
 }
 
 impl InodeHistory {
@@ -1456,7 +1464,45 @@ struct RemovedMetadataBinding {
     extent: Option<tidefs_extent_map::ExtentMap>,
 }
 
+impl FileSystemState {
+    // Only the selected namespace can prove a marker stale. An inode
+    // missing from the resident cache can still be allocated on media.
+    fn check_selected_marker(&self, index: &mut OrphanIndex, id: InodeId) {
+        let stale = match self.inodes.get(&id) {
+            Some(row) => row.nlink != 0,
+            None => !self.known_inode_ids.contains(&id),
+        };
+        if stale { index.remove(id.get()); }
+    }
+}
+
 impl FilesystemDatasetEngine {
+    #[cfg(target_os = "linux")]
+    fn has_marker_checks(&self) -> bool {
+        self.mutation_delta.as_ref().is_some_and(|delta| delta.marker_checks != MarkerChecks::None)
+    }
+
+    // Called with a verified selected root, before discarding its edit
+    // set. A clean refusal never reaches here. No background queue lock.
+    fn install_selected_markers(&self, delta: &MutationDelta) {
+        if delta.rename_orphan.is_none() && delta.marker_checks == MarkerChecks::None { return; }
+        let mut index = self.orphan_index.lock().unwrap();
+        if let Some(id) = delta.rename_orphan { index.insert(id.get()); }
+        match delta.marker_checks {
+            MarkerChecks::None => (),
+            MarkerChecks::Edited => {
+                for (&id, row) in &delta.old_inodes {
+                    if row.check_marker { self.state.check_selected_marker(&mut index, id); }
+                }
+            }
+            MarkerChecks::All => {
+                for id in index.collect_inode_ids() {
+                    self.state.check_selected_marker(&mut index, InodeId::new(id));
+                }
+            }
+        }
+    }
+
     /// A removed inode cannot lend a key or a map to a live reader. The
     /// transaction still needs the exact old runs for selection or undo.
     fn withdraw_bindings(&mut self, id: InodeId) -> Result<()> {
@@ -2664,7 +2710,25 @@ pub struct PoolDatasetOwner {
 #[cfg(target_os = "linux")]
 enum HostedTail {
     Quiet,
-    Orphan(ObjectKey, u64),
+    Orphan { len: u64, stamp: u64 },
+}
+
+#[cfg(target_os = "linux")]
+impl HostedTail {
+    fn price(&self, scope: FilesystemObjectKeyspace) -> Option<(ObjectKey, u64)> {
+        match self {
+            Self::Quiet => None,
+            Self::Orphan { len, .. } => Some((scope.orphan_index(), *len)),
+        }
+    }
+
+    fn current(&self, fs: &FilesystemDatasetEngine) -> bool {
+        let index = fs.orphan_index.lock().unwrap();
+        match self {
+            Self::Quiet => index.is_empty() && !index.has_pending(),
+            Self::Orphan { stamp, .. } => index.log_stamp() == Some(*stamp),
+        }
+    }
 }
 
 // This value is created only after the actual typed Pool readback.
@@ -3051,6 +3115,8 @@ pub struct FilesystemDatasetEngine {
     /// on-disk.  Consumed by [`tick_background_services`] Duty 3 to trigger
     /// repair scheduling and dispatch.
     scrub_corruption_detected: Option<Arc<AtomicBool>>,
+    // Only the background walker appends. Its evidence is advisory and
+    // is never a component of a granted marker write.
     pending_orphan_deletions: Arc<Mutex<Vec<u64>>>,
     #[cfg(target_os = "linux")]
     departing_orphans: Arc<Mutex<BTreeSet<InodeId>>>,
@@ -10942,42 +11008,35 @@ impl PoolDatasetOwner {
         row.inserted_marker |= fs.orphan_index.lock().unwrap().insert(id.get());
     }
 
-    /// Queue retirement of a derivative orphan marker after canonical inode
-    /// and namespace state no longer classify the inode as zero-link.
-    fn queue_orphan_marker_retirement(&mut self, inode_id: InodeId) -> Result<bool> {
-        self.ensure_mutation_allowed("queue orphan-marker retirement")?;
-        let raw_inode_id = inode_id.get();
-        if !self
-            .filesystem
-            .orphan_index
-            .lock()
-            .unwrap()
-            .contains(raw_inode_id)
-        {
-            return Ok(false);
-        }
-
+    // A relink may itself be unlinked before selection. Record the need
+    // to check the selected state, not permission to remove anything.
+    fn nominate_marker_check(&mut self, id: InodeId) -> Result<()> {
         let fs = &mut *self.filesystem;
-        let mut pending = fs.pending_orphan_deletions.lock().unwrap();
-        if pending.contains(&raw_inode_id) { return Ok(false); }
-        let history = fs.mutation_delta.as_mut().and_then(|d| d.old_inodes.get_mut(&inode_id))
-            .ok_or(FileSystemError::CorruptState { reason: "missing marker retirement history" })?;
-        history.queued_check = true;
-        pending.push(raw_inode_id);
-        Ok(true)
+        if !fs.orphan_index.lock().unwrap().contains(id.get()) { return Ok(()); }
+        let Some((scope, row)) = fs.mutation_delta.as_mut().and_then(|d| {
+            Some((&mut d.marker_checks, d.old_inodes.get_mut(&id)?))
+        }) else {
+            self.arm_mutation_reopen_fence();
+            return Err(FileSystemError::CorruptState { reason: "missing marker retirement history" });
+        };
+        if *scope == MarkerChecks::None { *scope = MarkerChecks::Edited; }
+        row.check_marker = true;
+        Ok(())
     }
 
     /// Return the current local orphan/reclaim queue depth snapshot.
     pub fn reclaim_stats(&self) -> ReclaimStats {
+        let fs = &self.filesystem;
+        let orphan_index_entries = fs.orphan_index.lock().unwrap().len();
+        let nominated = fs.mutation_delta.as_ref().map_or(0, |delta| match delta.marker_checks {
+            MarkerChecks::None => 0,
+            MarkerChecks::Edited => delta.old_inodes.values().filter(|row| row.check_marker).count(),
+            MarkerChecks::All => orphan_index_entries,
+        });
         ReclaimStats {
-            orphan_index_entries: self.filesystem.orphan_index.lock().unwrap().len(),
+            orphan_index_entries,
             reclaim_queue_entries: self.filesystem.reclaim_queue.lock().unwrap().len(),
-            pending_orphan_deletions: self
-                .filesystem
-                .pending_orphan_deletions
-                .lock()
-                .unwrap()
-                .len(),
+            pending_orphan_deletions: nominated.saturating_add(fs.pending_orphan_deletions.lock().unwrap().len()),
             total_reclaim_drains: self.filesystem.total_reclaim_drains,
             total_reclaim_entries_drained: self.filesystem.total_reclaim_entries_drained,
         }
@@ -13948,24 +14007,10 @@ impl PoolDatasetOwner {
         self.filesystem.retain_allocator_for_whole_edit();
         self.filesystem.extent_allocator = Arc::new(allocator);
         self.filesystem.dataset_capacity = restored_capacity;
-        // The replacement carries no open-unlinked inodes. Queue marker
-        // checks explicitly rather than waiting for last close or a scheduler
-        // scan. Only commit completion can retire them, and it rechecks the
-        // selected inode state, so a failed rollback cannot clear a live marker.
-        let marker_ids = self
-            .filesystem
-            .orphan_index
-            .lock()
-            .unwrap()
-            .collect_inode_ids();
-        let old_orphan_count = {
-            let mut pending = self.filesystem.pending_orphan_deletions.lock().unwrap();
-            let len = pending.len();
-            pending.extend(marker_ids);
-            len
-        };
+        // Only a selected replacement can make the old markers stale.
+        self.filesystem.mutation_delta.as_mut().expect("begun replacement").marker_checks = MarkerChecks::All;
         self.mark_all_state_dirty();
-        self.commit_state_replacement(previous_state, recorded, old_orphan_count, report)
+        self.commit_state_replacement(previous_state, recorded, report)
     }
 
     #[cfg(feature = "replication-io")]
@@ -14775,7 +14820,7 @@ impl PoolDatasetOwner {
             return Err(err);
         }
         self.update_parent_metadata_timestamps(parent_id, tick);
-        let _ = self.queue_orphan_marker_retirement(inode_id)?;
+        self.nominate_marker_check(inode_id)?;
         self.commit_mutation(updated)
     }
 
@@ -19291,7 +19336,7 @@ impl PoolDatasetOwner {
         // Clearing the inode's previous dirty entries must not hide this
         // deletion from do_commit. Last close has no parent-name mutation.
         self.filesystem.state.dirty_inodes.insert(inode_id);
-        let _ = self.queue_orphan_marker_retirement(inode_id)?;
+        self.nominate_marker_check(inode_id)?;
         Ok(true)
     }
 
@@ -20926,7 +20971,6 @@ impl PoolDatasetOwner {
         &mut self,
         previous_state: FileSystemState,
         recorded: bool,
-        old_orphan_count: usize,
         value: T,
     ) -> Result<T> {
         match self.do_commit_with_purpose(persistence::CheckpointPurpose::SnapshotRollback) {
@@ -20947,7 +20991,6 @@ impl PoolDatasetOwner {
                     self.filesystem.state = previous_state;
                     self.rollback_mutation_delta();
                     self.filesystem.mutation_recorded_commit_group_write = recorded;
-                    self.filesystem.pending_orphan_deletions.lock().unwrap().truncate(old_orphan_count);
                 }
                 Err(err)
             }
@@ -22275,14 +22318,12 @@ impl PoolDatasetOwner {
         replayed_data_inodes: &[InodeId],
     ) -> Result<RootCommitRecord> {
         self.filesystem.staged_checkpoint = None;
-        if let Some(id) = self.filesystem.mutation_delta.as_ref().and_then(|d| d.rename_orphan) {
-            self.filesystem.orphan_index.lock().unwrap().insert(id.get());
-        }
         let fs = &mut *self.filesystem;
         let release = fs.mutation_delta.as_ref().and_then(|d| d.rename_release);
         // A removed directory's stream is needed to rewind a refusal.
         // Only a selected withdrawal may retire it permanently.
         if let Some(delta) = &fs.mutation_delta {
+            fs.install_selected_markers(delta);
             for id in delta.removed_bindings.keys() { fs.state.change_streams.remove(id); }
         }
         self.discard_mutation_delta();
@@ -22460,7 +22501,9 @@ impl PoolDatasetOwner {
         let key = self.object_keyspace().orphan_index();
         if !canonical_reclaim_evidence_enabled(pool)
             || pool.raw_primary_store().filesystem_intent_authority(fs.mounted_dataset_id).is_some()
-            || !fs.pending_orphan_deletions.lock().unwrap().is_empty()
+            // A pre-existing scan gets a guarded drain. A later observation
+            // belongs to the next drain, never to the work already priced.
+            || fs.has_marker_checks() || !fs.pending_orphan_deletions.lock().unwrap().is_empty()
             || !fs.deferred_rewrite_trims.is_empty() || pool.raw_primary_store().contains_key(key)
         { return Ok(None); }
         let index = fs.orphan_index.lock().unwrap();
@@ -22475,7 +22518,10 @@ impl PoolDatasetOwner {
                 Some(id) => index.encoded_log_size_with(id.get()),
             };
             let Some(len) = len.filter(|&len| len <= 4096) else { return Ok(None); };
-            HostedTail::Orphan(key, len as u64)
+            let Some(stamp) = index.log_stamp() else { return Ok(None); };
+            // A proposed rename can add one entry after root selection.
+            if proposed.is_some() && stamp == u64::MAX - 1 { return Ok(None); }
+            HostedTail::Orphan { len: len as u64, stamp }
         };
         drop(index);
         let key = self.object_keyspace().scope(quota_table_object_key());
@@ -22570,12 +22616,8 @@ impl PoolDatasetOwner {
             let evidence = checkpoint_retirement.then_some(&mut self.filesystem.publication_chunk_evidence);
             #[cfg(target_os = "linux")]
             if let Some((turn, tail)) = posting {
-                let after_selection = match tail {
-                    HostedTail::Quiet => None,
-                    HostedTail::Orphan(key, len) => Some((key, len)),
-                };
                 let result = persistence::post_state_with_runtime_at_transaction(
-                    turn, after_selection, &mut self.store, &self.filesystem.state, identity, self.filesystem.root_authentication_key,
+                    turn, tail, &mut self.store, &self.filesystem.state, identity, self.filesystem.root_authentication_key,
                     &self.filesystem.pending_snapshot_root_rewrites, queue.map(Arc::as_ref), evidence,
                     retain_reclaim_evidence, purpose,
                 );
@@ -22658,41 +22700,21 @@ impl PoolDatasetOwner {
         )?;
         self.refresh_selected_space_accounting();
 
-        // Drain derivative markers only after the canonical state is durable.
-        let pending: Vec<u64> = {
-            let mut lock = self.filesystem.pending_orphan_deletions.lock().unwrap();
-            std::mem::take(&mut *lock)
-        };
-
-        let check_erasure_marker = !pending.is_empty()
-            && matches!(self.store.pool().redundancy_policy(), PoolRedundancyPolicy::Erasure { .. });
-        if !pending.is_empty() {
-            let mut idx = self.filesystem.orphan_index.lock().unwrap();
-            for &inode_id_raw in &pending {
-                let inode_id = InodeId::new(inode_id_raw);
-                // A committed nlink==0 inode may still have live VFS handles.
-                // Keep its marker until last close removes the inode. A linked
-                // or absent inode makes the derivative marker stale and safe
-                // to retire.
-                let retain = self
-                    .state
-                    .inodes
-                    .get(&inode_id)
-                    .is_some_and(|record| record.nlink == 0);
-                if !retain {
-                    idx.remove(inode_id_raw);
-                }
+        // A late worker observation cannot cancel an in-flight derivative.
+        // Drain here against selected state, even for an otherwise clean
+        // guarded sync. Never hold the scanner queue across index access.
+        let observed = std::mem::take(&mut *self.filesystem.pending_orphan_deletions.lock().unwrap());
+        let check_erasure_marker = {
+            let mut index = self.filesystem.orphan_index.lock().unwrap();
+            for &id in &observed {
+                self.state.check_selected_marker(&mut index, InodeId::new(id));
             }
-        }
-
-        // Persist orphan index alongside committed state so that
-        // crash recovery can find orphaned inodes on next mount.
-        // Commit pending crash-safe inserts/removes before encoding.
-        self.filesystem
-            .orphan_index
-            .lock()
-            .unwrap()
-            .commit_pending();
+            // Owner checks ran during installation and may have removed
+            // the last marker even if the worker has never run.
+            let changed = index.is_dirty() || !observed.is_empty();
+            index.commit_pending();
+            changed && matches!(self.store.pool().redundancy_policy(), PoolRedundancyPolicy::Erasure { .. })
+        };
         if !self.filesystem.orphan_index.lock().unwrap().is_empty() {
             let encoded = self.filesystem.orphan_index.lock().unwrap().encode_log();
             let pool = self.store.pool_mut();
@@ -23395,6 +23417,7 @@ impl PoolDatasetOwner {
             self.filesystem.mutation_delta = Some(MutationDelta {
                 rename_orphan: None,
                 rename_release: None,
+                marker_checks: MarkerChecks::None,
                 #[cfg(target_os = "linux")]
                 successor_issued: hosted_successor.then_some(self.filesystem.state.generation),
                 old_inodes: BTreeMap::new(),
@@ -23484,12 +23507,6 @@ impl PoolDatasetOwner {
             for (id, history) in delta.old_inodes {
                 if history.inserted_marker {
                     self.filesystem.orphan_index.lock().unwrap().remove(id.get());
-                }
-                if history.queued_check {
-                    // The background walker can append independently. We
-                    // added only if absent; remove only our first occurrence.
-                    let mut pending = self.filesystem.pending_orphan_deletions.lock().unwrap();
-                    if let Some(at) = pending.iter().position(|&n| n == id.get()) { pending.swap_remove(at); }
                 }
                 let state = &mut self.filesystem.state;
                 if let Some(inode) = history.before {
