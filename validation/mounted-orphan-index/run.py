@@ -67,7 +67,14 @@ def write_sync(path, value):
         os.fsync(f.fileno())
 
 
-def run(cli, scratch, expected, fault, once, hold):
+def selection(member):
+    with member.open('rb') as f:
+        choices = [os.pread(f.fileno(), 216, i) for i in (282624, 286720, 290816)]
+    assert len(choices[0]) == 216 and len(set(choices)) == 1, [row[:16].hex() for row in choices]
+    return struct.unpack_from('<QQ', choices[0])
+
+
+def run(cli, scratch, expected, fault, once, hold, damage):
     with tempfile.TemporaryDirectory(prefix='orphan-index.', dir=scratch) as root:
         base = Path(root)
         name = 'orphanqa'
@@ -181,20 +188,25 @@ def run(cli, scratch, expected, fault, once, hold):
             # Do not fork while a writer is open: closing an inherited
             # description can issue an extra FUSE_FLUSH. The sampler was
             # started before opening any mounted file.
-            def status():
+            def status(*, selecting=True):
                 cmd = [cli, 'pool', 'status', name, '--json']
                 row = json.loads(sampler.submit(sp.check_output, cmd, timeout=3, env=env).result(timeout=4))
                 assert row['pid'] == owner.pid and row['host_io']['provider_pid'] == provider.pid
                 service = row['host_io']
-                assert service['selecting'] and service['lanes']['barrier']['held'] == 1, service
+                if selecting:
+                    assert service['selecting'] and service['lanes']['barrier']['held'] == 1, service
                 return service['lanes']
 
+            issued = status(selecting=False)['barrier']
             with futures.ThreadPoolExecutor(2) as clients:
                 waiting = clients.submit(os.fsync, fd)
                 try:
                     limit = time.monotonic() + 8
                     while 'held selected root ' not in report.read_text():
-                        assert not waiting.done() and time.monotonic() < limit and provider.poll() is None
+                        if waiting.done():
+                            raise AssertionError(('missed post-selection read', previous, selection(member),
+                                                  waiting.exception(), issued, status(selecting=False)['barrier']))
+                        assert time.monotonic() < limit and provider.poll() is None
                         time.sleep(.005)
                     before = status()
                     assert clients.submit(os.pread, observer, 65536, 0).result(timeout=4) == data('guard')
@@ -252,14 +264,7 @@ def run(cli, scratch, expected, fault, once, hold):
                 assert before == after, (before, after)
             assert os.pread(held[0], 65536, 0) == data('first')
             if fault is not None:
-                if expected == 'project':
-                    # Wait for the *next* selected generation. An old-root
-                    # read during preparation is never the target.
-                    with member.open('rb') as f:
-                        choices = [os.pread(f.fileno(), 216, i) for i in (282624, 286720, 290816)]
-                    assert len(choices[0]) == 216 and len(set(choices)) == 1
-                    target = ('hold ' if hold else 'once ' if once else 'root ') + str(struct.unpack_from('<Q', choices[0])[0] + 1)
-                else:
+                if expected != 'project':
                     header = struct.pack('<Q', max(before[0]))
                     with member.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
                         offsets = []
@@ -277,6 +282,12 @@ def run(cli, scratch, expected, fault, once, hold):
                 fd = os.open(peer, os.O_RDWR)
                 try:
                     assert os.write(fd, data('fault-selected')) == 65536
+                    if expected == 'project':
+                        # Bind the fault to the actual predecessor at submission,
+                        # after opening/dropping guard pages and issuing WRITE.
+                        previous = selection(member)
+                        mode = damage or ('hold' if hold else 'once' if once else 'root')
+                        target = f'{mode} {previous[0] + 1}'
                     pending = base / 'fault.new'
                     pending.write_text(target)
                     pending.replace(arm)
@@ -300,13 +311,16 @@ def run(cli, scratch, expected, fault, once, hold):
                     except OSError as error:
                         assert not once and hold != 'release' and error.errno == errno.EIO, error
                 log = report.read_text()
-                lines = [line for line in log.splitlines() if line.startswith(f'{target} pread EIO at ')]
+                what = 'changed copy' if damage else 'pread EIO'
+                lines = [line for line in log.splitlines() if line.startswith(f'{target} {what} at ')]
                 assert not arm.exists() and len(lines) == int(not hold), lines
                 if expected == 'project' and not hold:
                     offset, count = lines[0].split()[-2:]
                     assert int(count.split('=')[1]) > 96
                     retry = f'selected frame retry offset={offset} count=96 blocked={int(not once)}'
-                    assert log.count(retry) == 1, log
+                    assert log.count(retry) == int(not damage), log
+                    if damage:
+                        assert hits == 0, 'bad verified frame was retried as a transfer failure'
                     if not once:
                         assert hits == log.count('selected frame retry'), 'fenced sync retried the member'
                     elif peer.read_bytes() != data('fault-selected'):
@@ -319,7 +333,8 @@ def run(cli, scratch, expected, fault, once, hold):
                 assert peer.read_bytes() == data('fault-selected')
                 assert guard.read_bytes() == data('guard') and second.read_bytes() == data('second')
                 export()
-                outcome = ('independent read before ' + hold if hold else
+                outcome = ('EIO on changed ' + damage + ' without retry' if damage else
+                           'independent read before ' + hold if hold else
                            'verified split retry' if once else 'EIO on sync and retry')
                 print(f'read fault: {outcome}, no index rewrite, exact selected data', flush=True)
                 return
@@ -438,7 +453,10 @@ def main():
     parser.add_argument('--fault', type=Path)
     parser.add_argument('--once', action='store_true', help='allow the split retry after one failed root transfer')
     parser.add_argument('--hold', choices=['release', 'loss'], help='stop the real provider on the selected root read')
+    parser.add_argument('--damage', choices=['badroot', 'quota'], help='change returned bytes, not the member')
     args = parser.parse_args()
+    if args.damage and (args.fault is None or args.expected != 'project' or args.once or args.hold):
+        parser.error('--damage requires project and --fault without --once or --hold')
     if args.hold and (args.fault is None or args.expected != 'project' or args.once):
         parser.error('--hold requires project and --fault without --once')
     if args.once and (args.fault is None or args.expected != 'project'):
@@ -449,7 +467,7 @@ def main():
     if args.expected == 'zfs':
         reference(args.scratch)
     else:
-        run(args.cli.resolve(), args.scratch, args.expected, args.fault and args.fault.resolve(), args.once, args.hold)
+        run(args.cli.resolve(), args.scratch, args.expected, args.fault and args.fault.resolve(), args.once, args.hold, args.damage)
     assert not list(Path('/sys/fs/fuse/connections').iterdir())
 
 

@@ -2822,40 +2822,32 @@ impl PoolRuntime {
     }
 
     #[cfg(target_os = "linux")]
-    pub fn release_posted_readback(&self, job: &mut PostedFilesystemCheckpoint) {
-        job.flight.pending.release_readback();
-    }
-
-    #[cfg(target_os = "linux")]
     pub fn abort_posted_filesystem_checkpoint(&mut self, job: &mut PostedFilesystemCheckpoint) {
         self.pending_payload.fence();
         job.flight.abort();
     }
 
     #[cfg(target_os = "linux")]
-    fn require_posted_root(&mut self, job: &mut PostedFilesystemCheckpoint) -> Result<()> {
-        if !self.owns_posted_checkpoint(job)
-            || !self.publisher.idle()
-            || job.flight.generation.checked_add(1) != Some(self.generation())
-            || !self.matches_posted_filesystem(job)
-        {
-            self.abort_posted_filesystem_checkpoint(job);
-            return Err(self.fence_hosted_publication("final filesystem sync lost its selected root"));
-        }
-        Ok(())
+    fn current_posted_root(&self, job: &PostedFilesystemCheckpoint) -> bool {
+        self.owns_posted_checkpoint(job) && self.publisher.idle()
+            && job.flight.generation.checked_add(1) == Some(self.generation())
+            && job.successor.kind == DatasetRootKind::Filesystem && self.matches_posted_filesystem(job)
     }
 
     /// A mirror still verifies both members through its guarded reader.
     /// A posted singleton may not drop a missing pair and read a new one.
     #[cfg(target_os = "linux")]
-    pub fn posted_filesystem_readback<'a>(&self, job: &'a PostedFilesystemCheckpoint,
-        table: ObjectKey) -> Result<Option<[&'a [u8]; 2]>>
+    pub fn with_posted_filesystem_readback<T, E>(&self, job: &mut PostedFilesystemCheckpoint,
+        table: ObjectKey, check: impl FnOnce(Option<[&[u8]; 2]>) -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E>
+    where E: From<PoolRuntimeError> + From<StoreError>
     {
-        if !self.owns_posted_checkpoint(job) || !self.matches_posted_filesystem(job)
-            || job.flight.generation.checked_add(1) != Some(self.generation()) || !self.publisher.idle()
-            || job.successor.kind != DatasetRootKind::Filesystem
-        { return Err(PoolRuntimeError::InvalidFilesystem("lost selected filesystem readback")); }
-        Ok(self.pool.checkpoint_readback(&job.flight.pending, job.successor.object_key, job.successor.digest, table)?)
+        if !self.current_posted_root(job) {
+            job.flight.abort();
+            return Err(PoolRuntimeError::InvalidFilesystem("lost selected filesystem readback").into());
+        }
+        self.pool.with_checkpoint_readback(&mut job.flight.pending, job.successor.object_key,
+            job.successor.digest, table, check).inspect_err(|_| job.flight.abort())
     }
 
     /// The owner has re-read the typed root.
@@ -2864,7 +2856,10 @@ impl PoolRuntime {
     pub fn begin_posted_filesystem_sync<'a>(
         &mut self, job: &'a mut PostedFilesystemCheckpoint,
     ) -> Result<PostedFilesystemSync<'a>> {
-        self.require_posted_root(job)?;
+        if !self.current_posted_root(job) || !job.flight.pending.settled() {
+            self.abort_posted_filesystem_checkpoint(job);
+            return Err(self.fence_hosted_publication("final filesystem sync lost its selected root or readback"));
+        }
         let (selected, queue) = (job.successor, job.queue);
         Ok(PostedFilesystemSync { job, selected, queue, generation: self.generation() })
     }

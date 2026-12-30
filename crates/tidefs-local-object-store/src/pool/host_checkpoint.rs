@@ -187,7 +187,7 @@ enum Phase {
     Inspect { chosen: bool, marker: (u64, u64) },
     Select(usize),
     Handoff(usize),
-    Finished,
+    Finished { birth: u64 },
     Aborted,
 }
 
@@ -212,6 +212,12 @@ pub struct PendingHostCheckpoint {
 }
 
 impl PendingHostCheckpoint {
+    /// Physical selection alone cannot start the filesystem commit tail:
+    /// it may still owe a checked return to the semantic owner.
+    pub fn settled(&self) -> bool {
+        matches!(self.phase, Phase::Finished { .. }) && self.pending.is_none()
+    }
+
     pub fn readiness(&self) -> BorrowedFd<'_> {
         self.pending.as_ref().filter(|pending| !pending.terminal())
             .expect("hosted checkpoint has no in-flight barrier").readiness()
@@ -222,6 +228,7 @@ impl PendingHostCheckpoint {
     pub fn abort(&mut self) {
         self.full = None;
         if self.custody.is_none() {
+            self.phase = Phase::Aborted;
             self.pending.take();
             return;
         }
@@ -237,12 +244,6 @@ impl PendingHostCheckpoint {
             if returned { ticket.release_returned(); }
         }
         self.phase = Phase::Aborted;
-    }
-
-    /// End the loan only after the filesystem has checked the actual
-    /// contents. The authority to spend the sync is separate from this port.
-    pub fn release_readback(&mut self) {
-        if matches!(self.phase, Phase::Finished) { self.pending.take(); }
     }
 
     fn current_turn(&self) -> bool {
@@ -280,9 +281,11 @@ impl PendingHostCheckpoint {
 
     fn finish(&mut self) {
         if !matches!(self.duty, Return::Pairs { .. }) { self.pending.take(); }
+        // Preserve the actual selected receipt, not a position computed
+        // from the end of the append (which can include reclaim rows).
+        self.phase = Phase::Finished { birth: self.raw[0].birth() };
         self.raw.clear();
         self.custody.take().expect("terminal checkpoint custody").release_returned();
-        self.phase = Phase::Finished;
     }
 }
 
@@ -604,7 +607,7 @@ impl Pool {
             job.abort();
             return Err(invalid("hosted canonical checkpoint belongs to a different Pool"));
         }
-        if matches!(job.phase, Phase::Finished | Phase::Aborted) {
+        if matches!(job.phase, Phase::Finished { .. } | Phase::Aborted) {
             return Err(invalid("hosted canonical checkpoint is already terminal"));
         }
         let result = self.advance_host_checkpoint(job);
@@ -795,16 +798,31 @@ impl Pool {
     /// Both pairs are borrowed directly from the service result. The
     /// caller checks the selected semantic reference and table contents
     /// under the same owner, before the terminal port can be released.
-    pub fn checkpoint_readback<'a>(&self, job: &'a PendingHostCheckpoint, root: ObjectKey,
+    pub fn with_checkpoint_readback<T, E: From<StoreError>>(&self, job: &mut PendingHostCheckpoint,
+        root: ObjectKey, digest: [u8; 32], table: ObjectKey,
+        check: impl FnOnce(Option<[&[u8]; 2]>) -> std::result::Result<T, E>) -> std::result::Result<T, E>
+    {
+        let result = self.checkpoint_readback(job, root, digest, table).map_err(E::from).and_then(check);
+        if result.is_err() {
+            job.abort();
+        } else {
+            job.pending.take();
+        }
+        result
+    }
+
+    fn checkpoint_readback<'a>(&self, job: &'a PendingHostCheckpoint, root: ObjectKey,
         digest: [u8; 32], table: ObjectKey) -> Result<Option<[&'a [u8]; 2]>>
     {
-        if job.roster != [0] { return Ok(None); }
         let error = || invalid("posted checkpoint lost its selected dependencies");
+        if !matches!(job.phase, Phase::Finished { .. }) || job.host.lost()
+            || !Arc::ptr_eq(&job.owner, &self.raw_store_mutation_allowed)
+        { return Err(error()); }
+        if job.roster != [0] { return Ok(None); }
         let Return::Pairs { keys, slots, length } = &job.duty else { return Err(error()); };
         let (stamp, end) = job.full.ok_or_else(error)?;
         let store = self.devices[0].store();
-        if !matches!(job.phase, Phase::Finished) || !Arc::ptr_eq(&job.owner, &self.raw_store_mutation_allowed)
-            || !job.host.transactions().holds_stamp(stamp) || self.placement_epoch != job.receipt.epoch
+        if !job.host.transactions().holds_stamp(stamp) || self.placement_epoch != job.receipt.epoch
             || *keys != [root, table] || store.raw_member_next_record() != Some(end[0])
             || self.reserved_placement_receipt_generation_through != job.ceiling
         { return Err(error()); }
@@ -833,8 +851,8 @@ impl Pool {
             return Err(invalid("hosted checkpoint was abandoned"));
         }
         let Some((stamp, end)) = job.full.take() else { return Ok(false); };
-        if !matches!(job.phase, Phase::Finished) || job.pending.is_some()
-            || !Arc::ptr_eq(&job.owner, &self.raw_store_mutation_allowed)
+        let Phase::Finished { birth } = job.phase else { return Err(invalid("unfinished hosted full sync")); };
+        if job.pending.is_some() || job.host.lost() || !Arc::ptr_eq(&job.owner, &self.raw_store_mutation_allowed)
             || !job.host.transactions().holds_stamp(stamp) || self.placement_epoch != job.receipt.epoch
         { return Err(invalid("lost hosted full sync authority")); }
         if !self.has_host_checkpoint_layout(job.roster) || !self.checkpoint_targets(&job.receipt, job.roster)
@@ -854,7 +872,7 @@ impl Pool {
             let at = store.location_of(canonical_root_receipt_key()).ok_or_else(|| invalid("lost selected receipt"))?;
             if !self.raw_store_mutation_allowed.allows_mutation()
                 || self.reserved_placement_receipt_generation_through != job.ceiling
-                || at.sequence.checked_add(1) != Some(end[0]) || !store.selector_covers_final_barrier(at.sequence)
+                || at.sequence != birth || !store.selector_covers_final_barrier(birth)
             { return Err(invalid("changed ceiling or selector after full sync")); }
             return Ok(true);
         }

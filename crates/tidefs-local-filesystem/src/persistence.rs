@@ -710,12 +710,11 @@ impl PostedState {
         let Some((candidate, publication)) = self.candidate.take() else { unreachable!() };
         *queue = crate::reclaim_persistence::selected(&owner.store, keyspace, candidate);
         drop(queue);
-        let verified = (|| {
-            let quota = keyspace.scope(crate::quota::quota_table_object_key());
-            // No owner turn, admission or mutation between verifying these
-            // bytes and installing the old group's edits. Epoch exchange
-            // swaps dirty/undo ledgers, not the live quota table.
-            let returned = owner.store.posted_filesystem_readback(&self.job, quota)?;
+        // No owner turn, admission or mutation between verifying these
+        // bytes and installing the old group's edits. Epoch exchange
+        // swaps dirty/undo ledgers, not the live quota table.
+        let quota = keyspace.scope(crate::quota::quota_table_object_key());
+        let verified = owner.store.with_posted_filesystem_readback(&mut self.job, quota, |returned| {
             let verified = owner.verify_selected_filesystem_root(publication, returned.map(|pair| pair[0]))?;
             let table = if let Some([_, bytes]) = returned {
                 if bytes != owner.filesystem.state.quota_table.encode() {
@@ -724,8 +723,7 @@ impl PostedState {
                 SelectedTable::Verified
             } else { SelectedTable::Mirror };
             Ok((verified, table))
-        })().inspect_err(|_| self.abort(&mut owner.store))?;
-        owner.store.release_posted_readback(&mut self.job);
+        })?;
         Ok(Some(verified))
     }
 }

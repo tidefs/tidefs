@@ -648,10 +648,12 @@ impl ReadLeg {
 #[derive(Debug)]
 #[must_use = "collect or fence the exact operation before reusing a member range"]
 pub struct Pending {
+    // Drop a retained observation before Offer makes its port available.
+    // For an in-flight input the provider holds its own sealed descriptor.
+    image: Option<Image>,
     offer: Offer,
     op: Op,
     length: usize,
-    image: Option<Image>,
     output: Option<File>,
     terminal: bool,
     successful: bool,

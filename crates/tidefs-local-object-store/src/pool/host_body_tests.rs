@@ -1561,3 +1561,46 @@ fn checkpoint_observation_requires_the_original_member_after_either_terminal() {
         assert_eq!(actual.as_slice(), if chosen { root.as_slice() } else { before.as_slice() });
     }
 }
+
+#[test]
+#[ignore = "requires isolated Linux root and a running production tidefs-io provider"]
+fn checkpoint_pairs_own_the_port_until_the_check_and_spend_the_barrier_once() {
+    for reject in [false, true] {
+        let (fixture, mut pool) = Fixture::new();
+        let host = fixture.host(&pool);
+        let table = key(b"settled table");
+        let settled = b"table in the selected graph";
+        let mut prefix = pool.post_host_file_batch(&host, &[], table, 1 << 20,
+            |_| settled.to_vec()).unwrap().unwrap();
+        await_worker(&prefix);
+        assert_eq!(pool.collect_host_body(&mut prefix).unwrap().unwrap().object_key, table);
+        drop(prefix);
+        let root = key(b"selected file root");
+        let commit = b"typed reference in the posted closure";
+        let next = b"canonical successor selecting the file root";
+        let turn = host.transactions().try_checkpoint().unwrap();
+        let entries = [(root, commit.as_slice())];
+        let (mut job, _) = pool.fund_checkpoint(&entries, next.len(), CheckpointBudget::Combined(1 << 20))
+            .unwrap().unwrap().post_host_checkpoint(&turn, CheckpointProtection::Readback { root, table },
+                |_| next.to_vec()).unwrap().unwrap();
+        loop {
+            await_completion(job.readiness());
+            if pool.collect_host_checkpoint(&mut job).unwrap() { break; }
+        }
+        assert!(!job.settled());
+        let accepted: Result<()> = pool.with_checkpoint_readback(&mut job, root, digest32(commit), table, |pair| {
+            assert!(host.reserve(Lane::Barrier).unwrap().is_none());
+            assert_eq!(pair, Some([commit.as_slice(), settled.as_slice()]));
+            if reject { Err(StoreError::InvalidOptions { reason: "different typed root" }) } else { Ok(()) }
+        });
+        assert_eq!(accepted.is_err(), reject);
+        assert_eq!(job.settled(), !reject);
+        assert!(host.reserve(Lane::Barrier).unwrap().is_some());
+        if reject {
+            assert!(pool.try_reuse_hosted_full_sync(&mut job).is_err());
+        } else {
+            assert!(pool.try_reuse_hosted_full_sync(&mut job).unwrap());
+            assert!(!pool.try_reuse_hosted_full_sync(&mut job).unwrap());
+        }
+    }
+}

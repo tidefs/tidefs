@@ -90,12 +90,26 @@ Proof.
   repeat rewrite andb_true_iff in E. repeat rewrite andb_true_iff in Checked.
   intros _. split; [reflexivity|]. split; [reflexivity|]. exists o; intuition.
 Qed.
-Definition redeem (full : option witness) (held : witness) quiet :=
-  (match full with Some t => exact t held && quiet | None => false end, @None witness).
-Theorem no_second_use t held quiet later :
-  fst (redeem (snd (redeem t held quiet)) later true) = false.
+(* The observed birth is not a position inferred from the end of the
+   append. A caller that has not returned the checked pairs cannot spend
+   the full barrier, even on an otherwise unchanged ticket. *)
+Record seal := { cut : witness; birth : nat }.
+Definition redeem (full : option seal) (held : witness) selected consumed quiet :=
+  (match full with
+   | Some s => exact (cut s) held && (birth s =? selected) && consumed && quiet
+   | None => false
+   end, @None seal).
+Theorem use_needs_checked_birth s held selected consumed quiet :
+  fst (redeem (Some s) held selected consumed quiet) = true ->
+  exact (cut s) held = true /\ birth s = selected /\ consumed = true /\ quiet = true.
+Proof.
+  cbn [redeem fst]. repeat rewrite andb_true_iff. rewrite Nat.eqb_eq. intuition.
+Qed.
+Theorem no_second_use t held selected consumed quiet later :
+  fst (redeem (snd (redeem t held selected consumed quiet)) later selected true true) = false.
 Proof. reflexivity. Qed.
 Print Assumptions choice_only_after_observed_prepare.
 Print Assumptions delivery_needs_both_layers.
+Print Assumptions use_needs_checked_birth.
 Print Assumptions no_second_use.
 End MemberReturn.

@@ -45,7 +45,8 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset)
             int match = 0;
             if (!strcmp(mode, "marker")) {
                 match = offset >= 0 && (unsigned long long)offset == expected;
-            } else if (!strcmp(mode, "root") || !strcmp(mode, "once") || !strcmp(mode, "hold")) {
+            } else if (!strcmp(mode, "root") || !strcmp(mode, "once") || !strcmp(mode, "hold") ||
+                       !strcmp(mode, "badroot") || !strcmp(mode, "quota")) {
                 // The selecting barrier also reads the entire append, which
                 // may start with this same record. That comparison runs on
                 // the writer. Only Observe borrows the read-only member.
@@ -54,11 +55,16 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset)
                 if ((flags & O_ACCMODE) != O_RDONLY) return real(fd, buf, count, offset);
                 unsigned char prefix[104], choice[216], next[216];
                 uint64_t generation;
+                int table = !strcmp(mode, "quota");
                 if (real(fd, prefix, sizeof prefix, offset) == sizeof prefix &&
-                    !memcmp(prefix, "VLOSREC1", 8) && !memcmp(prefix + 96, "VFSROOT1", 8)) {
+                    !memcmp(prefix, "VLOSREC1", 8) &&
+                    (table ? !memcmp(prefix + 96, "VQTA01", 6) : !memcmp(prefix + 96, "VFSROOT1", 8))) {
                     if (real(fd, choice, sizeof choice, 282624) != sizeof choice) _exit(82);
                     memcpy(&generation, choice, sizeof generation);
-                    if (le64toh(generation) == expected) {
+                    if (le64toh(generation) != expected) {
+                        dprintf(STDERR_FILENO, "skipped frame %s generation=%llu expected=%llu\n",
+                                mode, (unsigned long long)le64toh(generation), expected);
+                    } else {
                         for (off64_t at = 286720; at <= 290816; at += 4096) {
                             if (real(fd, next, sizeof next, at) != sizeof next || memcmp(next, choice, sizeof next)) _exit(82);
                         }
@@ -67,6 +73,17 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset)
                 }
             } else _exit(82);
             if (match && !unlink(arm)) {
+                if (!strcmp(mode, "badroot") || !strcmp(mode, "quota")) {
+                    // A successful transfer of bad data is not a short read.
+                    // Damage only the copy going into the sealed reply.
+                    if (count <= 96 || real(fd, buf, count, offset) != (ssize_t)count) _exit(82);
+                    ((unsigned char *)buf)[96] ^= 1;
+                    atomic_store(&persistent, 1);
+                    atomic_store(&failed, offset);
+                    dprintf(STDERR_FILENO, "%s %llu changed copy at %lld count=%zu\n",
+                            mode, expected, (long long)offset, count);
+                    return count;
+                }
                 if (!strcmp(mode, "hold")) {
                     const char *release = getenv("TIDEFS_TEST_ORPHAN_RELEASE");
                     if (!release || count <= 96) _exit(82);

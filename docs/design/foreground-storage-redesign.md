@@ -34,6 +34,12 @@ checks the decoded commit and its actual quota table. Keep the port until
 the last borrowed bytes are consumed. A superseding table publication
 still owes its own sync. The original turn and unchanged member frontier
 can spend a verified full barrier once, never after a different turn.
+Keep the observed canonical receipt birth separately from the end of
+the append. The first identifies what the Store selected, the second
+detects subsequent writes. A physical quiet check may require adjacency,
+but it cannot supply the receipt's identity. Borrow both filesystem
+pairs for one check. Success returns their port; failure voids the
+reusable barrier, even when the selector is already durable.
 
 On the existing TIO5 link, `Observe` has request code 9. Barrier's
 lane-local high bit enables it (mask 138); READ's bit still means only
