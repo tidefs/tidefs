@@ -26543,6 +26543,13 @@ errors, verify cross-Pool sharing and recover the exact selected state.
 Include the shared block, maintenance and transform paths where they use
 these grants. Existing manifest, mixed-credit, native and carrier claims
 remain separate.
+For independent placement, cover the shared raw inventory and replay
+contract in both readers. Reserve disjoint record births and space once
+per allocation band. Install completed ranges without rewriting the full
+inventory for each transfer. Check that cold userspace and native import
+and rollover agree after interrupted writes, completion out of order,
+and reuse. This does not take over native serial-span admission, the
+native writer or the separate checkpoint verification work above.
 Start the [shared engine](ARCHITECTURE.md#storage-engine-from-the-operation-down)
 cutover with one bounded range walk for file and volume edits. In
 `tidefs-local-filesystem` and `tidefs-pool-runtime`, resolve pending bytes,
