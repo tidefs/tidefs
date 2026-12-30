@@ -26503,6 +26503,15 @@ source drain rejected creation and recovery found no snapshot
 capacity limits, and cross-dataset credit. Existing carrier,
 allocator, repair and membership claims keep their current owners.
 
+**Taken — snajpagent, ready file groups at explicit sync.**
+On the serial raw singleton, let a mounted sync submit a complete,
+funded file group with its metadata to the same Pool publisher as a
+ready volume. Remove the separate content barrier only when no close
+or other caller needs that independent result. Test competing writes,
+partial failures and exact recovery before and after selection. Compare
+first sync and total time through recovery. No mapped placement, change
+to native replay, file format, manifest indexing or weaker close errors.
+
 **Taken — snajpagent, member verification for a posted checkpoint.**
 Move the ordinary raw singleton's physical checks after prepare and
 selection out of the Pool owner lock for both file and volume sync.
