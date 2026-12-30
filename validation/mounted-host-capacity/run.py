@@ -949,8 +949,8 @@ class Trial:
     def require_tio5(self):
         # The client and provider must match before the first slot, not
         # after an old peer has already attempted the replacement write.
-        contract = b'TIO5' + bytes([0xf1, 40, 48, 8, 16, 178, 6, 1, 10, 6, 2, 66])
-        for index, mask, lane in ((3, ord('4'), 'small assembly only'), (4, 0xe1, 'unfunded returns'), (4, 0xc1, 'first-copy-only Rebalance'), (4, 0x81, 'file-only handoff'), (9, 50, 'pre-WideRead READ'), (12, 8, 'barrier without dependency loans'), (13, 2, 'Scrub'), (15, 6, 'Rebalance'), (13, 134, 'WideRead on Scrub')):
+        contract = b'TIO5' + bytes([0xf1, 40, 48, 8, 16, 178, 6, 1, 138, 6, 2, 66])
+        for index, mask, lane in ((3, ord('4'), 'small assembly only'), (4, 0xe1, 'unfunded returns'), (4, 0xc1, 'first-copy-only Rebalance'), (4, 0x81, 'file-only handoff'), (9, 50, 'pre-WideRead READ'), (12, 10, 'barrier without protected member observation'), (12, 8, 'barrier without dependency loans'), (13, 2, 'Scrub'), (15, 6, 'Rebalance'), (13, 134, 'WideRead on Scrub')):
             obsolete = bytearray(contract)
             obsolete[index] = mask
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
@@ -1107,7 +1107,7 @@ class Trial:
         prior_still_held()
         selecting = self.status('a')
         require(selecting['selecting'] and selecting['installing'] and selecting['lanes']['barrier']['held'] == 1 and
-                self.terminal(selecting, 'barrier') == self.terminal(after_seal, 'barrier') + 1 and
+                self.terminal(selecting, 'barrier') == self.terminal(after_seal, 'barrier') + 2 and
                 selectors(member) == (prepared,) * 3, 'full sync did not cover the same selected witness')
         if self.case == 'same-fsync-loss':
             # Process-visible selector bytes, not a successful durability
@@ -1129,7 +1129,7 @@ class Trial:
         root.complete(8)
         after_root = self.status('a')
         require(not after_root['selecting'] and after_root['installing'] and
-                self.terminal(after_root, 'barrier') == self.terminal(after_seal, 'barrier') + 2 and
+                self.terminal(after_root, 'barrier') == self.terminal(after_seal, 'barrier') + 4 and
                 selectors(member) == (prepared,) * 3, 'root FSYNC did not complete the exact provider selection')
         prior_still_held()
         self.record('sibling-b-durable', choice=prepared.hex(), root_row=b_rows[ROOT_DATASET].hex(),
@@ -1336,7 +1336,7 @@ class Trial:
         root.complete(8)
         done = self.status('a')
         require(not done['selecting'] and selectors(member) == (prepared,) * 3 and
-                self.terminal(done, 'barrier') == self.terminal(closed, 'barrier') + 2,
+                self.terminal(done, 'barrier') == self.terminal(closed, 'barrier') + 4,
                 'atime caused an extra checkpoint or changed the original selection')
         require(self.mounted_times(reader) == second, 'joining the original selection lost visible atime')
         self.sibling_cold_choice = prepared
@@ -1445,11 +1445,10 @@ class Trial:
         self.kill_owner('a')
         current, left, right = selectors(member)
         require(current == left == right, 'unstable cut after mapped sync')
-        # The WRITE owes exactly the outstanding final barrier. A later
-        # SETATTR on this handle may itself force a full publication. Only
-        # count its two barriers after proving both RPCs and the one-step
-        # successor; do not infer a timestamp edit from the terminal count.
-        expected = 1
+        # The WRITE owes the final barrier and its readback. A later
+        # SETATTR may itself force both barriers and their two observations.
+        # Prove both RPCs and the one-step successor before counting it.
+        expected = 2
         events = list(self.fuse_events(start))
         ack = next(i for i, row in enumerate(events) if row[:3] == (b'A', chan, write_id))
         times = [(i, row) for i, row in enumerate(events) if row[0] == b'Q' and row[1] == chan
@@ -1471,11 +1470,11 @@ class Trial:
             require(new_gen == gen + 1 and parent == u64(witness, 8) and
                     u64(current, 0) == u64(witness, 0) + 1 and rows[child] == new_rows[child],
                     'later kernel timestamp sync did not preserve the mapped choice as its parent')
-            expected += 2
+            expected += 4
         elif current != witness:
             same_or_reclaim(member, witness, current)
         require(self.terminal(done, 'barrier') == self.terminal(held, 'barrier') + expected,
-                'wrong number of barriers for mapped WRITE and its verified successor')
+                'wrong number of Barrier operations for mapped WRITE and its verified successor')
         self.sibling_cold_choice = current
         return {'a': ('older:patched', 'younger'), 'c': ()}
 
@@ -1554,14 +1553,14 @@ class Trial:
         while_held(readers[1], protected, (left, right, prepared), selecting=True)
         protected.continue_to_full_sync()
         full = self.status('a')
-        require(self.terminal(full, 'barrier') == self.terminal(closed, 'barrier') + 1,
-                'root full sync is not the second barrier operation')
+        require(self.terminal(full, 'barrier') == self.terminal(closed, 'barrier') + 2,
+                'root full sync did not follow one verified prepare')
         while_held(readers[2], protected, (prepared,) * 3, selecting=True)
         protected.release()
         root.complete(8)
         done = self.status('a')
         require(not done['installing'] and not done['selecting'] and selectors(member) == (prepared,) * 3 and
-                self.terminal(done, 'barrier') == self.terminal(closed, 'barrier') + 2,
+                self.terminal(done, 'barrier') == self.terminal(closed, 'barrier') + 4,
                 'root did not finish its original protected fsync')
         self.sibling_cold_choice = prepared
         self.kill_owner('a')

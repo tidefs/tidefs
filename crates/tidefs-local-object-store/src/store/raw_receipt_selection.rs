@@ -115,7 +115,7 @@ impl WrittenWitness {
         -> Result<crate::host_io::Barrier>
     {
         let old = self.predecessor.hosted_predecessor();
-        let new = self.next.encode(self.predecessor.id);
+        let new = self.hosted_successor();
         let [a, b, witness] = OFFSETS;
         let barrier = if prepare {
             crate::host_io::Barrier::prepare(&[(a, &old), (b, &old), (witness, &old), (at, zero)],
@@ -127,6 +127,9 @@ impl WrittenWitness {
         };
         barrier.map_err(|error| io_error("seal hosted canonical barrier", path, error))
     }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn hosted_successor(&self) -> [u8; LEN] { self.next.encode(self.predecessor.id) }
 
     /// Only after the protected selector barrier confirmed all three copies.
     #[cfg(target_os = "linux")]

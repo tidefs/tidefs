@@ -131,7 +131,7 @@ fn width(lane: Lane, requested: usize) -> usize {
 // bit puts the width outside the old width-only registration space. Lane
 // rights cannot be sent until the actual dispatch table matches, including
 // Scrub replacement writes and independent WRITE_INPUT preparation.
-const OPERATIONS: [Op; 8] = [Op::Prepare, Op::Read, Op::Install, Op::Sync, Op::Window, Op::Assemble, Op::Relocate, Op::WideRead];
+const OPERATIONS: [Op; 9] = [Op::Prepare, Op::Read, Op::Install, Op::Sync, Op::Window, Op::Assemble, Op::Relocate, Op::WideRead, Op::Observe];
 const REGISTRATION: usize = 9 + LANES.len();
 // Standalone first byte, no SCM_RIGHTS, followed by EOF. This extends
 // refusal only; the negotiated contract and all successful replies stay exact.
@@ -149,7 +149,13 @@ fn contract(count: usize) -> io::Result<[u8; REGISTRATION]> {
         (MAX_IMAGE >> 16) as u8, (barrier::LIMIT >> 10) as u8]);
     for lane in LANES {
         for op in OPERATIONS {
-            if lane.allows(op) { bytes[9 + lane as usize] |= 1 << (op as u8 - 1); }
+            if !lane.allows(op) { continue; }
+            // Masks are lane-local. Bit 7 means wide input on READ and
+            // a sealed range vector on Barrier. Neither can run on the other.
+            let flag = if op == Op::Observe { 0x80 } else { 1 << (op as u8 - 1) };
+            let mask = &mut bytes[9 + lane as usize];
+            debug_assert_eq!(*mask & flag, 0);
+            *mask |= flag;
         }
     }
     Ok(bytes)
@@ -779,9 +785,11 @@ fn execute(lane: Lane, socket: BorrowedFd<'_>, sequence: u64) -> io::Result<Term
     }
     let op = OPERATIONS.into_iter().find(|op| *op as u8 == packet[4] && lane.allows(*op))
         .ok_or_else(|| invalid("unrecognized lane operation"))?;
-    let metadata = match (op, length - REQUEST) {
+    let extra = &extra[..length - REQUEST];
+    let metadata = match (op, extra.len()) {
         (Op::Relocate, RELOCATE_METADATA) => Some(extra.try_into().expect("fixed relocation metadata")),
-        (Op::Relocate, _) | (_, 1..) => return Err(invalid("wrong operation packet length")),
+        (Op::Observe, observation::WIRE) => None,
+        (Op::Relocate | Op::Observe, _) | (_, 1..) => return Err(invalid("wrong operation packet length")),
         (_, 0) => None,
     };
     let mut ranges = [(0, 0); 2];
@@ -795,17 +803,23 @@ fn execute(lane: Lane, socket: BorrowedFd<'_>, sequence: u64) -> io::Result<Term
     // No charge for lengths the executor never uses. A lost terminal
     // send still settles the work this worker already attempted.
     let mut work = Work::default();
-    let result = operation_length(lane, op, ranges)
-        .and_then(|_| perform(op, ranges, rights, metadata, &mut reply, &mut work));
-    // Consume every lent descriptor inside perform. Even a failed write
+    let result = operation_length(lane, op, ranges).and_then(|len| {
+        if op == Op::Observe {
+            return observation::execute(rights, extra, len, &mut work).map(Some);
+        }
+        perform(op, ranges, rights, metadata, &mut reply, &mut work).map(|()| None)
+    });
+    // Consume every lent descriptor before replying. Even a failed write
     // is terminal only after the provider can no longer touch those bytes.
-    if let Err(error) = result {
+    let image = result.unwrap_or_else(|error| {
         let errno = error.raw_os_error().unwrap_or(rustix::io::Errno::IO.raw_os_error());
         reply[8..12].copy_from_slice(&errno.to_le_bytes());
         reply[13] = 0;
         reply[16..].fill(0);
-    }
-    let replied = send(socket, &reply, &[], SendFlags::DONTWAIT).is_ok();
+        None
+    });
+    let output = image.as_ref().map(|bytes| bytes.file().as_fd());
+    let replied = send(socket, &reply, output.as_slice(), SendFlags::DONTWAIT).is_ok();
     Ok(Terminal { work, replied })
 }
 
@@ -859,20 +873,13 @@ fn perform(op: Op, ranges: [(u64, usize); 2], rights: [Option<OwnedFd>; 4],
         let output = second.ok_or_else(|| invalid("missing cache reply credit"))?;
         return read_member(&member, output.into(), ranges, work);
     }
-    let flags = fcntl_getfl(&member)?;
     let member_ranges = match op {
         Op::Sync => &ranges[1..],
         Op::Relocate => &ranges[..1], // second row addresses the sealed input, not the member
         _ => &ranges[..],
     };
-    if !(meta.is_file() || meta.file_type().is_block_device())
-        || flags.intersects(OFlags::APPEND | OFlags::PATH | OFlags::DIRECT)
-        || matches!(op, Op::Read | Op::WideRead) && flags.intersects(OFlags::WRONLY | OFlags::RDWR)
-        || !matches!(op, Op::Read | Op::WideRead) && !flags.intersects(OFlags::WRONLY | OFlags::RDWR)
-        // The first Sync row prices the separately sealed plan, not an
-        // address on the member. Barrier validates its own operations.
-        || meta.is_file() && member_ranges.iter().any(|&(offset, n)| offset + n as u64 > meta.len())
-    {
+    validate_member(&member, &meta, matches!(op, Op::Read | Op::WideRead))?;
+    if meta.is_file() && member_ranges.iter().any(|&(offset, n)| offset + n as u64 > meta.len()) {
         return Err(invalid("operation outside member descriptor"));
     }
     match (op, second) {
@@ -921,6 +928,16 @@ fn perform(op: Op, ranges: [(u64, usize); 2], rights: [Option<OwnedFd>; 4],
         (Op::Read | Op::WideRead, Some(output)) => read_member(&member, output.into(), ranges, work),
         _ => Err(invalid("unsupported member operation")),
     }
+}
+
+pub(super) fn validate_member(member: &File, meta: &fs::Metadata, read_only: bool) -> io::Result<()> {
+    let flags = fcntl_getfl(member)?;
+    if !(meta.is_file() || meta.file_type().is_block_device())
+        || flags.intersects(OFlags::APPEND | OFlags::PATH | OFlags::DIRECT)
+        || read_only && flags.intersects(OFlags::WRONLY | OFlags::RDWR)
+        || !read_only && !flags.intersects(OFlags::WRONLY | OFlags::RDWR)
+    { return Err(invalid("operation outside member descriptor")); }
+    Ok(())
 }
 
 fn read_member(member: &File, output: File, ranges: [(u64, usize); 2], work: &mut Work) -> io::Result<()> {
@@ -1156,6 +1173,54 @@ mod admission_tests {
 #[cfg(test)]
 mod routing_tests {
     use super::*;
+
+    #[test]
+    fn protected_observation_owns_one_immutable_reply_and_cannot_lend_write_access() {
+        let (host, mut peers) = endpoints();
+        let peer = peers[Lane::Barrier as usize].take().unwrap();
+        let member = tempfile::NamedTempFile::new().unwrap();
+        member.as_file().write_all_at(b"alpha...beta", 0).unwrap();
+        let reader = File::open(member.path()).unwrap();
+        let request = |member| {
+            let mut rows = MemberReads::new();
+            rows.push((8, 4), false).unwrap();
+            rows.push((0, 5), false).unwrap();
+            rows.post(host.reserve(Lane::Barrier).unwrap().unwrap(), member).unwrap()
+        };
+        let mut first = request(&reader);
+        assert!(execute(Lane::Barrier, peer.as_fd(), 1).unwrap().replied);
+        let Some(Completion::Read(bytes)) = first.poll().unwrap() else { panic!("lost image"); };
+        assert_eq!(&*bytes, b"betaalpha");
+        assert!(bytes.file().write_at(b"!", 0).is_err());
+        first.retain_observation(bytes).unwrap();
+        assert!(host.reserve(Lane::Barrier).unwrap().is_none());
+        assert!(first.continue_barrier().is_err());
+        let mut second = request(member.as_file());
+        assert!(execute(Lane::Barrier, peer.as_fd(), 2).unwrap().replied);
+        assert!(second.poll().is_err() && second.reported_failure() && !host.lost());
+    }
+
+    #[test]
+    fn observation_refuses_missing_writable_or_wrong_length_return() {
+        for fault in 0..3 {
+            let (host, mut peers) = endpoints();
+            let peer = peers[Lane::Barrier as usize].take().unwrap();
+            let mut rows = MemberReads::new();
+            rows.push((0, 9), false).unwrap();
+            let mut pending = rows.post(host.reserve(Lane::Barrier).unwrap().unwrap(), &File::open("/dev/null").unwrap()).unwrap();
+            let mut request = [0; REQUEST + observation::WIRE];
+            drop(receive(peer.as_fd(), &mut request, RecvFlags::DONTWAIT).unwrap());
+            let mut reply = [0; REPLY];
+            reply[..8].copy_from_slice(&request[8..16]);
+            reply[12] = Op::Observe as u8;
+            let output = Image::empty().unwrap();
+            output.set_len(if fault == 2 { 10 } else { 9 }).unwrap();
+            if fault == 2 { Image::seal(&output).unwrap(); }
+            let rights = (fault != 0).then_some(output.as_fd());
+            send(peer.as_fd(), &reply, rights.as_slice(), SendFlags::DONTWAIT).unwrap();
+            assert!(pending.poll().is_err() && host.lost());
+        }
+    }
 
     fn endpoint(account: &Arc<ServiceAccount>) -> (Option<Endpoint>, OwnedFd) {
         let flags = SocketFlags::CLOEXEC | SocketFlags::NONBLOCK;
@@ -1466,6 +1531,12 @@ mod wide_read_tests {
 
     #[test]
     fn larger_assembly_and_wide_read_are_distinct_read_only_grants() {
+        assert_eq!(contract(1).unwrap()[9 + Lane::Barrier as usize], 138);
+        assert!(LANES.iter().all(|&lane| lane.allows(Op::Observe) == (lane == Lane::Barrier)));
+        assert!(operation_length(Lane::Barrier, Op::Observe, [(0, MAX_IMAGE), (0, 0)]).is_ok());
+        for ranges in [[(0, MAX_IMAGE + 1), (0, 0)], [(1, 1), (0, 0)], [(0, 1), (0, 1)]] {
+            assert!(operation_length(Lane::Barrier, Op::Observe, ranges).is_err());
+        }
         assert_eq!(contract(1).unwrap()[9 + Lane::Read as usize], 178);
         assert_eq!(contract(1).unwrap()[9 + Lane::Write as usize], 6);
         assert!(!Lane::WriteInput.allows(Op::Read));

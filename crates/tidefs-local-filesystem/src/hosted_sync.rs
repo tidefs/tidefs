@@ -946,7 +946,10 @@ impl PoolDatasetOwner {
         }
     }
 
-    fn join_hosted_checkpoint(&mut self, flight: Flight, publication: VerifiedFilesystemRoot, accessed: BTreeSet<InodeId>) -> Result<Option<InodeId>> {
+    fn join_hosted_checkpoint(&mut self, flight: Flight,
+        (publication, table): (VerifiedFilesystemRoot, persistence::SelectedTable),
+        accessed: BTreeSet<InodeId>) -> Result<Option<InodeId>>
+    {
         let Flight { mut cut, mut attempt, boundary, pending, reserved, mut job, post_only, markers, .. } = flight;
         let fs = &mut *self.filesystem;
         // Admission uses the same counters while the old permits are in
@@ -991,9 +994,12 @@ impl PoolDatasetOwner {
         let result = self.install_verified_filesystem_root(publication, &attempt.replayed_data_inodes)
             .and_then(|_| {
                 if markers.publication == OrphanPublication::SelectedRows { self.settle_selected_orphans(); }
-                let quota = self.object_keyspace().scope(quota_table_object_key());
-                if !current_filesystem_table(self.store.pool(), quota, &self.filesystem.state.quota_table.encode())?
-                    || self.store.pool().raw_primary_store().filesystem_intent_authority(self.filesystem.mounted_dataset_id).is_some()
+                let current = match table {
+                    persistence::SelectedTable::Verified => true,
+                    persistence::SelectedTable::Mirror => current_filesystem_table(self.store.pool(),
+                        self.object_keyspace().scope(quota_table_object_key()), &self.filesystem.state.quota_table.encode())?,
+                };
+                if !current || self.store.pool().raw_primary_store().filesystem_intent_authority(self.filesystem.mounted_dataset_id).is_some()
                 {
                     return Err(FileSystemError::CorruptState { reason: "unexpected work after protected checkpoint" });
                 }

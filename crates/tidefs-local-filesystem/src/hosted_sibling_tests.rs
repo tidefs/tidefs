@@ -521,7 +521,7 @@ fn run_sibling_cut(case: SiblingCase) {
         assert_eq!((after.mtime_ns, after.ctime_ns), (before.mtime_ns, before.ctime_ns));
         (before, after)
     };
-    for selected in [false, true] {
+    for (step_index, selected) in [false, false, false, true].into_iter().enumerate() {
         await_fd(sync.readiness().unwrap());
         {
             // Deliberately leave A as the resident engine before B joins.
@@ -536,11 +536,11 @@ fn run_sibling_cut(case: SiblingCase) {
         assert_eq!(root.borrow().latest_local_ack_receipt(), b_ack);
         assert!(matches!(child.collect_hosted_close(&mut a_close, true).unwrap(), HostedClosePoll::Busy));
         assert_eq!((activity("write").2, activity("write").3), (0, write.3 + 1));
-        if selected && case == SiblingCase::DamagedQuietTail {
+        if step_index == 2 && case == SiblingCase::DamagedQuietTail {
             // SELECT_FULL has completed on the provider. Damage an actual
             // receipt-backed frame outside B's canonical dependency list.
-            // The Runtime and typed-root joins can still complete; only the
-            // filesystem's late no-write-tail check should fail.
+            // The canonical join still completes. Only the returned
+            // quota pair should prevent the mounted acknowledgement.
             let quota = {
                 let owner = root.borrow();
                 let key = owner.object_keyspace().scope(quota_table_object_key());
@@ -554,8 +554,10 @@ fn run_sibling_cut(case: SiblingCase) {
             file.write_all_at(&[byte[0] ^ 1], quota).unwrap();
             file.sync_data().unwrap();
 
+            assert!(matches!(sync.collect().unwrap(), HostedStep::Pending(())));
+            await_fd(sync.readiness().unwrap());
             assert!(sync.collect().is_err(), "late readback must not acknowledge B");
-            assert_eq!(activity("barrier").3, barriers + 2);
+            assert_eq!(activity("barrier").3, barriers + 4);
             assert!(root.hosted_import_fenced() && child.hosted_import_fenced());
             let selected_b = {
                 let owner = root.borrow();
@@ -599,7 +601,7 @@ fn run_sibling_cut(case: SiblingCase) {
         let step = sync.collect().unwrap();
         assert!(if selected { matches!(step, HostedStep::Complete) } else { matches!(step, HostedStep::Pending(())) });
     }
-    assert_eq!(activity("barrier").3, barriers + 2, "only the original prepare and full selector were collected");
+    assert_eq!(activity("barrier").3, barriers + 4, "prepare, full selector and their two readbacks");
     assert_eq!((activity("write").2, activity("write").3), (0, write.3 + 1));
     let selected_b = {
         let owner = root.borrow();
@@ -888,7 +890,7 @@ fn refuse_then_post(reverse: bool) {
     let HostedStep::Pending(mut sync) = propose().unwrap()
         else { panic!("retry did not post the same dependency set"); };
     assert!(matches!(root.collect_hosted_close(&mut later, true).unwrap(), HostedClosePoll::Busy));
-    for selected in [false, true] {
+    for selected in [false, false, false, true] {
         await_fd(sync.readiness().unwrap());
         let step = sync.collect().unwrap();
         assert!(if selected { matches!(step, HostedStep::Complete) } else { matches!(step, HostedStep::Pending(())) });

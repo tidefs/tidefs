@@ -22257,11 +22257,11 @@ impl PoolDatasetOwner {
         publication: persistence::FilesystemStatePublication,
         replayed_data_inodes: &[InodeId],
     ) -> Result<RootCommitRecord> {
-        let verified = self.verify_selected_filesystem_root(publication)?;
+        let verified = self.verify_selected_filesystem_root(publication, None)?;
         self.install_verified_filesystem_root(verified, replayed_data_inodes)
     }
 
-    fn verify_selected_filesystem_root(&self, publication: persistence::FilesystemStatePublication)
+    fn verify_selected_filesystem_root(&self, publication: persistence::FilesystemStatePublication, observed: Option<&[u8]>)
         -> Result<VerifiedFilesystemRoot>
     {
         check_crash_hook(CrashInjectionPoint::CommitGroupAfterAppendData);
@@ -22272,11 +22272,18 @@ impl PoolDatasetOwner {
         // publication. Re-read the canonical typed root after publication
         // without turning each commit into a scrub of every unchanged
         // content object.
-        let stored_bytes = self.store.load_dataset_root(
-            DatasetId::from_bytes(self.filesystem.mounted_dataset_id),
-            DatasetRootKind::Filesystem,
-        )?;
-        let stored_root = decode_root_commit(&stored_bytes)?;
+        let guarded;
+        let stored_bytes = match observed {
+            Some(verified) => verified,
+            None => {
+                guarded = self.store.load_dataset_root(
+                    DatasetId::from_bytes(self.filesystem.mounted_dataset_id),
+                    DatasetRootKind::Filesystem,
+                )?;
+                &guarded
+            }
+        };
+        let stored_root = decode_root_commit(stored_bytes)?;
         if stored_root != publication.root {
             return Err(FileSystemError::CorruptState {
                 reason: "canonical Pool root selected a different filesystem commit",

@@ -8,6 +8,65 @@ reduce the durability contract or change deployed Pools.
 
 ## Succession design and acceptance
 
+### Return member observations to the publisher
+
+At `ae13a7735a`, a posted file sync and a posted volume flush both
+reacquire the Pool owner after the provider's durable prepare and
+selector writes. `advance_host_checkpoint` reads the span sectors,
+ceiling and receipt under that owner. A filesystem then reads the typed
+root and quota table, and may check the same ceiling again. A slow
+transfer here stops even an unrelated request that needs the owner only
+to capture its read view. Moving the write alone did not remove this wait.
+
+Keep one reserved Barrier port. After the last reused dependency, have
+that port read the current span and receipt ceiling before the Pool can
+issue the selector. After the full selector reply, return a second
+observation: the canonical receipt frame, the requested filesystem
+pairs if any, the ceiling, both span sectors and all three choices.
+Read the controls last. Sending a selection and checking it in one worker
+call would miss damage while its terminal waited to be collected. Do not
+let a worker choose a frame, decode a filesystem, select a root, retry
+publication or authorize a different operation. Use the existing read-only
+member description. The Store checks exact positions, births, frames and
+selectors. The Pool checks receipts, target, ticket and generation. The
+Runtime binds the typed object to the selected dataset; the filesystem
+checks the decoded commit and its actual quota table. Keep the port until
+the last borrowed bytes are consumed. A superseding table publication
+still owes its own sync. The original turn and unchanged member frontier
+can spend a verified full barrier once, never after a different turn.
+
+On the existing TIO5 link, `Observe` has request code 9. Barrier's
+lane-local high bit enables it (mask 138); READ's bit still means only
+WideRead. A successful response must own precisely one immutable image
+of the requested size. No rights are accepted on errno or on other
+operations. The provider fills its own backing directly. The kernel
+releases the claim and input descriptor before the provider replies;
+the import may never map an externally writable result. Losing the
+reply revokes the import. A checked transport errno retires that loan
+but fences the Pool for recovery. The proof in `HostedCheckpointPrepare.v`
+assumes exact ticket identity, custody of the descriptor, and a sound
+frame verifier. It does not certify kernel transfer or device durability.
+
+The cost is two bounded round trips per ordinary posted checkpoint,
+not per object. Each reads at most eleven ranges in one image under the
+existing grant. Keep positioned control reads single-attempt; for a small
+record transfer fault preserve the Store's split header/tail read, never
+retry bad bytes. No change to member format, recovery, strict close,
+mirror handoff or the guarded writer. Admission and maintenance may still
+perform I/O. Upgrade provider and importers together: registration must
+refuse an older executor before lending the first descriptor. A saturated
+provider may delay this Pool's next publication, but must not force a
+second reservation, pin the owner or borrow a foreground slot.
+
+Hold a real post-selection observation and require a disjoint read to
+finish without an early sync reply. Change each control and a filesystem
+pair across the provider boundary. Reject stale or incomplete evidence,
+include provider loss, and check cold contents on both sides of selection.
+Compare the full mounted workload through close, drain and cold import,
+including sync tails, against the parent, stock and OpenZFS. A stalled
+independent read, an incorrect acknowledgement or recovery, or worse
+settled performance rejects the design; component timings cannot pass it.
+
 ### Pass the drained writer to label export
 
 The shared raw mutation gate in `33c4e0a006` checks guarded writes as

@@ -3,13 +3,14 @@
 use super::*;
 use super::transactions::{CheckpointCustody, CheckpointTurn};
 use crate::host_io::{Completion, HostIo, Offer, Pending};
-use crate::store::{io_error, RawHostCheckpoint};
+use crate::store::{io_error, RawHostCheckpoint, ReadbackSlots};
 use std::os::fd::BorrowedFd;
 
 /// The semantic owner specifies what must survive the cut. Only the
 /// physical publisher may resolve that into member order and barriers.
 pub enum CheckpointProtection {
     Selected,
+    Readback { root: ObjectKey, table: ObjectKey },
     MirrorInventory { predecessor: [u8; 32] },
     MirrorHandoff { predecessor: [u8; 32] },
 }
@@ -46,21 +47,33 @@ impl Observation {
         Ok((Self { member, births: Self::positions(pair) }, read))
     }
 
-    fn verify(self, pool: &Pool, host: &HostIo, expected: &[u8], receipt: &PlacementReceipt,
-        image: &[u8]) -> Result<()>
+    /// Both a pre-selection dependency and a post-selection pair are
+    /// owned by the same ticket. Never infer identity from the byte count.
+    fn take<'a>(self, pool: &Pool, host: &HostIo, key: ObjectKey, input: &mut &'a [u8])
+        -> Result<(&'a [u8], PlacementReceipt)>
     {
-        let key = receipt.object_key;
+        let error = || invalid("checkpoint dependency changed during verification");
         let store = pool.devices[self.member].store();
         let (_, bounds, pair, slots) = store.checkpoint_view(host, key, placement_receipt_object_key(key))?;
-        if Self::positions(pair) != self.births || pool.pending_deletions.has_subject(key) {
-            return Err(invalid("checkpoint dependency changed during verification"));
-        }
-        let (_, n) = bounds.hosted_range(pair.0).ok_or_else(|| invalid("checkpoint dependency outside member"))?;
+        if Self::positions(pair) != self.births || pool.pending_deletions.has_subject(key) { return Err(error()); }
+        let (_, n) = bounds.hosted_range(pair.0).ok_or_else(error)?;
+        let (_, m) = bounds.hosted_range(pair.1).ok_or_else(error)?;
+        let (image, rest) = input.split_at_checked(n.checked_add(m).ok_or_else(error)?).ok_or_else(error)?;
         let (bytes, wire, _) = super::host_record::verify_pair(&bounds, pair, n, image, Some((&slots[0], &slots[1])))?;
-        if bytes != expected || &decode_strict_receipt(wire, key)? != receipt {
+        let receipt = decode_strict_receipt(wire, key)?;
+        verify_detached_payload(bytes, &receipt)?;
+        *input = rest;
+        Ok((bytes, receipt))
+    }
+
+    fn verify(self, pool: &Pool, host: &HostIo, expected: &[u8], receipt: &PlacementReceipt,
+        mut image: &[u8]) -> Result<()>
+    {
+        let (bytes, observed) = self.take(pool, host, receipt.object_key, &mut image)?;
+        if !image.is_empty() || bytes != expected || &observed != receipt {
             return Err(invalid("checkpoint dependency differs from its submitted record"));
         }
-        verify_detached_payload(bytes, receipt)
+        Ok(())
     }
 }
 
@@ -159,10 +172,19 @@ struct ReusedDependency {
     receipt: PlacementReceipt,
 }
 
+// These duties are mutually exclusive. In particular a full mirror
+// handoff cannot be replaced by a single selected member's readback.
+enum Return {
+    Plain,
+    Pairs { keys: [ObjectKey; 2], slots: ReadbackSlots, length: usize },
+    Handoff([ObsoletePhysicalPlacement; 2]),
+}
+
 #[derive(Clone, Copy)]
 enum Phase {
     Prepare(usize),
     Recheck(usize, Observation),
+    Inspect { chosen: bool, marker: (u64, u64) },
     Select(usize),
     Handoff(usize),
     Finished,
@@ -181,7 +203,7 @@ pub struct PendingHostCheckpoint {
     roster: &'static [usize],
     ceiling: u64,
     receipt: PlacementReceipt,
-    obsolete: Option<[ObsoletePhysicalPlacement; 2]>,
+    duty: Return,
     reused: Vec<ReusedDependency>,
     fresh: Vec<usize>,
     phase: Phase,
@@ -199,7 +221,10 @@ impl PendingHostCheckpoint {
     /// member hold. A completed flight only loses its reusable sync evidence.
     pub fn abort(&mut self) {
         self.full = None;
-        if self.custody.is_none() { return; }
+        if self.custody.is_none() {
+            self.pending.take();
+            return;
+        }
         // A checked terminal errno retires the exact loan, not the
         // publication debt. A stale turn, local validation error or lost
         // reply still requires disconnect before releasing any resource.
@@ -212,6 +237,12 @@ impl PendingHostCheckpoint {
             if returned { ticket.release_returned(); }
         }
         self.phase = Phase::Aborted;
+    }
+
+    /// End the loan only after the filesystem has checked the actual
+    /// contents. The authority to spend the sync is separate from this port.
+    pub fn release_readback(&mut self) {
+        if matches!(self.phase, Phase::Finished) { self.pending.take(); }
     }
 
     fn current_turn(&self) -> bool {
@@ -233,8 +264,22 @@ impl PendingHostCheckpoint {
             .continue_barrier().map_err(|error| io_error("advance hosted barrier lease", path(), error))
     }
 
+    fn observe_member(&mut self, pool: &Pool, chosen: bool) -> Result<bool> {
+        let offer = self.next_barrier()?;
+        let pairs = match &mut self.duty {
+            Return::Pairs { keys, slots, .. } if chosen => Some((*keys, slots)),
+            _ => None,
+        };
+        let (pending, marker) = pool.devices[0].store().observe_checkpoint(
+            &self.host, &self.raw[0], offer, chosen, pairs,
+        )?;
+        self.pending = Some(pending);
+        self.phase = Phase::Inspect { chosen, marker };
+        Ok(false)
+    }
+
     fn finish(&mut self) {
-        self.pending.take();
+        if !matches!(self.duty, Return::Pairs { .. }) { self.pending.take(); }
         self.raw.clear();
         self.custody.take().expect("terminal checkpoint custody").release_returned();
         self.phase = Phase::Finished;
@@ -309,8 +354,12 @@ impl FundedCheckpoint<'_, '_> {
         };
         pool.require_host(host)?;
         use CheckpointProtection::*;
+        let pairs = match protection {
+            Readback { root, table } => Some([root, table]),
+            _ => None,
+        };
         let (roster, expected_predecessor_digest, handoff): (&'static [usize], _, _) = match protection {
-            Selected => (&[0], None, false),
+            Selected | Readback { .. } => (&[0], None, false),
             MirrorInventory { predecessor } => (&[0, 1], Some(predecessor), false),
             MirrorHandoff { predecessor } => (&[0, 1], Some(predecessor), true),
         };
@@ -380,6 +429,24 @@ impl FundedCheckpoint<'_, '_> {
                 return Err(invalid("hosted canonical dependency repeats a key with different bytes"));
             }
         }
+        let duty = if let Some(rows) = obsolete {
+            Return::Handoff(rows)
+        } else if mirror {
+            Return::Plain
+        } else {
+            let shape = if let Some([root, table]) = pairs {
+                // The table is a previously settled input, not a row of
+                // this append. The typed root, fresh or reused, must be one.
+                if unique.contains_key(&table) { return Ok(None); }
+                let Some(bytes) = unique.get(&root) else { return Ok(None); };
+                Some((bytes.len(), table))
+            } else { None };
+            if !pool.devices[0].store().fits_checkpoint_return(host, shape)? { return Ok(None); }
+            match pairs {
+                Some(keys) => Return::Pairs { keys, slots: Default::default(), length: 0 },
+                None => Return::Plain,
+            }
+        };
         let mut reused = Vec::new();
         let mut absent = Vec::new();
         let mut physical_names = BTreeSet::from([key, placement_receipt_object_key(key)]);
@@ -448,6 +515,9 @@ impl FundedCheckpoint<'_, '_> {
         receipt.payload_digest = bytes.digest();
         let encoded = if mirror { pool.prepare_mirror_checkpoint_receipt(&mut receipt)? }
             else { pool.prepare_single_raw_checkpoint(&mut receipt, Some(predecessor))? };
+        if !mirror && (encoded.len() > crate::store::CHECKPOINT_RECEIPT_LIMIT
+            || wires.iter().any(|wire| wire.len() > crate::store::CHECKPOINT_RECEIPT_LIMIT))
+        { return Err(invalid("checkpoint receipt outside preflighted observation limit")); }
         let rows = absent.iter().zip(&wires).map(|(&(key, bytes), wire)| (key, bytes, wire.as_slice())).collect::<Vec<_>>();
         let mut places = Vec::with_capacity(roster.len());
         for &idx in roster {
@@ -474,7 +544,7 @@ impl FundedCheckpoint<'_, '_> {
         let mut job = PendingHostCheckpoint {
             owner: Arc::clone(&pool.raw_store_mutation_allowed), host: host.clone(), custody: Some(custody),
             pending: None, raw: Vec::with_capacity(roster.len()), roster,
-            ceiling: pool.reserved_placement_receipt_generation_through, receipt, reused, obsolete,
+            ceiling: pool.reserved_placement_receipt_generation_through, receipt, reused, duty,
             fresh: rows.iter().map(|(_, bytes, _)| bytes.len()).collect(),
             phase: Phase::Prepare(0), full: None,
         };
@@ -483,19 +553,19 @@ impl FundedCheckpoint<'_, '_> {
             // label write can sneak into the funded append.
             pool.next_placement_receipt_generation = job.receipt.generation + 1;
             pool.close_joined_rebuild_reader();
-            if let Some(obsolete) = job.obsolete {
+            if let Some(expected) = obsolete {
                 for &(idx, start, prefix, first) in &places {
                     pool.devices[idx].store_mut().fund_host_pending_root_reclaim(start, prefix, first)?;
                 }
                 let staged = pool.persist_pending_obsolete_placements(predecessor, job.receipt.generation)?;
-                if staged.as_slice() != obsolete.as_slice() {
+                if staged.as_slice() != expected.as_slice() {
                     return Err(invalid("hosted mirror handoff lost its exact obsolete lifetimes"));
                 }
             }
             // Hold all gathered images before either provider write.
             for (idx, start, prefix, first) in places {
                 let store = pool.devices[idx].store_mut();
-                let raw = match (prior.take(), job.obsolete) {
+                let raw = match (prior.take(), obsolete) {
                     (Some(prior), None) => store.stage_host_checkpoint_with_prior(start, prefix, first, &rows, &bytes, &encoded, Some(prior))?,
                     (None, Some(obsolete)) => {
                         let generation = job.receipt.generation;
@@ -534,7 +604,7 @@ impl Pool {
             job.abort();
             return Err(invalid("hosted canonical checkpoint belongs to a different Pool"));
         }
-        if !matches!(job.phase, Phase::Prepare(_) | Phase::Recheck(..) | Phase::Select(_) | Phase::Handoff(_)) {
+        if matches!(job.phase, Phase::Finished | Phase::Aborted) {
             return Err(invalid("hosted canonical checkpoint is already terminal"));
         }
         let result = self.advance_host_checkpoint(job);
@@ -556,14 +626,36 @@ impl Pool {
         { return Err(invalid("hosted canonical checkpoint lost its exact Pool turn")); }
         match job.pending.as_mut().ok_or_else(|| invalid("missing hosted canonical completion"))?.poll() {
             Ok(None) => return Ok(false),
-            Ok(Some(Completion::Done)) if !matches!(job.phase, Phase::Recheck(..)) => {}
-            Ok(Some(Completion::Read(image))) => {
-                let Phase::Recheck(row, check) = job.phase else {
-                    return Err(invalid("unsolicited checkpoint dependency"));
-                };
-                let prior = &job.reused[row];
-                check.verify(self, &job.host, &prior.bytes, &prior.receipt, &image)?;
-            }
+            Ok(Some(Completion::Done)) if matches!(job.phase, Phase::Prepare(_) | Phase::Select(_) | Phase::Handoff(_)) => {}
+            Ok(Some(Completion::Read(image))) => match job.phase {
+                Phase::Recheck(row, check) => {
+                    let prior = &job.reused[row];
+                    check.verify(self, &job.host, &prior.bytes, &prior.receipt, &image)?;
+                }
+                Phase::Inspect { chosen, marker } if job.roster == [0] => {
+                    self.ensure_receipt_generation_authority_converged()?;
+                    let (water, receipt, length) = self.devices[0].store().check_checkpoint_return(
+                        &job.host, &job.raw[0], chosen, marker, &image,
+                    )?;
+                    let observed = decode_receipt_generation_high_water(water)?;
+                    if observed.pool_guid != self.pool_guid || observed.reserved_through != job.ceiling {
+                        return Err(invalid("checkpoint returned a different placement ceiling"));
+                    }
+                    if let Some(wire) = receipt {
+                        // The Store already checked exact wire equality
+                        // against the sealed gather. Check meaning as well.
+                        if decode_strict_receipt(wire, job.receipt.object_key)? != job.receipt {
+                            return Err(invalid("selected receipt differs from the issued placement"));
+                        }
+                    }
+                    if let (Return::Pairs { length: n, .. }, true) = (&mut job.duty, chosen) {
+                        *n = length;
+                        job.pending.as_mut().expect("observed member").retain_observation(image)
+                            .map_err(|error| io_error("retain checkpoint pairs", path(), error))?;
+                    } else if length != 0 { return Err(invalid("unrequested checkpoint data")); }
+                }
+                _ => return Err(invalid("unsolicited checkpoint dependency")),
+            },
             Ok(Some(_)) => return Err(invalid("unexpected hosted canonical completion")),
             Err(error) => return Err(io_error("collect hosted canonical barrier", path(), error)),
         }
@@ -591,7 +683,9 @@ impl Pool {
         }
         for (i, (&idx, raw)) in job.roster.iter().zip(&job.raw).enumerate() {
             let posted = !matches!(job.phase, Phase::Prepare(up_to) if i > up_to);
-            self.devices[idx].store().recheck_host_checkpoint(raw, posted)?;
+            let store = self.devices[idx].store();
+            if job.roster == [0] { store.check_host_checkpoint_hold(raw, posted)?; }
+            else { store.recheck_host_checkpoint(raw, posted)?; }
         }
         if let Phase::Prepare(i) = job.phase {
             self.devices[job.roster[i]].store_mut().finish_host_checkpoint_prepare(&mut job.raw[i])?;
@@ -609,11 +703,14 @@ impl Pool {
                 if std::mem::take(&mut self.fail_placement_receipt_verification_once) {
                     return Err(invalid("test fault: placement receipt verification failed"));
                 }
+                if job.roster == [0] { return job.observe_member(self, false); }
                 self.validate_receipt_generation_high_water()?;
                 Some(Phase::Select(0))
             }
             Phase::Select(idx) if idx + 1 < job.raw.len() => Some(Phase::Select(idx + 1)),
-            Phase::Select(_) => None,
+            Phase::Select(_) if job.roster == [0] => return job.observe_member(self, true),
+            Phase::Inspect { chosen: false, .. } => Some(Phase::Select(0)),
+            Phase::Inspect { chosen: true, .. } | Phase::Select(_) => None,
             _ => return Err(invalid("unexpected canonical barrier phase")),
         };
         if let Some(phase) = next {
@@ -629,15 +726,19 @@ impl Pool {
             return Ok(false);
         }
         if job.host.lost() || !job.current_turn() { return Err(invalid("hosted canonical checkpoint lost its checkpoint turn")); }
-        self.validate_receipt_generation_high_water()?;
+        if job.roster != [0] { self.validate_receipt_generation_high_water()?; }
         for (&idx, raw) in job.roster.iter().zip(&job.raw) {
             self.devices[idx].store_mut().finish_host_checkpoint(raw)?;
         }
-        self.verify_placement_receipt_publication(job.roster, &job.receipt)?;
+        if job.roster == [0] {
+            if !self.devices[0].store().installed_host_receipt(&job.raw[0]) {
+                return Err(invalid("checkpoint did not install the verified receipt"));
+            }
+        } else { self.verify_placement_receipt_publication(job.roster, &job.receipt)?; }
         // The existing Store attachment emitter needs the ordinary gate.
         // Unpark only under this exclusive borrow; repark before posting.
         job.owner.finish_host_selection();
-        if let Some(obsolete) = job.obsolete {
+        if let Return::Handoff(obsolete) = job.duty {
             self.cleanup_stale_replicated_copies(job.receipt.object_key, job.roster, &job.receipt);
             self.attach_obsolete_placement_receipt(&obsolete, &job.receipt)?;
             self.health = compute_health(&self.devices);
@@ -654,6 +755,8 @@ impl Pool {
             }
             return Self::post_next_host_handoff(job, 0);
         } else if job.roster.iter().zip(&job.raw).any(|(&idx, raw)| {
+            // Coverage includes the ordinary mutation gate. Check it
+            // only after returning selector custody, under this owner.
             !self.devices[idx].store().selector_covers_final_barrier(raw.birth())
         }) {
             return Err(invalid("hosted canonical selection did not cover its final barrier"));
@@ -689,6 +792,37 @@ impl Pool {
         Ok(true)
     }
 
+    /// Both pairs are borrowed directly from the service result. The
+    /// caller checks the selected semantic reference and table contents
+    /// under the same owner, before the terminal port can be released.
+    pub fn checkpoint_readback<'a>(&self, job: &'a PendingHostCheckpoint, root: ObjectKey,
+        digest: [u8; 32], table: ObjectKey) -> Result<Option<[&'a [u8]; 2]>>
+    {
+        if job.roster != [0] { return Ok(None); }
+        let error = || invalid("posted checkpoint lost its selected dependencies");
+        let Return::Pairs { keys, slots, length } = &job.duty else { return Err(error()); };
+        let (stamp, end) = job.full.ok_or_else(error)?;
+        let store = self.devices[0].store();
+        if !matches!(job.phase, Phase::Finished) || !Arc::ptr_eq(&job.owner, &self.raw_store_mutation_allowed)
+            || !job.host.transactions().holds_stamp(stamp) || self.placement_epoch != job.receipt.epoch
+            || *keys != [root, table] || store.raw_member_next_record() != Some(end[0])
+            || self.reserved_placement_receipt_generation_through != job.ceiling
+        { return Err(error()); }
+        let mut frames = job.pending.as_ref().and_then(Pending::observation)
+            .and_then(|image| image.get(..*length)).ok_or_else(error)?;
+        let mut data = [&[][..]; 2];
+        for (i, &key) in keys.iter().enumerate() {
+            let observation = Observation { member: 0, births: slots[i] };
+            let (payload, receipt) = observation.take(self, &job.host, key, &mut frames)?;
+            if !self.checkpoint_targets(&receipt, job.roster) || receipt.epoch != self.placement_epoch
+                || receipt.generation > job.ceiling || i == 0 && receipt.payload_digest != digest
+            { return Err(error()); }
+            data[i] = payload;
+        }
+        if !frames.is_empty() { return Err(error()); }
+        Ok(Some(data))
+    }
+
     /// Reuse only the full sync performed by this still-held publication.
     /// A mirror owes its two attached rows, not just its selected receipts.
     /// Any later append, dirty queue or additional Store work keeps
@@ -699,7 +833,8 @@ impl Pool {
             return Err(invalid("hosted checkpoint was abandoned"));
         }
         let Some((stamp, end)) = job.full.take() else { return Ok(false); };
-        if !matches!(job.phase, Phase::Finished) || !Arc::ptr_eq(&job.owner, &self.raw_store_mutation_allowed)
+        if !matches!(job.phase, Phase::Finished) || job.pending.is_some()
+            || !Arc::ptr_eq(&job.owner, &self.raw_store_mutation_allowed)
             || !job.host.transactions().holds_stamp(stamp) || self.placement_epoch != job.receipt.epoch
         { return Err(invalid("lost hosted full sync authority")); }
         if !self.has_host_checkpoint_layout(job.roster) || !self.checkpoint_targets(&job.receipt, job.roster)
@@ -710,6 +845,19 @@ impl Pool {
             })
         { return Ok(false); }
         self.ensure_writable("complete hosted full sync")?;
+        if job.roster == [0] {
+            // The final operation on this uninterrupted ticket observed
+            // the member controls *after* the full sync. The original
+            // receipt must still be the sole selector at that frontier.
+            self.ensure_receipt_generation_authority_converged()?;
+            let store = self.devices[0].store();
+            let at = store.location_of(canonical_root_receipt_key()).ok_or_else(|| invalid("lost selected receipt"))?;
+            if !self.raw_store_mutation_allowed.allows_mutation()
+                || self.reserved_placement_receipt_generation_through != job.ceiling
+                || at.sequence.checked_add(1) != Some(end[0]) || !store.selector_covers_final_barrier(at.sequence)
+            { return Err(invalid("changed ceiling or selector after full sync")); }
+            return Ok(true);
+        }
         self.validate_receipt_generation_high_water()?;
         for &idx in job.roster {
             self.devices[idx].store_mut().verify_live_checkpoint_receipt_selector()?;

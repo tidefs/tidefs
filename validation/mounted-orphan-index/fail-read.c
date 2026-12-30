@@ -3,6 +3,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <endian.h>
+#include <fcntl.h>
 #include <stdint.h>
 #include <stdatomic.h>
 #include <string.h>
@@ -44,7 +45,13 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset)
             int match = 0;
             if (!strcmp(mode, "marker")) {
                 match = offset >= 0 && (unsigned long long)offset == expected;
-            } else if (!strcmp(mode, "root") || !strcmp(mode, "once")) {
+            } else if (!strcmp(mode, "root") || !strcmp(mode, "once") || !strcmp(mode, "hold")) {
+                // The selecting barrier also reads the entire append, which
+                // may start with this same record. That comparison runs on
+                // the writer. Only Observe borrows the read-only member.
+                int flags = fcntl(fd, F_GETFL);
+                if (flags < 0) _exit(82);
+                if ((flags & O_ACCMODE) != O_RDONLY) return real(fd, buf, count, offset);
                 unsigned char prefix[104], choice[216], next[216];
                 uint64_t generation;
                 if (real(fd, prefix, sizeof prefix, offset) == sizeof prefix &&
@@ -60,6 +67,17 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset)
                 }
             } else _exit(82);
             if (match && !unlink(arm)) {
+                if (!strcmp(mode, "hold")) {
+                    const char *release = getenv("TIDEFS_TEST_ORPHAN_RELEASE");
+                    if (!release || count <= 96) _exit(82);
+                    dprintf(STDERR_FILENO, "held selected root %llu at %lld count=%zu\n",
+                            expected, (long long)offset, count);
+                    for (int i = 0; i < 2000; i++) {
+                        if (!access(release, F_OK)) return real(fd, buf, count, offset);
+                        usleep(10000);
+                    }
+                    _exit(83);
+                }
                 if (strcmp(mode, "marker")) {
                     atomic_store(&persistent, !strcmp(mode, "root"));
                     atomic_store(&failed, offset);

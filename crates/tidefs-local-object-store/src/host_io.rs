@@ -21,6 +21,8 @@ pub use projection::{ProjectedRead, ReadBacking, ReadProjection, ReadWindow};
 mod capacity;
 mod service;
 mod barrier;
+mod observation;
+pub(crate) use observation::MemberReads;
 pub(crate) use barrier::Barrier;
 pub use service::serve;
 pub(crate) use service::worker_directory;
@@ -73,6 +75,7 @@ enum Op {
     Assemble,
     Relocate,
     WideRead = 8,
+    Observe,
 }
 
 impl Lane {
@@ -87,7 +90,7 @@ impl Lane {
             | (Self::WriteInput, Op::Prepare)
             | (Self::Write | Self::Scrub, Op::Install)
             | (Self::Rebalance, Op::Relocate)
-            | (Self::Barrier, Op::Sync)
+            | (Self::Barrier, Op::Sync | Op::Observe)
             )
     }
 }
@@ -986,7 +989,7 @@ pub(crate) const RELOCATE_METADATA: usize = 224;
 const RELOCATE_PAYLOAD_AT: usize = 96;
 
 fn operation_length(lane: Lane, op: Op, ranges: [(u64, usize); 2]) -> io::Result<usize> {
-    if ranges[0].1 == 0 || matches!(op, Op::Prepare | Op::Assemble) && ranges[0].0 != 0 {
+    if ranges[0].1 == 0 || matches!(op, Op::Prepare | Op::Assemble | Op::Observe) && ranges[0].0 != 0 {
         return Err(invalid("missing primary host I/O range"));
     }
     if lane == Lane::Rebalance && op == Op::Read {
@@ -1012,6 +1015,9 @@ fn operation_length(lane: Lane, op: Op, ranges: [(u64, usize); 2]) -> io::Result
     if op == Op::Assemble {
         if lane != Lane::Read || ranges[1] != (0, 0) { return Err(invalid("invalid sparse READ")); }
         return checked_length(ranges, projection::MAX_ASSEMBLY);
+    }
+    if op == Op::Observe && lane != Lane::Barrier {
+        return Err(invalid("observations require the reserved barrier port"));
     }
     if op != Op::Sync {
         if op != Op::Read && ranges[1] != (0, 0) {
@@ -1129,7 +1135,7 @@ impl Offer {
 
     fn post_packet(mut self, op: Op, member: Option<&File>, ranges: [(u64, usize); 2],
         image: Option<Image>, output: Option<File>, original: Option<&File>,
-        metadata: Option<&[u8; RELOCATE_METADATA]>) -> io::Result<Pending>
+        metadata: Option<&[u8]>) -> io::Result<Pending>
     {
         let length = operation_length(self.lane, op, ranges)?;
         if !self.lane.allows(op) || length == 0 || self.host.lost() {
@@ -1157,6 +1163,10 @@ impl Offer {
             // Never wait for the socket with the revocation fence held.
             let flags = SendFlags::DONTWAIT;
             let result = match (member, buffer, original, metadata) {
+                (Some(member), None, None, Some(meta)) if op == Op::Observe => {
+                    send_slices(slot, &[IoSlice::new(&packet), IoSlice::new(meta)], REQUEST + meta.len(),
+                        &[lock, member.as_fd()], flags)
+                }
                 (Some(member), Some(bytes), None, Some(meta)) if op == Op::Relocate => {
                     send_slices(slot, &[IoSlice::new(&packet), IoSlice::new(meta)], REQUEST + RELOCATE_METADATA,
                         &[lock, member.as_fd(), bytes.as_fd()], flags)
@@ -1202,6 +1212,21 @@ impl Pending {
     /// Only poll's checked wire reply can set terminal and clear posted.
     /// Neither a local verification failure nor a missing reply qualifies.
     pub(crate) fn reported_failure(&self) -> bool { self.terminal && !self.successful && !self.offer.posted }
+    /// Keep a sealed observation on its own port until the semantic
+    /// consumer has checked its pairs. No new request can use that debit.
+    pub(crate) fn retain_observation(&mut self, image: Image) -> io::Result<()> {
+        if self.op != Op::Observe || !self.successful || self.image.is_some() || self.length != image.len() {
+            return Err(invalid("wrong checkpoint observation"));
+        }
+        self.image = Some(image);
+        Ok(())
+    }
+
+    pub(crate) fn observation(&self) -> Option<&[u8]> {
+        if self.op != Op::Observe { return None; }
+        self.image.as_deref()
+    }
+
     pub(crate) fn refused_prefix(&self) -> bool { self.terminal && self.refused_prefix }
 
     /// Return the next sequence on this very same debit for the mirror
@@ -1216,7 +1241,8 @@ impl Pending {
     }
 
     pub(crate) fn continue_barrier(self) -> io::Result<Offer> {
-        if !matches!(self.op, Op::Sync | Op::Read) || self.offer.lane != Lane::Barrier
+        if !matches!(self.op, Op::Sync | Op::Read | Op::Observe) || self.offer.lane != Lane::Barrier
+            || self.op == Op::Observe && self.image.is_some()
             || !self.successful || self.output.is_some() || self.offer.host.lost()
         {
             return Err(invalid("barrier continuation needs its exact successful terminal"));
@@ -1258,19 +1284,20 @@ impl Pending {
     pub fn poll(&mut self) -> io::Result<Option<Completion>> {
         if self.terminal { return Err(invalid("duplicate host collection")); }
         let mut reply = [0; REPLY];
-        match receive(self.readiness(), &mut reply, RecvFlags::DONTWAIT) {
-            Ok([None, None, None, None]) => {}
+        let observed = match receive(self.readiness(), &mut reply, RecvFlags::DONTWAIT) {
+            Ok([fd, None, None, None]) => fd,
             Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => return Ok(None),
             _ => {
                 self.offer.host.disconnect();
                 return Err(invalid("missing terminal host status"));
             }
-        }
+        };
         let errno = i32::from_le_bytes(reply[8..12].try_into().unwrap());
         let preparing = self.op == Op::Prepare && errno == 0;
         let refused = self.op == Op::Sync && errno == rustix::io::Errno::NOSPC.raw_os_error() && reply[14] == 1;
         let short = self.op == Op::Relocate && errno == rustix::io::Errno::IO.raw_os_error() && reply[14] == 1;
         if reply[..8] != self.offer.sequence.to_le_bytes() || errno < 0 || reply[12] != self.op as u8
+            || observed.is_some() != (self.op == Op::Observe && errno == 0)
             || !preparing && (reply[13..16] != [0, u8::from(refused || short), 0] || reply[16..] != [0; REPLY - 16])
         {
             self.offer.host.disconnect();
@@ -1307,6 +1334,11 @@ impl Pending {
                 Completion::Prepared(PreparedInput { image, digest: reply[16..].try_into().unwrap(), nonzero })
             }
             Op::Read | Op::WideRead | Op::Window | Op::Assemble => Completion::Read(Image::open(self.output.take().ok_or_else(|| invalid("lost read output"))?, self.length)?),
+            Op::Observe => {
+                let fd = observed.expect("checked observation reply");
+                let image = Image::open(fd.into(), self.length).inspect_err(|_| self.offer.host.disconnect())?;
+                Completion::Read(image)
+            }
             Op::Install | Op::Relocate | Op::Sync => Completion::Done,
         }))
     }

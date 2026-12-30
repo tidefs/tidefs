@@ -427,7 +427,7 @@ fn detached_file_follower_of_prefix_stays_held_across_later_volume_cut() {
     let paid = pool.raw_member_next_records();
     assert_ne!(before, paid);
     assert_eq!(pool.next_placement_receipt_generation, generation + 2);
-    for joined in [false, true] {
+    for joined in [false, false, false, true] {
         await_completion(checkpoint.readiness());
         assert!(file.waiting_on_selector());
         assert!(!file.drain().unwrap());
@@ -485,7 +485,7 @@ fn canonical_follower_receipts_are_charged_once_and_next_cut_keeps_original_writ
     assert!(pool.post_host_file_batch(&host, &[], key(b"refused second checkpoint follower"), 1 << 20,
         |_| b"not admitted".to_vec()).unwrap().is_none());
     assert_eq!(pool.next_placement_receipt_generation, before + 3);
-    for joined in [false, true] {
+    for joined in [false, false, false, true] {
         await_completion(checkpoint.readiness());
         assert!(pool.collect_host_body(&mut file).unwrap().is_none());
         invisible(&pool, &held);
@@ -498,7 +498,7 @@ fn canonical_follower_receipts_are_charged_once_and_next_cut_keeps_original_writ
         .unwrap().expect("funded raw checkpoint").post_host_checkpoint(&turn, crate::pool::CheckpointProtection::Selected,
             |_| b"root C".to_vec()).unwrap().unwrap();
     assert_eq!(pool.next_placement_receipt_generation, before + 5);
-    for joined in [false, true] {
+    for joined in [false, false, false, true] {
         await_completion(checkpoint.readiness());
         assert!(pool.collect_host_body(&mut file).unwrap().is_none());
         invisible(&pool, &held);
@@ -1008,8 +1008,10 @@ fn explicit_abort_revokes_uncollected_prepare_or_selector_before_releasing_work(
             .unwrap().expect("funded raw checkpoint").post_host_checkpoint(&turn, crate::pool::CheckpointProtection::Selected,
                 |_| root.to_vec()).unwrap().unwrap();
         if selecting {
-            await_completion(job.readiness());
-            assert!(!pool.collect_host_checkpoint(&mut job).unwrap());
+            for _ in 0..2 {
+                await_completion(job.readiness());
+                assert!(!pool.collect_host_checkpoint(&mut job).unwrap());
+            }
             // Wait for the real selector write, but do not adopt the result.
             await_completion(job.readiness());
         }
@@ -1491,10 +1493,11 @@ fn canonical_reuse_must_observe_each_copy_before_first_choice() {
             file.sync_data().unwrap();
         } else {
             assert!(!pool.collect_host_checkpoint(&mut job).unwrap());
-            for i in 1..=count {
+            let remaining = if count == 1 { 3 } else { count };
+            for i in 1..=remaining {
                 assert_eq!(job.readiness().as_raw_fd(), fd);
                 await_completion(job.readiness());
-                assert_eq!(pool.collect_host_checkpoint(&mut job).unwrap(), i == count);
+                assert_eq!(pool.collect_host_checkpoint(&mut job).unwrap(), i == remaining);
             }
         }
         drop((job, turn, read, write, host, pool));
@@ -1503,5 +1506,58 @@ fn canonical_reuse_must_observe_each_copy_before_first_choice() {
         if damage { assert_eq!(selected, prior); }
         else { assert_eq!(selected.0.as_slice(), next); }
         assert_eq!(cold.get_with_current_receipt(IoClass::Data, dep).unwrap().unwrap(), (data.to_vec(), receipt));
+    }
+}
+
+#[test]
+#[ignore = "requires isolated Linux root and a running production tidefs-io provider"]
+fn checkpoint_observation_requires_the_original_member_after_either_terminal() {
+    use crate::store::{RAW_RECEIPT_SELECTOR_OFFSETS, RAW_SPAN_SECTORS};
+    // Change bytes only after prepare or selection *has returned* on
+    // the socket, before the next inspection can be issued. Restore only
+    // the fixture's single byte before independently recovering the root.
+    for (chosen, target) in [(false, 0), (false, 1), (false, 2), (true, 0), (true, 1),
+        (true, 2), (true, 3), (true, 4), (true, 5), (true, 6)]
+    {
+        let (fixture, mut pool) = Fixture::new();
+        let canonical = Pool::canonical_root_key();
+        let before = pool.get_with_current_receipt(IoClass::Metadata, canonical).unwrap().unwrap().0;
+        let host = fixture.host(&pool);
+        let turn = host.transactions().try_checkpoint().unwrap();
+        let root = b"posted root for terminal observation";
+        let (mut job, _) = pool.fund_checkpoint(&[(key(b"new leaf"), b"new data")], root.len(), CheckpointBudget::Combined(1 << 20))
+            .unwrap().unwrap().post_host_checkpoint(&turn, CheckpointProtection::Selected,
+                |_| root.to_vec()).unwrap().unwrap();
+        if chosen {
+            for _ in 0..2 {
+                await_completion(job.readiness());
+                assert!(!pool.collect_host_checkpoint(&mut job).unwrap());
+            }
+        }
+        await_completion(job.readiness());
+        let store = pool.raw_primary_store();
+        let offset = match target {
+            0 | 1 => RAW_SPAN_SECTORS[target],
+            2 => store.location_of(receipt_generation_high_water_key()).unwrap().payload_offset,
+            3..=5 => RAW_RECEIPT_SELECTOR_OFFSETS[target - 3],
+            _ => store.version_locations(canonical_root_receipt_key()).last().unwrap().payload_offset,
+        };
+        let file = fixture.member();
+        let mut saved = [0];
+        file.read_exact_at(&mut saved, offset).unwrap();
+        file.write_all_at(&[saved[0] ^ 1], offset).unwrap();
+        file.sync_data().unwrap();
+        assert!(!pool.collect_host_checkpoint(&mut job).unwrap());
+        assert!(host.reserve(Lane::Barrier).unwrap().is_none());
+        await_completion(job.readiness());
+        assert!(pool.collect_host_checkpoint(&mut job).is_err(), "chosen={chosen} target={target}");
+        assert!(pool.mutation_requires_reopen());
+        assert!(pool.try_reuse_hosted_full_sync(&mut job).is_err());
+        file.write_all_at(&saved, offset).unwrap();
+        file.sync_data().unwrap();
+        drop((file, job, turn, host, pool));
+        let cold = fixture.reopen().unwrap();
+        let actual = cold.get_with_current_receipt(IoClass::Metadata, canonical).unwrap().unwrap().0;
+        assert_eq!(actual.as_slice(), if chosen { root.as_slice() } else { before.as_slice() });
     }
 }

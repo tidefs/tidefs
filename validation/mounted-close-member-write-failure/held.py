@@ -130,7 +130,7 @@ def tio5():
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
         conn.settimeout(3)
         conn.connect('/run/tidefs/host-io/register')
-        conn.sendall(b'TIO5' + bytes([0xf1, 40, 48, 8, 16, 178, 6, 1, 10, 6, 2, 66]))
+        conn.sendall(b'TIO5' + bytes([0xf1, 40, 48, 8, 16, 178, 6, 1, 138, 6, 2, 66]))
         for lane in range(7):
             data, rights, flags, _ = conn.recvmsg(1, socket.CMSG_SPACE(16))
             assert data == bytes([lane]) and not flags & socket.MSG_CTRUNC, (lane, data, flags)

@@ -2,7 +2,7 @@
 //! Funded append in the current raw window. No span selection, selector
 //! repair, sidecar flush or retirement work is part of this grant.
 use super::*;
-use crate::host_io::{Barrier, Image, Offer, Pending};
+use crate::host_io::{Barrier, HostIo, Image, MemberReads, Offer, Pending};
 use std::ops::Range;
 
 /// While the owner holds staging custody, place each existing wire frame
@@ -337,6 +337,117 @@ impl RawHostCheckpoint {
         let pending = self.append.post(barrier, offer, path)?;
         self.exclusion.confirm_send();
         Ok(pending)
+    }
+}
+
+// Only the selected dependencies can live outside the gathered append.
+// Capture their exact positions *and* births at transfer. The frame reader
+// will also check the installed index, key, length, format and integrity.
+pub(crate) type ReadbackSlots = [[(u64, u64); 2]; 2];
+
+pub(crate) const SPAN_COPIES: [u64; 2] = [raw_span::SELECTOR, raw_span::SELECTOR + raw_span::ALIGN];
+const SPAN_BYTES: usize = SPAN_COPIES.len() * raw_span_wire::SELECTOR_LEN;
+const CHOICE_BYTES: usize = raw_receipt_wire::OFFSETS.len() * raw_receipt_wire::LEN;
+
+impl LocalObjectStore {
+    /// Clean pre-staging refusal for an unavailable reader or a semantic
+    /// closure too large for this single retained port. The typed root is
+    /// a dependency of this very append. The table must already be visible.
+    pub(crate) fn fits_checkpoint_return(&self, host: &HostIo,
+        pair: Option<(usize, ObjectKey)>) -> Result<bool>
+    {
+        if self.hosted_read_file.is_none() { return Ok(false); }
+        self.checkpoint_member(host)?;
+        let mut bytes = SPAN_BYTES + CHOICE_BYTES;
+        let mut add = |len| bytes = bytes.saturating_add(Self::checked_record_total_len_u64(len) as usize);
+        add(64);
+        add(CHECKPOINT_RECEIPT_LIMIT as u64);
+        if let Some((root, table)) = pair {
+            let (_, _, (body, wire), _) = self.checkpoint_view(host, table, crate::pool::placement_receipt_object_key(table))?;
+            add(root as u64);
+            add(CHECKPOINT_RECEIPT_LIMIT as u64);
+            add(body.payload_len);
+            add(wire.payload_len);
+        }
+        Ok(bytes <= crate::host_io::MAX_IMAGE)
+    }
+
+    /// Issue only after the actual barrier terminal, never from a cached
+    /// observation of a previous root. No member metadata I/O in this turn.
+    pub(crate) fn observe_checkpoint(&self, host: &HostIo, job: &RawHostCheckpoint, offer: Offer,
+        chosen: bool, pairs: Option<([ObjectKey; 2], &mut ReadbackSlots)>) -> Result<(Pending, (u64, u64))>
+    {
+        let (file, bounds) = self.checkpoint_member(host)?;
+        let marker = self.index_location(&crate::pool_receipt_generation_high_water_key())
+            .filter(|row| row.payload_len == 64).ok_or_else(invalid)?;
+        let mut reads = MemberReads::new();
+        let mut frame = |at| reads.push(bounds.hosted_range(at).ok_or_else(invalid)?, true)
+            .map_err(|error| io_error("frame outside checkpoint return grant", &self.root, error));
+        if let Some((keys, positions)) = pairs {
+            for (key, slots) in keys.into_iter().zip(positions) {
+                for (name, slot) in [key, crate::pool::placement_receipt_object_key(key)].into_iter().zip(slots) {
+                    let at = job.append.puts[..job.append.visible].iter().find(|row| row.next.key == name)
+                        .map(|row| row.next).or_else(|| self.index_location(&name)).ok_or_else(invalid)?;
+                    frame(at)?;
+                    *slot = (at.record_offset, at.sequence);
+                }
+            }
+        }
+        if chosen { frame(job.receipt)?; }
+        frame(marker)?;
+        let mut control = |offset, len| reads.push((offset, len), false)
+            .map_err(|error| io_error("selector outside checkpoint return grant", &self.root, error));
+        for at in SPAN_COPIES { control(at, raw_span_wire::SELECTOR_LEN)?; }
+        if chosen {
+            for at in raw_receipt_wire::OFFSETS { control(at, raw_receipt_wire::LEN)?; }
+        }
+        let pending = reads.post(offer, file).map_err(|error| io_error("post checkpoint observation", &self.root, error))?;
+        Ok((pending, (marker.record_offset, marker.sequence)))
+    }
+
+    /// Peel the fixed controls from the end. Any remaining prefix belongs
+    /// to the semantic owner and must be consumed under the same port.
+    pub(crate) fn check_checkpoint_return<'a>(&self, host: &HostIo, job: &RawHostCheckpoint,
+        chosen: bool, position: (u64, u64), image: &'a [u8]) -> Result<(&'a [u8], Option<&'a [u8]>, usize)>
+    {
+        fn pop<'a>(input: &mut &'a [u8], len: usize) -> Result<&'a [u8]> {
+            let (remaining, bytes) = input.split_at(input.len().checked_sub(len).ok_or_else(invalid)?);
+            *input = remaining;
+            Ok(bytes)
+        }
+        let mut input = image;
+        if chosen {
+            let choice = job.witness.hosted_successor();
+            if !pop(&mut input, CHOICE_BYTES)?.chunks_exact(choice.len()).all(|bytes| bytes == choice) {
+                return Err(StoreError::InvalidOptions { reason: raw_receipt_selection::CHECKPOINT_RECEIPT_SELECTION_CHANGED });
+            }
+        }
+        let span = job.append.span;
+        let expected = span.selector().encode(span.identity());
+        if !pop(&mut input, SPAN_BYTES)?.chunks_exact(expected.len()).all(|bytes| bytes == expected) {
+            return Err(StoreError::InvalidOptions { reason: raw_span::CHECKPOINT_PREDECESSOR_CHANGED });
+        }
+        let (_, bounds) = self.checkpoint_member(host)?;
+        let marker = self.leased_raw_record(crate::pool_receipt_generation_high_water_key()).ok_or_else(invalid)?;
+        let at = marker.location;
+        if at.payload_len != 64 || position != (at.record_offset, at.sequence) { return Err(invalid()); }
+        let (_, len) = bounds.hosted_range(at).ok_or_else(invalid)?;
+        let (ceiling, _) = bounds.verify_hosted_frame(at, pop(&mut input, len)?, Some(&marker))?;
+        let receipt = if chosen {
+            let (_, n) = bounds.hosted_range(job.receipt).ok_or_else(invalid)?;
+            let actual = pop(&mut input, n)?;
+            let start = usize::try_from(job.receipt.record_offset.checked_sub(job.append.start).ok_or_else(invalid)?)
+                .map_err(|_| invalid())?;
+            // Exact wire equality with the sealed production encoding,
+            // including the header bound to this birth, not just its key.
+            if job.append.image.get(start..).and_then(|bytes| bytes.get(..n)) != Some(actual) { return Err(invalid()); }
+            Some(bounds.verify_hosted_frame(job.receipt, actual, None)?.0)
+        } else { None };
+        Ok((ceiling, receipt, input.len()))
+    }
+
+    pub(crate) fn installed_host_receipt(&self, job: &RawHostCheckpoint) -> bool {
+        self.index_location(&job.receipt.key) == Some(job.receipt)
     }
 }
 
@@ -905,6 +1016,11 @@ impl LocalObjectStore {
     }
 
     pub(crate) fn recheck_host_checkpoint(&self, job: &RawHostCheckpoint, posted: bool) -> Result<()> {
+        self.check_host_checkpoint_hold(job, posted)?;
+        job.append.span.verify_settled_selectors(&self.current_file, &self.root)
+    }
+
+    pub(crate) fn check_host_checkpoint_hold(&self, job: &RawHostCheckpoint, posted: bool) -> Result<()> {
         self.recheck_host_append(&job.append, None, job.reclaim.as_ref())?;
         if !self.hosted_checkpoint_hold.as_ref().is_some_and(|hold| Arc::ptr_eq(hold, &job.exclusion))
             || job.exclusion.posted() != posted
@@ -914,7 +1030,7 @@ impl LocalObjectStore {
         {
             return Err(invalid());
         }
-        job.append.span.verify_settled_selectors(&self.current_file, &self.root)
+        Ok(())
     }
 
     fn host_checkpoint_prior_body_current(&self, job: &RawHostCheckpoint) -> bool {

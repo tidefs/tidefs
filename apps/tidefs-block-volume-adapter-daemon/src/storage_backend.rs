@@ -2985,7 +2985,7 @@ mod ublk_io_backend_tests {
         left.flush().unwrap();
         assert_eq!(runtime.lock().unwrap().generation(), initial_generation + 1);
         assert_eq!(installs(), before_install, "the free publisher must carry the graph without an earlier install");
-        assert_eq!(barriers(), first + 2, "the registered provider owes exactly prepare and full selection");
+        assert_eq!(barriers(), first + 4, "one prepare, one full selection and their two readbacks");
         {
             let owner = runtime.lock().unwrap();
             let clean = owner.open_volume("left").unwrap();

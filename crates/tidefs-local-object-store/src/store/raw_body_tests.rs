@@ -389,8 +389,10 @@ fn canonical_append_allows_one_disjoint_write_but_no_detached_selection_before_j
 
         wait_host_ready(checkpoint.readiness());
         if join {
-            assert!(!pool.collect_host_checkpoint(&mut checkpoint).unwrap());
-            wait_host_ready(checkpoint.readiness());
+            for _ in 0..3 {
+                assert!(!pool.collect_host_checkpoint(&mut checkpoint).unwrap());
+                wait_host_ready(checkpoint.readiness());
+            }
             assert!(pool.collect_host_checkpoint(&mut checkpoint).unwrap());
             let store = pool.raw_primary_store_mut();
             assert_eq!((store.current_offset, store.next_sequence), frontier);

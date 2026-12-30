@@ -612,6 +612,7 @@ impl CombinedFilesystemCheckpoint {
         let (update, reclaim) = self.updates(&pending)?;
         use tidefs_pool_runtime::{FilesystemFallback, FilesystemIssue};
         let fallback = if self.coupled_fallback { FilesystemFallback::Coupled } else { FilesystemFallback::Ordinary };
+        let cut = cut.with_table(self.keyspace.scope(crate::quota::quota_table_object_key()));
         let job = match runtime.issue_combined_filesystem_checkpoint(cut, &update, reclaim, &self.entries, fallback)? {
             FilesystemIssue::Selected => {
                 *queue = crate::reclaim_persistence::selected(runtime, self.keyspace, self.candidate);
@@ -660,6 +661,9 @@ pub(crate) struct PostedState {
 }
 
 #[cfg(target_os = "linux")]
+pub(crate) enum SelectedTable { Verified, Mirror }
+
+#[cfg(target_os = "linux")]
 impl PostedState {
     pub(crate) fn readiness(&self) -> std::os::fd::BorrowedFd<'_> {
         self.job.readiness()
@@ -682,7 +686,7 @@ impl PostedState {
 
     pub(crate) fn collect(
         &mut self, owner: &mut crate::PoolDatasetOwner,
-    ) -> Result<Option<crate::VerifiedFilesystemRoot>> {
+    ) -> Result<Option<(crate::VerifiedFilesystemRoot, SelectedTable)>> {
         if owner.object_keyspace().dataset_id() != self.keyspace.dataset_id()
             || owner.filesystem.state.dataset_id() != self.keyspace.dataset_id()
         {
@@ -706,9 +710,22 @@ impl PostedState {
         let Some((candidate, publication)) = self.candidate.take() else { unreachable!() };
         *queue = crate::reclaim_persistence::selected(&owner.store, keyspace, candidate);
         drop(queue);
-        let verified = owner.verify_selected_filesystem_root(publication).inspect_err(|_| {
-            self.abort(&mut owner.store);
-        })?;
+        let verified = (|| {
+            let quota = keyspace.scope(crate::quota::quota_table_object_key());
+            // No owner turn, admission or mutation between verifying these
+            // bytes and installing the old group's edits. Epoch exchange
+            // swaps dirty/undo ledgers, not the live quota table.
+            let returned = owner.store.posted_filesystem_readback(&self.job, quota)?;
+            let verified = owner.verify_selected_filesystem_root(publication, returned.map(|pair| pair[0]))?;
+            let table = if let Some([_, bytes]) = returned {
+                if bytes != owner.filesystem.state.quota_table.encode() {
+                    return Err(FileSystemError::CorruptState { reason: "different quota table after protected checkpoint" });
+                }
+                SelectedTable::Verified
+            } else { SelectedTable::Mirror };
+            Ok((verified, table))
+        })().inspect_err(|_| self.abort(&mut owner.store))?;
+        owner.store.release_posted_readback(&mut self.job);
         Ok(Some(verified))
     }
 }

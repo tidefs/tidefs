@@ -490,7 +490,7 @@ mod raw_framing_window;
 #[cfg(target_os = "linux")]
 mod hosted_read;
 #[cfg(target_os = "linux")]
-pub(crate) use hosted_read::{FrameBounds, HostedPair, HostedReader, HostedWitness};
+pub(crate) use hosted_read::{FrameBounds, HostedPair, HostedReader, HostedWitness, CHECKPOINT_RECEIPT_LIMIT};
 #[cfg(target_os = "linux")]
 mod host_checkpoint;
 #[cfg(target_os = "linux")]
@@ -504,7 +504,7 @@ mod host_repair_tests;
 #[cfg(target_os = "linux")]
 pub(crate) use host_repack::ReservedRawRepack;
 #[cfg(target_os = "linux")]
-pub(crate) use host_checkpoint::{PrefixKey, RawHostCheckpoint, RawHostPrefix};
+pub(crate) use host_checkpoint::{PrefixKey, RawHostCheckpoint, RawHostPrefix, ReadbackSlots};
 mod raw_inventory;
 mod raw_projection;
 mod raw_inventory_wire;
@@ -516,6 +516,8 @@ mod raw_receipt_wire;
 pub(crate) use raw_receipt_wire::{
     LEN as RAW_RECEIPT_SELECTOR_LEN, OFFSETS as RAW_RECEIPT_SELECTOR_OFFSETS,
 };
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use host_checkpoint::SPAN_COPIES as RAW_SPAN_SECTORS;
 mod raw_span;
 mod raw_span_wire;
 mod raw_body;
@@ -15161,7 +15163,7 @@ impl LocalObjectStore {
         })())
     }
 
-    const SMALL_RAW_FRAME_BYTES: usize = 1024;
+    pub(crate) const SMALL_RAW_FRAME_BYTES: usize = 1024;
 
     fn small_raw_frame_len(location: ObjectLocation, data_end: u64) -> Option<usize> {
         let len = Self::checked_record_total_len_u64(location.payload_len);

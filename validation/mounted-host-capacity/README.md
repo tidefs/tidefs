@@ -1,5 +1,11 @@
 # Shared host I/O capacity on two mounted Pools
 
+A posted singleton checkpoint now uses the same reserved Barrier port
+for a read-only observation after each of its two durable operations.
+Count four terminals, not four syncs. A reused dependency still adds its
+own check. The exact TIO5 registration requires Barrier mask `138`;
+reject `10` before any loan, even for an otherwise compatible provider.
+
 This acceptance test targets two risks in mounted `pool import`: each owner
 might silently create a private set of workers, or one stalled close might
 occupy every path to both Pools. The failure cases also check who can safely

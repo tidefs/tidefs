@@ -3,6 +3,7 @@
 """Compare physical orphan-index births and mounted recovery on private media."""
 
 import argparse
+import concurrent.futures as futures
 import errno
 import hashlib
 import json
@@ -66,7 +67,7 @@ def write_sync(path, value):
         os.fsync(f.fileno())
 
 
-def run(cli, scratch, expected, fault, once):
+def run(cli, scratch, expected, fault, once, hold):
     with tempfile.TemporaryDirectory(prefix='orphan-index.', dir=scratch) as root:
         base = Path(root)
         name = 'orphanqa'
@@ -79,6 +80,10 @@ def run(cli, scratch, expected, fault, once):
         env = {k: v for k, v in os.environ.items() if not k.startswith('TIDEFS_') and k != 'LD_PRELOAD'}
         env['TIDEFS_ROOT_AUTHENTICATION_KEY_HEX'] = '43' * 32
         arm = base / 'arm-read'
+        release = base / 'release-read'
+        injected = fault is not None and expected == 'project'
+        report = base / ('provider.log' if injected else 'live.log')
+        provider = None
         owner = None
         held = []
 
@@ -94,7 +99,7 @@ def run(cli, scratch, expected, fault, once):
         def mount(phase, readonly=False):
             nonlocal owner
             flags = ['--read-only'] if readonly else []
-            child_env = env if fault is None or phase != 'live' else dict(
+            child_env = env if injected or fault is None or phase != 'live' else dict(
                 env, LD_PRELOAD=str(fault), TIDEFS_TEST_ORPHAN_ARM=str(arm),
                 TIDEFS_TEST_ORPHAN_MEMBER=str(member))
             with (base / (phase + '.log')).open('wb') as log:
@@ -113,6 +118,9 @@ def run(cli, scratch, expected, fault, once):
                 status = sp.run([cli, 'pool', 'status', name, '--json'], env=env,
                                 stdin=sp.DEVNULL, capture_output=True, timeout=left)
                 if status.returncode == 0:
+                    if provider is not None:
+                        assert provider.poll() is None
+                        assert json.loads(status.stdout)['host_io']['provider_pid'] == provider.pid
                     break
                 refusal = json.loads(status.stdout)
                 if not (status.returncode == 1 and refusal.get('kind') == 'owner_busy'
@@ -152,7 +160,70 @@ def run(cli, scratch, expected, fault, once):
             finally:
                 os.close(fd)
 
+        def start_provider():
+            nonlocal provider
+            # A normal owner deliberately clears the provider environment.
+            # Start only our own isolated provider, before even creating this
+            # Pool, and confirm the foreground registration by SO_PEERCRED.
+            address = Path('/run/tidefs/host-io/register')
+            assert not address.exists() and not address.is_symlink()
+            with report.open('xb') as log:
+                provider = sp.Popen(['tidefs-io'], executable=cli, stdin=sp.DEVNULL, stdout=log, stderr=log,
+                                    env={'LD_PRELOAD': str(fault), 'TIDEFS_TEST_ORPHAN_MEMBER': str(member),
+                                         'TIDEFS_TEST_ORPHAN_ARM': str(arm), 'TIDEFS_TEST_ORPHAN_RELEASE': str(release)})
+            until = time.monotonic() + 10
+            while not address.is_socket():
+                assert provider.poll() is None and time.monotonic() < until
+                time.sleep(.01)
+
+        def held_sync(fd, observer):
+            nonlocal provider
+            # Do not fork while a writer is open: closing an inherited
+            # description can issue an extra FUSE_FLUSH. The sampler was
+            # started before opening any mounted file.
+            def status():
+                cmd = [cli, 'pool', 'status', name, '--json']
+                row = json.loads(sampler.submit(sp.check_output, cmd, timeout=3, env=env).result(timeout=4))
+                assert row['pid'] == owner.pid and row['host_io']['provider_pid'] == provider.pid
+                service = row['host_io']
+                assert service['selecting'] and service['lanes']['barrier']['held'] == 1, service
+                return service['lanes']
+
+            with futures.ThreadPoolExecutor(2) as clients:
+                waiting = clients.submit(os.fsync, fd)
+                try:
+                    limit = time.monotonic() + 8
+                    while 'held selected root ' not in report.read_text():
+                        assert not waiting.done() and time.monotonic() < limit and provider.poll() is None
+                        time.sleep(.005)
+                    before = status()
+                    assert clients.submit(os.pread, observer, 65536, 0).result(timeout=4) == data('guard')
+                    after = status()
+                    assert after['read']['terminal'] > before['read']['terminal'], (before, after)
+                    assert before['barrier'] == after['barrier'] and not waiting.done()
+                    if hold == 'loss':
+                        provider.kill()
+                        assert provider.wait(timeout=5) == -9
+                        provider = None
+                    else:
+                        release.touch(exist_ok=False)
+                    try:
+                        waiting.result(timeout=8)
+                    except OSError as error:
+                        assert hold == 'loss' and error.errno == errno.EIO, error
+                    else:
+                        assert hold == 'release', 'acknowledged without a member observation'
+                finally:
+                    release.touch()
+            assert report.read_text().count('held selected root ') == 1
+
+        sampler = None
         try:
+            if injected:
+                start_provider()
+            if hold:
+                sampler = futures.ProcessPoolExecutor(1)
+                sampler.submit(os.getpid).result(timeout=5)
             ctl('create', name, '--file-devices', '--no-mount', '--devices', member)
             mount('live')
             guard, peer, first, second = [point / p for p in ('guard', 'peer', 'first', 'second')]
@@ -187,7 +258,7 @@ def run(cli, scratch, expected, fault, once):
                     with member.open('rb') as f:
                         choices = [os.pread(f.fileno(), 216, i) for i in (282624, 286720, 290816)]
                     assert len(choices[0]) == 216 and len(set(choices)) == 1
-                    target = ('once ' if once else 'root ') + str(struct.unpack_from('<Q', choices[0])[0] + 1)
+                    target = ('hold ' if hold else 'once ' if once else 'root ') + str(struct.unpack_from('<Q', choices[0])[0] + 1)
                 else:
                     header = struct.pack('<Q', max(before[0]))
                     with member.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
@@ -199,33 +270,39 @@ def run(cli, scratch, expected, fault, once):
                                 offsets.append(pos)
                     assert len(offsets) == 1, offsets
                     target = 'marker ' + str(offsets[0])
+                if hold:
+                    observer = os.open(guard, os.O_RDONLY)
+                    held.append(observer)
+                    os.posix_fadvise(observer, 0, 0, os.POSIX_FADV_DONTNEED)
                 fd = os.open(peer, os.O_RDWR)
                 try:
                     assert os.write(fd, data('fault-selected')) == 65536
                     pending = base / 'fault.new'
                     pending.write_text(target)
                     pending.replace(arm)
-                    if once:
+                    if hold:
+                        held_sync(fd, observer)
+                    elif once:
                         os.fsync(fd)
-                    for attempt in (() if once else (0, 1)):
+                    for attempt in (() if once or hold else (0, 1)):
                         try:
                             os.fsync(fd)
                         except OSError as error:
                             assert error.errno == errno.EIO, error
                             if attempt == 0:
                                 assert not arm.exists(), 'error before the requested read'
-                                hits = (base / 'live.log').read_text().count('selected frame retry')
+                                hits = report.read_text().count('selected frame retry')
                         else:
                             raise AssertionError(f'failed post-selection read acknowledged fsync {attempt}')
                 finally:
                     try:
                         os.close(fd)
                     except OSError as error:
-                        assert not once and error.errno == errno.EIO, error
-                log = (base / 'live.log').read_text()
+                        assert not once and hold != 'release' and error.errno == errno.EIO, error
+                log = report.read_text()
                 lines = [line for line in log.splitlines() if line.startswith(f'{target} pread EIO at ')]
-                assert not arm.exists() and len(lines) == 1, lines
-                if expected == 'project':
+                assert not arm.exists() and len(lines) == int(not hold), lines
+                if expected == 'project' and not hold:
                     offset, count = lines[0].split()[-2:]
                     assert int(count.split('=')[1]) > 96
                     retry = f'selected frame retry offset={offset} count=96 blocked={int(not once)}'
@@ -242,7 +319,8 @@ def run(cli, scratch, expected, fault, once):
                 assert peer.read_bytes() == data('fault-selected')
                 assert guard.read_bytes() == data('guard') and second.read_bytes() == data('second')
                 export()
-                outcome = 'verified split retry' if once else 'EIO on sync and retry'
+                outcome = ('independent read before ' + hold if hold else
+                           'verified split retry' if once else 'EIO on sync and retry')
                 print(f'read fault: {outcome}, no index rewrite, exact selected data', flush=True)
                 return
             second_ino = unlink_open(second)
@@ -284,9 +362,14 @@ def run(cli, scratch, expected, fault, once):
                 print(f'--- {log.name} ---\n{log.read_text()[-5000:]}', flush=True)
             raise
         finally:
+            if sampler is not None:
+                sampler.shutdown()
             if owner is not None:
                 owner.kill()
                 owner.wait(timeout=15)
+            if provider is not None:
+                provider.kill()
+                provider.wait(timeout=5)
             if point.is_mount():
                 detach()
             for fd in held:
@@ -354,7 +437,10 @@ def main():
     parser.add_argument('expected', choices=['rewrite', 'reuse', 'project', 'zfs'])
     parser.add_argument('--fault', type=Path)
     parser.add_argument('--once', action='store_true', help='allow the split retry after one failed root transfer')
+    parser.add_argument('--hold', choices=['release', 'loss'], help='stop the real provider on the selected root read')
     args = parser.parse_args()
+    if args.hold and (args.fault is None or args.expected != 'project' or args.once):
+        parser.error('--hold requires project and --fault without --once')
     if args.once and (args.fault is None or args.expected != 'project'):
         parser.error('--once requires project and --fault')
     assert os.geteuid() == 0 and os.stat('/proc/self/ns/mnt').st_ino != os.stat('/proc/1/ns/mnt').st_ino
@@ -363,7 +449,7 @@ def main():
     if args.expected == 'zfs':
         reference(args.scratch)
     else:
-        run(args.cli.resolve(), args.scratch, args.expected, args.fault and args.fault.resolve(), args.once)
+        run(args.cli.resolve(), args.scratch, args.expected, args.fault and args.fault.resolve(), args.once, args.hold)
     assert not list(Path('/sys/fs/fuse/connections').iterdir())
 
 

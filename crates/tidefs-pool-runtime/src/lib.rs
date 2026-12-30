@@ -2748,7 +2748,7 @@ impl PoolRuntime {
             let queue = plan.next.filesystem_reclaim_indexes.get(&update.dataset_id).copied();
             let offer = RootOffer {
                 closure: plan, len: quote.len, protected: quote.preview, deadline: None,
-                contract: RootContract::File { source },
+                contract: RootContract::File { source, table: cut.table() },
             };
             match self.issue_root(turn, offer)? {
                 RootIssue::Posted(flight) => return Ok(Posted(PostedFilesystemCheckpoint {
@@ -2822,6 +2822,11 @@ impl PoolRuntime {
     }
 
     #[cfg(target_os = "linux")]
+    pub fn release_posted_readback(&self, job: &mut PostedFilesystemCheckpoint) {
+        job.flight.pending.release_readback();
+    }
+
+    #[cfg(target_os = "linux")]
     pub fn abort_posted_filesystem_checkpoint(&mut self, job: &mut PostedFilesystemCheckpoint) {
         self.pending_payload.fence();
         job.flight.abort();
@@ -2838,6 +2843,19 @@ impl PoolRuntime {
             return Err(self.fence_hosted_publication("final filesystem sync lost its selected root"));
         }
         Ok(())
+    }
+
+    /// A mirror still verifies both members through its guarded reader.
+    /// A posted singleton may not drop a missing pair and read a new one.
+    #[cfg(target_os = "linux")]
+    pub fn posted_filesystem_readback<'a>(&self, job: &'a PostedFilesystemCheckpoint,
+        table: ObjectKey) -> Result<Option<[&'a [u8]; 2]>>
+    {
+        if !self.owns_posted_checkpoint(job) || !self.matches_posted_filesystem(job)
+            || job.flight.generation.checked_add(1) != Some(self.generation()) || !self.publisher.idle()
+            || job.successor.kind != DatasetRootKind::Filesystem
+        { return Err(PoolRuntimeError::InvalidFilesystem("lost selected filesystem readback")); }
+        Ok(self.pool.checkpoint_readback(&job.flight.pending, job.successor.object_key, job.successor.digest, table)?)
     }
 
     /// The owner has re-read the typed root.
@@ -19004,7 +19022,7 @@ mod tests {
                 std::thread::yield_now();
             }
             assert!(turn.publication_host().is_none(), "a spent admission ticket cannot start another publication");
-            assert_eq!(host.activity().collect::<Vec<_>>(), activity(0, 2));
+            assert_eq!(host.activity().collect::<Vec<_>>(), activity(0, 4));
         } else {
             assert!(matches!(issued, FilesystemIssue::Selected));
             assert_eq!(host.activity().collect::<Vec<_>>(), activity(1, 0));
@@ -19014,7 +19032,7 @@ mod tests {
         assert_eq!(owner.generation(), generation + 1);
         drop(turn);
         assert!(!host.transactions().checkpoint_active());
-        assert_eq!(host.activity().collect::<Vec<_>>(), activity(0, if saturated { 2 } else { 0 }));
+        assert_eq!(host.activity().collect::<Vec<_>>(), activity(0, if saturated { 4 } else { 0 }));
         host.retire().unwrap();
         let owner = reopen(owner);
         assert_eq!(owner.load_dataset_root(ROOT_DATASET_ID, DatasetRootKind::Filesystem).unwrap(), b"next");

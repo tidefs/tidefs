@@ -39,3 +39,63 @@ Proof. destruct completion; simpl; congruence. Qed.
 Print Assumptions prepare_does_not_ack.
 Print Assumptions selection_requires_exact_stable_prepare.
 Print Assumptions no_reply_before_terminal_selector.
+
+(* The executor lends bytes, not a verdict on this publication. A result
+   is bound to the posted phase as well as the exact Pool turn. A later
+   completion cannot discharge the other obligation. Reading itself never
+   changes the stable root, even if the selecting sync has already won. *)
+Module MemberReturn.
+Inductive point := Prepared | Chosen.
+Record observation := {
+  issued : point; ticket : witness; span_ok : bool; ceiling_ok : bool;
+  copies_ok : bool; canonical_ok : bool; semantic_ok : bool
+}.
+Inductive outcome := Await | Stop | IssueChoice | Deliver.
+Definition accept p t (o : observation) :=
+  if exact t (ticket o) && span_ok o && ceiling_ok o then
+    match p, issued o with
+    | Prepared, Prepared => IssueChoice
+    | Chosen, Chosen =>
+        if copies_ok o && canonical_ok o && semantic_ok o then Deliver else Stop
+    | _, _ => Stop
+    end
+  else Stop.
+Definition join p t barrier (reply : option observation) :=
+  match barrier, reply with
+  | Failed, _ => Stop
+  | Stable, Some o => accept p t o
+  | _, _ => Await
+  end.
+Theorem choice_only_after_observed_prepare p t b reply :
+  join p t b reply = IssueChoice ->
+  b = Stable /\ p = Prepared /\ exists o, reply = Some o /\ issued o = Prepared /\
+    exact t (ticket o) = true /\ span_ok o = true /\ ceiling_ok o = true.
+Proof.
+  destruct b, reply as [o|]; simpl; try discriminate.
+  unfold accept. destruct (exact t (ticket o) && span_ok o && ceiling_ok o) eqn:E; try discriminate.
+  repeat rewrite andb_true_iff in E. destruct p, (issued o) eqn:I; try discriminate.
+  - intros _. split; [reflexivity|]. split; [reflexivity|]. exists o; intuition.
+  - destruct (_ && _ && _); discriminate.
+Qed.
+Theorem delivery_needs_both_layers p t b reply :
+  join p t b reply = Deliver ->
+  b = Stable /\ p = Chosen /\ exists o, reply = Some o /\ issued o = Chosen /\
+    exact t (ticket o) = true /\ span_ok o = true /\ ceiling_ok o = true /\
+    copies_ok o = true /\ canonical_ok o = true /\ semantic_ok o = true.
+Proof.
+  destruct b, reply as [o|]; simpl; try discriminate.
+  unfold accept. destruct (exact t (ticket o) && span_ok o && ceiling_ok o) eqn:E; try discriminate.
+  destruct p, (issued o) eqn:I; try discriminate.
+  destruct (copies_ok o && canonical_ok o && semantic_ok o) eqn:Checked; try discriminate.
+  repeat rewrite andb_true_iff in E. repeat rewrite andb_true_iff in Checked.
+  intros _. split; [reflexivity|]. split; [reflexivity|]. exists o; intuition.
+Qed.
+Definition redeem (full : option witness) (held : witness) quiet :=
+  (match full with Some t => exact t held && quiet | None => false end, @None witness).
+Theorem no_second_use t held quiet later :
+  fst (redeem (snd (redeem t held quiet)) later true) = false.
+Proof. reflexivity. Qed.
+Print Assumptions choice_only_after_observed_prepare.
+Print Assumptions delivery_needs_both_layers.
+Print Assumptions no_second_use.
+End MemberReturn.

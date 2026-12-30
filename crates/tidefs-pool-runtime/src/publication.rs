@@ -14,11 +14,16 @@ use tidefs_local_object_store::{host_io::HostIo, pool::transactions::CheckpointT
 pub struct FilesystemCut<'a> {
     pub(super) turn: &'a CheckpointTurn,
     projected: bool,
+    table: Option<ObjectKey>,
 }
 
 impl<'a> FilesystemCut<'a> {
-    pub fn live(turn: &'a CheckpointTurn) -> Self { Self { turn, projected: false } }
-    pub fn projected(turn: &'a CheckpointTurn) -> Self { Self { turn, projected: true } }
+    pub fn live(turn: &'a CheckpointTurn) -> Self { Self { turn, projected: false, table: None } }
+    pub fn projected(turn: &'a CheckpointTurn) -> Self { Self { turn, projected: true, table: None } }
+    /// A mounted filesystem requires a returned object pair in addition
+    /// to the selected semantic root. The Pool has no table semantics.
+    pub fn with_table(self, table: ObjectKey) -> Self { Self { table: Some(table), ..self } }
+    pub(super) fn table(self) -> Option<ObjectKey> { self.table }
     pub fn post_only(self) -> bool { self.projected || !self.turn.permits_follower() }
     pub fn current(self) -> bool { self.turn.publication_host().is_some() }
     pub fn guarded_current(self) -> bool { !self.post_only() && self.turn.guarded_publication_current() }
@@ -81,7 +86,7 @@ impl Publisher {
 /// a complete inventory can retire the previous mirror through that
 /// inventory instead of handing off both copies.
 pub(super) enum RootContract {
-    File { source: DatasetRootRef },
+    File { source: DatasetRootRef, table: Option<ObjectKey> },
     Volume { own: u64, peers: u64, inventory: bool },
 }
 
@@ -216,7 +221,7 @@ impl PoolRuntime {
             } else { Ok(CheckpointCredit::exclusive(host)) }
         };
         let (grant, inventory) = match contract {
-            RootContract::File { source } => {
+            RootContract::File { source, .. } => {
                 if single.is_some() != self.can_protect_ordinary_root()
                     || self.dataset_root(source.dataset_id) != Some(source)
                     || source.kind != DatasetRootKind::Filesystem
@@ -236,7 +241,12 @@ impl PoolRuntime {
             }
         };
         let protection = if single.is_some() {
-            CheckpointProtection::Selected
+            if let RootContract::File { source, table: Some(table) } = contract {
+                let selected = closure.next.dataset_roots.get(&source.dataset_id)
+                    .filter(|root| root.kind == DatasetRootKind::Filesystem)
+                    .ok_or(PoolRuntimeError::InvalidFilesystem("missing filesystem readback root"))?;
+                CheckpointProtection::Readback { root: selected.object_key, table }
+            } else { CheckpointProtection::Selected }
         } else {
             if self.root.replicated_volume.is_some()
                 || self.external_mutation_deadline.is_some() || !self.pool.has_complete_raw_protection_mirror()

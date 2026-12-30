@@ -353,6 +353,8 @@ impl RawReadLease {
     }
 }
 
+pub(crate) const CHECKPOINT_RECEIPT_LIMIT: usize = 4096;
+
 /// No member descriptor, mutable index or positioning authority.
 pub(crate) struct FrameBounds<P = Arc<PathBuf>> {
     path: P,
@@ -360,23 +362,29 @@ pub(crate) struct FrameBounds<P = Arc<PathBuf>> {
 }
 
 impl LocalObjectStore {
+    pub(super) fn checkpoint_member(&self, host: &crate::host_io::HostIo) -> Result<(&File, FrameBounds<&PathBuf>)> {
+        let invalid = || StoreError::InvalidOptions { reason: "missing checkpoint member evidence" };
+        let data_end = self.raw_member_geometry.ok_or_else(invalid)?.data_end;
+        let file = self.hosted_read_file.as_ref().ok_or_else(invalid)?.loan(host)?;
+        Ok((file, FrameBounds { path: &self.root, data_end }))
+    }
+
     /// A publisher controls the entire cut, so it can borrow the path
     /// during verification. The worker only receives the read-only loan.
     pub(crate) fn checkpoint_view(&self, host: &crate::host_io::HostIo, key: ObjectKey, copy: ObjectKey)
         -> Result<(&File, FrameBounds<&PathBuf>, Pair, [LeasedRawRecord; 2])>
     {
         let invalid = || StoreError::InvalidOptions { reason: "missing checkpoint member evidence" };
-        let data_end = self.raw_member_geometry.ok_or_else(invalid)?.data_end;
+        let (file, bounds) = self.checkpoint_member(host)?;
         let payload = self.leased_raw_record(key).ok_or_else(invalid)?;
         let receipt = self.leased_raw_record(copy).ok_or_else(invalid)?;
         let pair = (payload.location, receipt.location);
         let retired = self.retired_raw_births.read().map_err(|_| invalid())?;
         if self.raw_span_transition_uncertain || self.raw_span.is_none() || !self.replicas.is_empty()
             || pair.0.sequence >= pair.1.sequence || retired.contains(&pair.0.sequence)
-            || retired.contains(&pair.1.sequence) || pair.1.payload_len > 4096
+            || retired.contains(&pair.1.sequence) || pair.1.payload_len > CHECKPOINT_RECEIPT_LIMIT as u64
         { return Err(invalid()); }
-        let file = self.hosted_read_file.as_ref().ok_or_else(invalid)?.loan(host)?;
-        Ok((file, FrameBounds { path: &self.root, data_end }, pair, [payload, receipt]))
+        Ok((file, bounds, pair, [payload, receipt]))
     }
 }
 
