@@ -26543,9 +26543,16 @@ errors, verify cross-Pool sharing and recover the exact selected state.
 Include the shared block, maintenance and transform paths where they use
 these grants. Existing manifest, mixed-credit, native and carrier claims
 remain separate.
-Use the [ready-prefix writeback handoff](design/transaction-writeback.md#seal-the-ready-prefix-without-waiting-for-a-peer)
-for the next slice. Keep a lone writer progressing without waiting for a
-peer. Maintain one ordered Pool publisher and separate host-wide read
+Start the [shared engine](ARCHITECTURE.md#storage-engine-from-the-operation-down)
+cutover with one bounded range walk for file and volume edits. In
+`tidefs-local-filesystem` and `tidefs-pool-runtime`, resolve pending bytes,
+holes and uncovered predecessor slices from one view. Remove duplicate
+overlap walks and the clone-and-edit read of a dirty volume leaf. Check
+partial overwrite, failed reads of required backing, discarded ranges and
+exact bytes before and after sync through FUSE and ublk. Keep the
+[ready-prefix writeback handoff](design/transaction-writeback.md#seal-the-ready-prefix-without-waiting-for-a-peer)
+and a lone writer progressing without waiting for a peer.
+Maintain one ordered Pool publisher and separate host-wide read
 and write lanes. Admit a successor while the sealed group
 runs, without waiting for media, compute, or credit under the owner or
 on the dispatcher. Test ordinary same-mount progress and exact recovery.
