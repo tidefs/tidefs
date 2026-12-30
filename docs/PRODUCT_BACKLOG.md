@@ -26503,6 +26503,15 @@ source drain rejected creation and recovery found no snapshot
 capacity limits, and cross-dataset credit. Existing carrier,
 allocator, repair and membership claims keep their current owners.
 
+**Taken — snajpagent, member verification for a posted checkpoint.**
+Move the ordinary raw singleton's physical checks after prepare and
+selection out of the Pool owner lock for both file and volume sync.
+Use the same reserved host service and retain the exact receipt, span,
+ceiling and ticket checks through acknowledgement. Check held reads,
+changed witnesses, provider loss and recovery on the foreground branch.
+Leave guarded publication, mirror handoff, native replay and the on-disk
+format unchanged.
+
 **Taken — snajpagent, terminal handoff in the shared raw write gate.**
 On the foreground integration branch, draining the mounted writer also
 prevents it from writing the final clean-export record on a complete
