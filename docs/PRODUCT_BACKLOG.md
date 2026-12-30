@@ -27074,9 +27074,13 @@ checks Pool and node bounds after base reservations. It keeps retiring
 workers charged until the exact join. Actual shared grant admission,
 demand thresholds and the two-Pool Linux trial remain open.
 
-**Open — shared memory pool and owner cache.** Coordinate with current
-cache delivery owners. Test physical page sharing, byte accounting,
-verified owner retention, and terminal custody across Pool processes.
+**Taken — snajpagent, shared memory pool and owner cache.** Bind the
+Pool transaction buffer, `tidefs-cache-core` governor and host execution
+grants to the node allowance. Charge retained indexes, immutable images
+and pinned revisions through the last user. Check accounting, refusal,
+physical page sharing, verification and terminal custody across Pool
+processes, including a stalled writer. Keep configured host cache slots,
+independent dataset limits and the read bypass on cache refusal.
 
 **Open — direct I/O integration.** Test aligned mixed buffered, direct,
 and mapped I/O against the same transactional view. Preserve carrier
