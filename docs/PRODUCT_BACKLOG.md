@@ -1156,6 +1156,13 @@ New functionality waits for the [performance gate](TEST_SIGNAL_POLICY.md#perform
 on the path it extends. No second stack, parallel format or standalone
 framework is a deliverable.
 
+**Taken — snajpagent, storage engine design in `docs/ARCHITECTURE.md`.**
+Specify the shared path from filesystem and volume operations to media
+and back through recovery, including paged indexes, backreferences,
+execution lanes, cluster fencing and memory under pressure. Require
+bounded small-machine operation and competitive full workloads, not a
+second stack. Design only; no change to other implementation claims.
+
 #### First changes on the existing local paths
 
 For admission and publication, start with [one shared checkpoint decision](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#share-the-checkpoint-decision-before-changing-the-format)
@@ -26503,14 +26510,9 @@ source drain rejected creation and recovery found no snapshot
 capacity limits, and cross-dataset credit. Existing carrier,
 allocator, repair and membership claims keep their current owners.
 
-**Taken — snajpagent, ready file groups at explicit sync.**
-On the serial raw singleton, let a mounted sync submit a complete,
-funded file group with its metadata to the same Pool publisher as a
-ready volume. Remove the separate content barrier only when no close
-or other caller needs that independent result. Test competing writes,
-partial failures and exact recovery before and after selection. Compare
-first sync and total time through recovery. No mapped placement, change
-to native replay, file format, manifest indexing or weaker close errors.
+The separate ready-file sync proposal is withdrawn. Do not put file
+semantics in the physical checkpoint API. A shared solution still owes
+both carriers their existing error boundaries and exact recovery.
 
 **Taken — snajpagent, member verification for a posted checkpoint.**
 Move the ordinary raw singleton's physical checks after prepare and
