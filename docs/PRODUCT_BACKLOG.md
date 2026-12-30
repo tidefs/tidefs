@@ -27014,6 +27014,14 @@ carrier policies to the dataset log. Start with file `fsync` and one
 synchronous namespace operation, then qualify operation families. Do
 not split a rename or weaken a final-placement barrier.
 
+**Taken — snajpagent, shared Pool limit for retained write data.**
+Account for file write buffers and private volume edits together in the
+imported Pool. Enforce the bound before accepting data, including writes
+during a stalled publication. Check replacement, refusal, rollback,
+release and recovery on the foreground integration branch with FUSE and
+ublk. Keep per-dataset policy and physical reservations distinct. This
+does not change strict close, mounted placement, replay or cache policy.
+
 **Open — writeback throttle.** Share one admission ledger with the Pool
 transaction buffer. Measure bounded dirty bytes, outstanding work and log
 occupancy, plus fair progress under sustained overload and slow media.
