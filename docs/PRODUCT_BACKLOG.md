@@ -26550,6 +26550,13 @@ inventory for each transfer. Check that cold userspace and native import
 and rollover agree after interrupted writes, completion out of order,
 and reuse. This does not take over native serial-span admission, the
 native writer or the separate checkpoint verification work above.
+In `tidefs-pool-runtime`, give Pool-owned records one immediate-owner
+index. Use it for snapshot, clone and pinned-reader protection, release
+cursors, history and named pack queries. A second owner must survive
+the first unlink. A failed or incomplete walk must never authorize
+reuse. Check interrupted cursor publication and cold import. This is
+the logical ownership side, not the separate mapped member turnover,
+file manifest, receipt pricing or native writer work.
 Start the [shared engine](ARCHITECTURE.md#storage-engine-from-the-operation-down)
 cutover with one bounded range walk for file and volume edits. In
 `tidefs-local-filesystem` and `tidefs-pool-runtime`, resolve pending bytes,
