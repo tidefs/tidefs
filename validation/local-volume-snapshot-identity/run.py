@@ -26,6 +26,8 @@ case.add_argument('--promote-mirror', action='store_true',
                   help='check a mirrored clone after promotion and source snapshot deletion')
 case.add_argument('--equal-payload-scrub', action='store_true',
                   help='isolate mirror faults in a file and an equal page shared by a volume and snapshot')
+case.add_argument('--dirty-window', action='store_true',
+                  help='check a shared file and volume budget on an isolated host')
 case.add_argument('--file-grant', choices=('balanced', 'uneven', 'mirror-first', 'mirror-last', 'mirror-wide', 'mirror-large',
                                        'mirror-stream', 'mirror-late', 'mirror-loss', 'mirror-busy'),
                   help='spend a file reservation alongside a named ublk volume and snapshot')
@@ -84,7 +86,9 @@ def history(root):
     source, renamed = f'{pool}/source', f'{pool}/renamed'
     snapshot = f'{source}@saved'
     mirror_grant = args.file_grant and args.file_grant.startswith('mirror-')
-    if mirror_grant:
+    if args.dirty_window:
+        sizes = (256,)
+    elif mirror_grant:
         sizes = (160, 160)
     elif args.file_grant:
         sizes = (256, 192, 192) if args.file_grant == 'balanced' else (512, 64, 64)
@@ -189,6 +193,83 @@ def history(root):
             with path.open('rb') as f:
                 result.append(hashlib.file_digest(f, 'sha256').digest())
         return result
+
+    if args.dirty_window:
+        # Never change an existing service's policy. Require a disposable
+        # guest with its own empty /run before creating this Pool (below).
+        mib = 1 << 20
+        span = 64 << 10
+        pages = [hashlib.shake_256(bytes([i])).digest(mib) for i in range(8)]
+
+        def expect_used(n):
+            end = time.monotonic() + 15
+            last = None
+            while time.monotonic() < end:
+                result = sp.run([cli, 'pool', 'status', pool, '--json'], env=env,
+                                capture_output=True, timeout=10)
+                if result.returncode == 0:
+                    last = json.loads(result.stdout)['pool_dirty']
+                    assert last['limit_bytes'] == 4 * mib, last
+                    assert 0 <= last['current_bytes'] <= 4 * mib, last
+                    if last['current_bytes'] == n * mib:
+                        return
+                time.sleep(.025)
+            raise AssertionError((last, n))
+
+        def put(fd, data, at):
+            with mmap.mmap(-1, span) as buf:
+                for i in range(0, len(data), span):
+                    buf[:] = data[i:i+span]
+                    assert os.pwrite(fd, buf, at + i) == span
+
+        def verify(fd, data, at):
+            with mmap.mmap(-1, span) as buf:
+                for i in range(0, len(data), span):
+                    assert os.preadv(fd, [buf], at + i) == span
+                    assert buf[:] == data[i:i+span], (at, i)
+
+        with imported('dirty'), attach(source) as disk:
+            flags = os.O_DIRECT | os.O_RDWR | os.O_NOFOLLOW
+            with os.fdopen(os.open(disk, flags), 'r+b', buffering=0) as dev:
+                for i in range(2):
+                    file = mnt / str(i)
+                    with file.open('xb') as new:
+                        os.fsync(new.fileno())
+                    with os.fdopen(os.open(file, flags), 'r+b', buffering=0) as f:
+                        base = i * 2 * mib
+                        expected, first, replacement, last = pages[i*4:i*4+4]
+                        a = (f.fileno(), expected, 0)
+                        b = (dev.fileno(), first, base)
+                        expect_used(0)
+                        for n, op in enumerate((a, b) if i == 0 else (b, a), start=1):
+                            put(*op)
+                            expect_used(n)
+                        put(dev.fileno(), replacement, base)
+                        expect_used(2)
+                        verify(*a)
+                        verify(dev.fileno(), replacement, base)
+                        # Reach the shared soft mark. Neither writer is at
+                        # 3 MiB by itself. Keep both open, no client FLUSH.
+                        put(dev.fileno(), last, base + mib)
+                        expect_used(1)
+                        verify(*a)
+                        verify(dev.fileno(), replacement + last, base)
+                        os.fsync(dev.fileno())
+                        expect_used(1)
+                        os.fsync(f.fileno())
+                        expect_used(0)
+                        print('SHARED-DIRTY', i, '0 1 2 2 1 1 0 MiB', flush=True)
+        with imported('recovery'), attach(source) as disk:
+            expect_used(0)
+            with disk.open('rb', buffering=0) as dev:
+                for i in range(2):
+                    assert (mnt / str(i)).read_bytes() == pages[4*i]
+                    for image in pages[4*i+2:4*i+4]:
+                        assert dev.read(mib) == image
+                assert dev.read(4096) == bytes(4096)
+            expect_used(0)
+        print('SHARED-DIRTY-PASS', flush=True)
+        return
 
     if args.volume_first:
         clone = f'{pool}/copy'
@@ -703,6 +784,15 @@ with mmap.mmap(-1, 4096) as page:
     assert len(set(ids)) == (1 if args.expect_name_reuse else 3), ids
     print('REPRODUCED-SNAPSHOT-ID-REUSE' if args.expect_name_reuse else 'FRESH-SNAPSHOT-IDS-PASS', flush=True)
 
+
+if args.dirty_window:
+    assert Path('/run').is_mount() and os.geteuid() == 0
+    private = Path('/run/tidefs')
+    private.mkdir(mode=0o700)
+    service = private / 'host-io'
+    service.mkdir(mode=0o700)
+    with os.fdopen(os.open(service / 'dirty-mib', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w') as f:
+        f.write('4\n')
 
 with tempfile.TemporaryDirectory(prefix='tidefs-volume-snapshot-id-') as scratch:
     history(Path(scratch))

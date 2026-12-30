@@ -19,6 +19,7 @@ pub use tidefs_linux_fsverity::host_buffer::Image;
 mod projection;
 pub use projection::{ProjectedRead, ReadBacking, ReadProjection, ReadWindow};
 mod capacity;
+pub use capacity::import_dirty_mib;
 mod service;
 mod barrier;
 mod observation;

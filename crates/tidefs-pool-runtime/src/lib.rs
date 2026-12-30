@@ -26,7 +26,10 @@ pub use hosted_refill::{HostedRefill, HostedRepack, RepackSource, RepackObservat
 mod hosted_repair;
 #[cfg(target_os = "linux")]
 pub use hosted_repair::HostedRepair;
-pub use pending_payload::{ImportDependencies, PayloadCut, PayloadSeal, PayloadClaim, StagedFileCheckpoint};
+pub use pending_payload::{
+    DirtyWindow, ImportDependencies, PayloadClaim, PayloadCut, PayloadSeal, StagedFileCheckpoint,
+    MAX_DIRTY_BYTES,
+};
 #[cfg(target_os = "linux")]
 pub use pending_payload::{
     DrainEdit, FileAdmission, FileBatch, FileDrain, FileDrainHandoff, FileEdit,
@@ -138,6 +141,7 @@ pub enum PoolRuntimeError {
     StaleVolumeHandle(DatasetId),
     InvalidPayloadClaim,
     FileSuccessorDeferred,
+    DirtyWindowFull,
     VolumeAlreadyExported(DatasetId),
     VolumeExportActive {
         dataset_id: DatasetId,
@@ -194,6 +198,7 @@ impl fmt::Display for PoolRuntimeError {
             Self::StaleVolumeHandle(id) => {
                 write!(f, "volume {id} was changed through another open handle")
             }
+            Self::DirtyWindowFull => f.write_str("Pool dirty data needs writeback"),
             Self::VolumeAlreadyExported(id) => {
                 write!(f, "volume {id} is already actively exported")
             }
@@ -4539,6 +4544,7 @@ impl PoolRuntime {
             committed_reference: reference,
             root,
             dirty_ranges: BTreeMap::new(),
+            dirty_window: self.dirty_window(),
             range_append_bytes: 0,
             staged_discard: false,
             export_pin: None,
@@ -4612,6 +4618,7 @@ impl PoolRuntime {
             committed_reference: source,
             root,
             dirty_ranges: BTreeMap::new(),
+            dirty_window: self.dirty_window(),
             range_append_bytes: 0,
             staged_discard: false,
             export_pin: Some(self.active_volume_exports.pin(snapshot_id, path, true)?),
@@ -5598,6 +5605,7 @@ impl PoolRuntime {
         if writable {
             self.ensure_writable_owner("prepare hosted Pool writer").map_err(std::io::Error::other)?;
         }
+        self.set_import_dirty_limit(tidefs_local_object_store::host_io::import_dirty_mib()?)?;
         self.pool.prepare_serving_claim(writable && self.may_drain_mounted_volume())?;
         if writable && !self.pool.hosted_selection_pending() {
             self.warm_host_body().map_err(std::io::Error::other)?;
@@ -6288,6 +6296,8 @@ pub struct PoolVolume {
     committed_reference: DatasetRootRef,
     root: VolumeRoot,
     dirty_ranges: BTreeMap<u64, volume_ranges::DirtyLeaf>,
+    // Dropped after the private data, not after its first preparation.
+    dirty_window: DirtyWindow,
     range_append_bytes: u64,
     staged_discard: bool,
     export_pin: Option<VolumeExportPin>,
@@ -6304,6 +6314,7 @@ struct VolumeLeafEdit<'a> {
 
 struct AdmittedVolumeEdit<'a> {
     leaves: Vec<VolumeLeafEdit<'a>>,
+    retained: u64,
     append_bytes: u64,
     staged_discard: bool,
 }
@@ -6312,7 +6323,9 @@ struct VolumeLeafChanges<'a> {
     blocks: Vec<(u16, bool, Option<&'a [u8]>)>,
     before: (usize, usize),
     after: (usize, usize),
-    base_spans: usize,
+    // Counts fit the leaf's u16 block index space.
+    base_spans: u16,
+    peak_edits: u16,
     hole_spans: [Option<usize>; 2],
 }
 
@@ -6518,6 +6531,7 @@ fn plan_volume_leaf_changes<'a>(
     let previous_edits = source.edits.len();
     let previous_payloads = source.edits.values().filter(|v| v.is_some()).count();
     let mut edits = previous_edits;
+    let mut peak = edits;
     let mut payloads = previous_payloads;
     let mut blocks = Vec::with_capacity(count);
     for i in 0..count {
@@ -6540,6 +6554,7 @@ fn plan_volume_leaf_changes<'a>(
         };
         let keep = bytes.is_some() || source.contains_base(block);
         edits = edits - usize::from(prev.is_some()) + usize::from(keep);
+        peak = peak.max(edits);
         payloads = payloads - usize::from(prev.is_some_and(Option::is_some))
             + usize::from(bytes.is_some());
         blocks.push((block, keep, bytes));
@@ -6557,7 +6572,8 @@ fn plan_volume_leaf_changes<'a>(
         blocks,
         before: (previous_edits, previous_payloads),
         after: (edits, payloads),
-        base_spans: source.base.len(),
+        base_spans: source.base.len() as u16,
+        peak_edits: peak as u16,
         hole_spans: [before_holes, after_holes],
     }
 }
@@ -8794,6 +8810,9 @@ impl PoolVolume {
     ) -> Result<AdmittedVolumeEdit<'a>> {
         use volume_ranges::{BLOCK, BLOCKS};
         let mut next_bytes = self.range_append_bytes;
+        let old = self.dirty_window.bytes();
+        let mut retained = old;
+        let mut peak = old;
         let mut paths = self.dirty_ranges.len() as u64;
         let mut planned = planned.into_iter().flatten().peekable();
         let mut ordinal = offset / BLOCK as u64;
@@ -8819,6 +8838,17 @@ impl PoolVolume {
                     existing.unwrap_or(&fresh), start, count, consumed / BLOCK, &operation,
                 )
             });
+            // Exactly the order of apply_admitted_edit, including transient
+            // growth when a write first fills a hole and then cancels data.
+            let charge = |edits: usize| -> u64 {
+                if edits == 0 { return 0; }
+                // A tombstone consumes an edit slot too. Neither count
+                // exceeds BLOCKS; a leaf has at most one span per block.
+                (edits * BLOCK + usize::from(changes.base_spans) * std::mem::size_of::<volume_ranges::Span>()) as u64
+            };
+            let others = retained.checked_sub(charge(changes.before.0)).ok_or(PoolRuntimeError::InvalidPayloadClaim)?;
+            peak = peak.max(others.checked_add(charge(usize::from(changes.peak_edits))).ok_or(PoolRuntimeError::Bounds)?);
+            retained = others.checked_add(charge(changes.after.0)).ok_or(PoolRuntimeError::Bounds)?;
             next_bytes = self.volume_leaf_append_bound(runtime, next_bytes, &changes)?;
             let edited = changes.after.0 != 0;
             paths = paths
@@ -8831,14 +8861,20 @@ impl PoolVolume {
         }
         debug_assert!(planned.next().is_none());
         let next = next_bytes.checked_add(self.commit_bound(runtime, paths)?).ok_or(PoolRuntimeError::Bounds)?;
-        let result = self.claim.resize(runtime, runtime.volume_write_file_floor()?, next, len as u64, next != 0);
-        if matches!(&result, Err(PoolRuntimeError::PhysicalNoSpace { .. })) {
-            *refused_claim = Some(next);
+        let floor = runtime.volume_write_file_floor()?;
+        if !self.dirty_window.try_grow_to(peak) {
+            return Err(PoolRuntimeError::DirtyWindowFull);
         }
-        result?;
+        if let Err(error) = self.claim.resize(runtime, floor, next, len as u64, next != 0) {
+            self.dirty_window.release_to(old);
+            if matches!(error, PoolRuntimeError::PhysicalNoSpace { .. }) {
+                *refused_claim = Some(next);
+            }
+            return Err(error);
+        }
         let staged_discard = matches!(operation, VolumeEdit::Zero { preserve_mappings: false, .. })
             && leaves.iter().any(|leaf| leaf.changes.iter().any(|(_, keep, bytes)| *keep && bytes.is_none()));
-        Ok(AdmittedVolumeEdit { leaves, append_bytes: next_bytes, staged_discard })
+        Ok(AdmittedVolumeEdit { leaves, retained, append_bytes: next_bytes, staged_discard })
     }
 
     fn load_fresh_leaf_bytes(&self, pool: &Pool, index: u64) -> Result<Option<Vec<u8>>> {
@@ -8851,7 +8887,7 @@ impl PoolVolume {
     ) -> Result<u64> {
         let limit = self.payload_limit(runtime);
         let cost = |(edits, payloads), hole_spans| -> Result<u64> {
-            volume_ranges::DirtyLeaf::append_bytes(edits, payloads, changes.base_spans, limit, hole_spans)
+            volume_ranges::DirtyLeaf::append_bytes(edits, payloads, usize::from(changes.base_spans), limit, hole_spans)
                 .try_fold(0u64, |a, b| {
                     a.checked_add(runtime.pool.data_object_append_cost(b)?)
                         .ok_or(PoolRuntimeError::Bounds)
@@ -8877,6 +8913,7 @@ impl PoolVolume {
                 }
             }
         }
+        self.dirty_window.release_to(edit.retained);
         self.range_append_bytes = edit.append_bytes;
         self.staged_discard |= edit.staged_discard;
     }
@@ -9093,6 +9130,13 @@ impl PoolVolume {
 
     fn has_bounded_flush_leaves(&self) -> bool {
         (1..=Self::MAX_FLUSH_LEAVES).contains(&self.dirty_ranges.len()) && self.root.generation != u64::MAX
+    }
+
+    /// An actual local export can settle its acknowledged writes between
+    /// queue batches. A plain private handle has no background publisher.
+    #[must_use]
+    pub fn pressure_writeback_due(&self) -> bool {
+        self.export_pin.is_some() && self.dirty_window.writeback_due()
     }
 
     /// A busy export checks the owner at most once per observed request.
@@ -9555,6 +9599,7 @@ impl PoolVolume {
         self.committed_reference = reference;
         self.read_pin.advance(reference);
         self.dirty_ranges.clear();
+        self.dirty_window.release_to(0);
         self.range_append_bytes = 0;
         self.claim.clear();
     }
@@ -12522,6 +12567,80 @@ mod tests {
     }
 
     #[test]
+    fn shared_dirty_window_conserves_growth_while_the_pool_owner_is_released() {
+        use volume_ranges::BLOCK;
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = runtime(dir.path());
+        create_volume(&mut pool, "vol", 5);
+        let mut volume = pool.open_volume_export("vol").unwrap();
+        let mut sibling = pool.dirty_window();
+        let one = BLOCK as u64;
+        let cap = pool.dirty_limit();
+        assert!(sibling.try_grow_to(cap - one));
+        volume.write_blocks(&pool, 1, &[1; BLOCK]).unwrap();
+        assert_eq!(pool.dirty_bytes(), cap);
+        assert!(volume.pressure_writeback_due());
+        let physical = volume.claim.reserved_bytes();
+        // Insert before cancel: the final cost is unchanged but passing
+        // through two occupied slots requires spare credit.
+        let mut data = [0; 2 * BLOCK];
+        data[..BLOCK].fill(2);
+        assert!(matches!(volume.write_blocks(&pool, 0, &data), Err(PoolRuntimeError::DirtyWindowFull)));
+        assert_eq!(volume.claim.reserved_bytes(), physical);
+        assert_eq!(volume.read_blocks(&pool, 0, 2).unwrap(), [[0; BLOCK], [1; BLOCK]].concat());
+        volume.write_blocks(&pool, 1, &[3; BLOCK]).unwrap();
+        assert_eq!(pool.dirty_bytes(), cap);
+        // The guard's destructor runs precisely between admission and the
+        // private copy. A sibling must not see the cancellation early.
+        struct Guard<'a>(&'a PoolRuntime, &'a mut DirtyWindow);
+        impl Drop for Guard<'_> {
+            fn drop(&mut self) {
+                assert!(!self.1.try_grow_to(self.1.bytes() + 1));
+                self.1.release_to(self.1.bytes() - 1);
+            }
+        }
+        volume.plan_local_zero(1, 1).write_releasing_owner(Guard(&pool, &mut sibling), |guard| guard.0).unwrap();
+        assert_eq!(pool.dirty_bytes(), cap - one - 1);
+        assert_eq!(volume.claim.reserved_bytes(), 0);
+        assert!(!volume.pressure_writeback_due());
+        volume.write_blocks(&pool, 0, &[4; BLOCK]).unwrap();
+        assert_eq!(pool.dirty_bytes(), cap - 1);
+        assert!(sibling.try_grow_to(cap - one));
+        assert!(!sibling.try_grow_to(u64::MAX));
+        drop(volume);
+        assert_eq!(pool.dirty_bytes(), cap - one);
+        drop(sibling);
+        assert_eq!(pool.dirty_bytes(), 0);
+        assert_eq!(pool.open_volume("vol").unwrap().read_blocks(&pool, 0, 2).unwrap(), [0; 2 * BLOCK]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn shared_dirty_window_is_fixed_by_import_not_by_each_attached_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = runtime(dir.path());
+        let mut first = pool.dirty_window();
+        assert!(pool.set_import_dirty_limit(Some(0)).is_err());
+        assert!(pool.set_import_dirty_limit(Some(257)).is_err());
+        pool.set_import_dirty_limit(Some(4)).unwrap();
+        let mut second = pool.dirty_window();
+        assert!(first.try_grow_to(2 << 20));
+        assert!(!first.writeback_due());
+        assert!(second.try_grow_to(1 << 20));
+        assert!(first.writeback_due() && second.writeback_due());
+        assert!(pool.set_import_dirty_limit(None).is_err());
+        assert!(!first.try_grow_to((3 << 20) + 1));
+        assert_eq!(pool.dirty_bytes(), 3 << 20);
+        drop(first);
+        assert!(!second.writeback_due());
+        assert!(second.try_grow_to(4 << 20));
+        let other = tempfile::tempdir().unwrap();
+        let peer = runtime(other.path());
+        assert_eq!(peer.dirty_limit(), MAX_DIRTY_BYTES);
+        assert_eq!(peer.dirty_bytes(), 0);
+    }
+
+    #[test]
     fn planned_mounted_zero_keeps_tombstones_but_releases_a_canceled_dirty_leaf() {
         use volume_ranges::{BLOCK, BLOCKS};
         let dir = tempfile::tempdir().unwrap();
@@ -12550,6 +12669,8 @@ mod tests {
             .unwrap();
         assert_eq!(volume.dirty_ranges.len(), 1);
         assert!(matches!(volume.dirty_ranges[&0].edits.get(&(BLOCKS - 1)), Some(None)));
+        assert_eq!(pool.dirty_bytes(), (BLOCK + std::mem::size_of::<volume_ranges::Span>()) as u64);
+        assert_eq!(other.dirty_bytes(), 0);
         assert!(pool.pending_payload.total() < prior);
         assert_eq!(volume.read_blocks(&pool, boundary - 1, 2).unwrap(), [0; 2 * BLOCK]);
         volume.flush(&mut pool).unwrap();

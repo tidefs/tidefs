@@ -2078,3 +2078,25 @@ Print Assumptions FileTurnRead.close_preserves_only_existing_pins.
 Print Assumptions FileTurnRead.failed_pair_releases_both.
 Print Assumptions FileTurnRead.completion_unpins_and_requires_fresh_checks.
 Print Assumptions FileTurnRead.only_same_turn_can_repeat.
+
+Module PrivateCost.
+(* One row per occupied edit, including a tombstone. A nonempty leaf
+   retains its predecessor spans exactly once. Within and across leaves
+   newly occupied blocks can precede cancelled ones. *)
+Definition cost base rows := if rows =? 0 then 0 else base + rows * 4096.
+Definition high := fold_right Nat.max 0.
+Lemma covers rows peak : In rows peak -> rows <= high peak.
+Proof. unfold high. induction peak; simpl; [tauto|]. intros [->|H]; [lia|].
+  specialize (IHpeak H); lia. Qed.
+Lemma leaf_prefix base rows counts : In rows counts -> cost base rows <= cost base (high counts).
+Proof. intro H. pose proof (covers _ _ H). unfold cost.
+  destruct (rows =? 0) eqn:E, (high counts =? 0) eqn:F; try lia.
+  apply Nat.eqb_neq in E. apply Nat.eqb_eq in F. lia. Qed.
+Theorem carry_peak prefix others base rows counts : In rows counts ->
+  others + cost base rows <= Nat.max prefix (others + cost base (high counts)).
+Proof. intro H. pose proof (leaf_prefix base rows counts H). lia. Qed.
+Example mixed_replacement :
+  cost 0 (high [1;2;1]) = 8192 /\ cost 0 1 = 4096.
+Proof. split; reflexivity. Qed.
+Print Assumptions carry_peak.
+End PrivateCost.

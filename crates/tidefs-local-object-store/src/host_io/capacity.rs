@@ -47,20 +47,33 @@ fn trusted(file: &File, uid: u32) -> io::Result<std::fs::Metadata> {
     Ok(meta)
 }
 
+// Read both startup limits through the same directory and file policy.
+// A missing setting selects the default. Never silently replace a bad one.
+fn read_mib(root: &File, uid: u32, name: &str) -> io::Result<Option<u64>> {
+    let file = match openat(root, name, FLAGS, Mode::empty()) {
+        Err(Errno::NOENT) => return Ok(None),
+        Err(error) => return Err(error.into()),
+        Ok(policy) => File::from(policy),
+    };
+    if trusted(&file, uid)?.len() > 15 { return Err(invalid("capacity policy is too long")); }
+    let mut value = String::new();
+    file.take(16).read_to_string(&mut value)?;
+    if value.len() > 15 { return Err(invalid("capacity policy is too long")); }
+    value.trim().parse::<u64>().map(Some).map_err(|_| invalid("expected an unsigned MiB limit"))
+}
+
+/// The Pool owner, not the provider, applies this per-import ceiling.
+pub fn import_dirty_mib() -> io::Result<Option<u64>> {
+    read_mib(&File::open(super::worker_directory()?)?, 0, "dirty-mib")
+}
+
 impl Capacity {
     pub(super) fn open(root: File) -> io::Result<Self> {
         let uid = root.metadata()?.uid();
-        let mib = match openat(&root, "transient-mib", FLAGS, Mode::empty()) {
-            Err(Errno::NOENT) => DEFAULT_MIB,
-            Err(error) => return Err(error.into()),
-            Ok(policy) => {
-                let file = File::from(policy);
-                if trusted(&file, uid)?.len() > 15 { return Err(invalid("capacity policy is too long")); }
-                let mut value = String::new();
-                file.take(16).read_to_string(&mut value)?;
-                value.trim().parse::<usize>().ok().filter(|n| (128..=24576).contains(n) && *n % UNIT == 0)
-                    .ok_or_else(|| invalid("expected transient-mib in 128..=24576 in 64 MiB units"))?
-            }
+        let mib = match read_mib(&root, uid, "transient-mib")? {
+            None => DEFAULT_MIB,
+            Some(n @ 128..=24576) if n as usize % UNIT == 0 => n as usize,
+            Some(_) => return Err(invalid("expected transient-mib in 128..=24576 in 64 MiB units")),
         };
         Ok(Self { root, slots: mib / UNIT, uid })
     }

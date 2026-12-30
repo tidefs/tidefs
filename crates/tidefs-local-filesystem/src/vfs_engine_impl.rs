@@ -1620,6 +1620,10 @@ impl VfsLocalFileSystem {
                     "local_fs.page_cache_lru"
                 ]
             },
+            "pool_dirty": {
+                "current_bytes": fs.pool_runtime().dirty_bytes(),
+                "limit_bytes": fs.pool_runtime().dirty_limit()
+            },
             "admission": {
                 "peak_dirty_bytes": snapshot.peak_dirty_bytes,
                 "peak_dirty_ops": snapshot.peak_dirty_ops,

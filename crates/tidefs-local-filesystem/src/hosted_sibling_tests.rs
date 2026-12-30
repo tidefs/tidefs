@@ -737,11 +737,18 @@ fn pressure_selector_keeps_its_group_while_a_paid_disjoint_overwrite_enters_the_
     assert!(prior.is_none());
     assert!(!root.hosted_growth_ready(a, 0, false, len as u64).unwrap());
     assert!(!root.hosted_growth_ready(b, 0, true, len as u64).unwrap());
+    let mut peer = root.borrow().store.dirty_window();
+    let cap = root.borrow().store.dirty_limit();
+    assert_eq!(root.borrow().store.dirty_bytes(), len as u64);
+    assert!(peer.try_grow_to(cap - 2 * len as u64 + 1));
+    assert!(!root.hosted_growth_ready(b, 0, false, len as u64).unwrap());
+    peer.release_to(peer.bytes() - 1);
     assert!(root.hosted_growth_ready(b, 0, false, len as u64).unwrap());
     assert_eq!(engine.write_image(&handle, 0, &image, Some(false), &ctx).unwrap().expect("funded successor") as usize, len);
     {
         let owner = root.borrow();
         assert!(owner.publishing_forced_group(group));
+        assert_eq!(owner.store.dirty_bytes(), cap);
         assert!(!owner.publishing_forced_group(group + 1));
         assert_eq!(owner.filesystem.forced_group, Some(group));
         assert_eq!(owner.filesystem.commit_group.current_commit_group().0, group + 1);
@@ -763,6 +770,9 @@ fn pressure_selector_keeps_its_group_while_a_paid_disjoint_overwrite_enters_the_
         assert!(owner.has_buffered_file_state(b));
     }
     assert_eq!(engine.read_without_atime(&handle, 0, len as u32, &ctx).unwrap(), replacement);
+    assert_eq!(root.borrow().store.dirty_bytes(), cap - len as u64);
+    drop(peer);
+    assert_eq!(root.borrow().store.dirty_bytes(), len as u64);
     // A verified publication recovered by itself cannot contain B.
     engine.abandon_release(&handle).unwrap();
     root.borrow_mut().filesystem.recovery_policy = RecoveryPolicy::ReadOnly;

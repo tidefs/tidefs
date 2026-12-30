@@ -47,3 +47,22 @@ Proof. intro H. now rewrite predecessor_preserves_join. Qed.
 
 Print Assumptions predecessor_preserves_join.
 Print Assumptions predecessor_preserves_dirty_op_charge.
+
+Module UndoPermit.
+(* A permit belongs to one inode in a single group. On rollback retain
+   its conservative upper bound while the prior buffer is still visible.
+   On successful selection the younger group's permits are not in the cut. *)
+Definition refund (restored : bool) (paid : nat) := if restored then 0 else paid.
+Lemma surviving_buffer_covered old paid : old <= paid -> old <= paid - refund true paid.
+Proof. unfold refund. lia. Qed.
+Lemma refund_exact others paid : others + paid - refund false paid = others.
+Proof. unfold refund. lia. Qed.
+(* IDs follow a nondecreasing logical clock and expansion preserves the
+   first admission tick. Removing a subset leaves the first survivor oldest. *)
+Lemma next_oldest tick later : Forall (Nat.le tick) later ->
+  fold_right Nat.min tick later = tick.
+Proof. intro H. induction H; [reflexivity|]. simpl. now rewrite IHForall, Nat.min_r. Qed.
+Print Assumptions surviving_buffer_covered.
+Print Assumptions refund_exact.
+Print Assumptions next_oldest.
+End UndoPermit.

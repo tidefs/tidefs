@@ -17,6 +17,24 @@ old package. The test then requires all three GUIDs to match. This fixture
 does not qualify filesystem snapshot identity, clustered checkpoints, or
 physical power-loss recovery.
 
+## Share the dirty-data allowance across FUSE and ublk
+
+Run `python3 -IB validation/local-volume-snapshot-identity/run.py "$CLI" --dirty-window`
+only in a disposable guest with a fresh private tmpfs on `/run`, no
+`/run/tidefs`, and a block-enabled CLI. The fixture creates the private
+service directory and leaves it for guest teardown. It sets `dirty-mib`
+to 4 before the first import. `pool status --json` reports `pool_dirty`
+with `current_bytes` and `limit_bytes` for the whole import, not a
+per-dataset allowance or measured RSS.
+
+Hold a direct file and a direct block descriptor open. Write one MiB to
+each, in both orders. Replace the first volume MiB, then add a second.
+Only the combined charge reaches the three MiB drain point. Require the
+volume to settle without a client barrier while the file remains charged.
+Read both views, FLUSH, sync the file, check for zero debt and verify
+the exact file and volume contents after export and fresh import. This
+case checks ordinary recovery, not a cut during a media write.
+
 ## Use a volume and clone before the first filesystem
 
 Run both modes with Python 3.11 or later in the isolated guest above:

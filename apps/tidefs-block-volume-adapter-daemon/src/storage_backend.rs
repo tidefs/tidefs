@@ -1316,10 +1316,16 @@ impl PoolVolumeBackend {
 
 impl BlockVolumeStorageBackend for PoolVolumeBackend {
     fn service_writeback(&mut self, idle: bool) {
-        let PoolVolumeOwner::Mounted(owner) = &self.owner else { return };
         if self.read_only || self.clustered_authority.is_some() || self.writeback_error.is_some() {
             return;
         }
+        if self.volume().pressure_writeback_due() {
+            // Exactly one ordinary publication of previously accepted work.
+            // A client FLUSH still has to sync and report any earlier error.
+            self.writeback_error = self.flush().err();
+            return;
+        }
+        let PoolVolumeOwner::Mounted(owner) = &self.owner else { return };
         #[cfg(target_os = "linux")]
         if owner.hosted_import_fenced() { return; }
         let volume = self.volume.as_mut().expect("live export");
@@ -2609,6 +2615,7 @@ fn map_pool_runtime_error(error: tidefs_pool_runtime::PoolRuntimeError) -> Backe
     use tidefs_pool_runtime::PoolRuntimeError;
     match error {
         PoolRuntimeError::Bounds => BackendError::OutOfBounds,
+        PoolRuntimeError::DirtyWindowFull => volume_flush_refused(),
         #[cfg(target_os = "linux")]
         error if error.is_volume_selector_busy() => {
             // ublk consumes a raw errno; ErrorKind alone turns into EIO.
@@ -2649,10 +2656,7 @@ fn map_pool_runtime_error(error: tidefs_pool_runtime::PoolRuntimeError) -> Backe
 fn map_filesystem_error(error: tidefs_local_filesystem::FileSystemError) -> BackendError {
     use tidefs_local_filesystem::FileSystemError;
     match error {
-        #[cfg(target_os = "linux")]
-        FileSystemError::DirtyAdmissionDeferred => {
-            map_pool_runtime_error(tidefs_pool_runtime::PoolRuntimeError::volume_selector_busy())
-        }
+        FileSystemError::DirtyAdmissionDeferred => volume_flush_refused(),
         FileSystemError::NoSpace { .. } => BackendError::NoSpace,
         FileSystemError::PoolRuntime(error) => map_pool_runtime_error(error),
         error @ (FileSystemError::PublishOutcomeUncertain { .. }
@@ -3051,8 +3055,14 @@ mod ublk_io_backend_tests {
         let mut backend = PoolVolumeBackend::open_mounted(owner.clone(), "vol", false).unwrap();
         let before = owner.borrow().pool_runtime().generation();
         backend.write_blocks(0, &[0x37; 4096], 4096).unwrap();
-        backend.service_writeback(true); // No mirror pressure: this must stay buffered.
+        backend.service_writeback(true); // No mirror or memory pressure: stay buffered.
         assert_eq!(owner.borrow().pool_runtime().generation(), before);
+        let mut peer = owner.borrow().pool_runtime().dirty_window();
+        let limit = owner.borrow().pool_runtime().dirty_limit();
+        assert!(peer.try_grow_to(limit - 4096));
+        let refused = backend.write_blocks(1, &[0x59; 4096], 4096);
+        assert!(matches!(refused, Err(BackendError::Io(e)) if e.raw_os_error() == Some(libc::EAGAIN)));
+        assert_eq!(owner.borrow().pool_runtime().dirty_bytes(), limit);
 
         // Inject the result at the boundary between the idle turn and FLUSH.
         backend.writeback_error = Some(BackendError::NoSpace);
@@ -3062,8 +3072,13 @@ mod ublk_io_backend_tests {
         assert!(matches!(backend.flush(), Err(BackendError::NoSpace)));
         assert_eq!(owner.borrow().pool_runtime().generation(), before);
         assert_eq!(&*backend.read_blocks(0, 1, 4096).unwrap().payload.unwrap(), &[0x37; 4096]);
-        backend.flush().unwrap();
+        backend.service_writeback(false);
         assert!(owner.borrow().pool_runtime().generation() > before);
+        assert_eq!(owner.borrow().pool_runtime().dirty_bytes(), limit - 4096);
+        drop(peer);
+        backend.flush().unwrap();
+        assert_eq!(owner.borrow().pool_runtime().dirty_bytes(), 0);
+        assert_eq!(&*backend.read_blocks(1, 1, 4096).unwrap().payload.unwrap(), &[0; 4096]);
 
         backend.writeback_error = Some(BackendError::Io(std::io::Error::from_raw_os_error(libc::EIO)));
         assert!(matches!(backend.write_zeroes(0, 1, 4096), Err(BackendError::Io(e)) if e.raw_os_error() == Some(libc::EIO)));

@@ -146,8 +146,8 @@ pub mod backpressure_constants {
     /// Maximum reply bytes inflight before backpressure applies.
     pub const MAX_REPLY_BYTES_INFLIGHT: u64 = 128 * 1024 * 1024;
 
-    /// Maximum dirty-window bytes (writeback queue capacity).
-    pub const MAX_DIRTY_WINDOW_BYTES: u64 = 256 * 1024 * 1024;
+    /// Queue scheduling only. PoolRuntime admits the actual dirty delta.
+    pub use tidefs_pool_runtime::MAX_DIRTY_BYTES as MAX_DIRTY_WINDOW_BYTES;
 
     /// Maximum lock-wait count before admission blocks.
     pub const MAX_LOCK_WAIT_COUNT: u32 = 256;

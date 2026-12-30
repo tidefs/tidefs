@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Filesystem-owned admission for bounded local dirty work.
-//!
-//! This module is the mounted filesystem's runtime authority for hard dirty
-//! byte, operation, age, and permit limits.  It deliberately does not depend
-//! on development performance-policy types: the filesystem owns the counters
-//! and permit identities that gate its own write and metadata mutation paths.
+//! The filesystem owns operation, age and permit policy. Each permit's
+//! byte share stays in the same Pool window across materialization,
+//! checkpoint handoff and retries. Other datasets share the byte limit.
 
+use tidefs_pool_runtime::{DirtyWindow, MAX_DIRTY_BYTES};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
@@ -93,9 +91,7 @@ impl LocalAdmissionConfig {
 impl Default for LocalAdmissionConfig {
     fn default() -> Self {
         Self::new(
-            // 256 MiB bounds dirty accumulation without constraining ordinary
-            // local workloads to individual write sizes.
-            256 * 1024 * 1024,
+            MAX_DIRTY_BYTES,
             // Bound both accumulated dirty operations and live token storage.
             4096,
             // Approximately five minutes when the owner advances one tick/s.
@@ -197,6 +193,8 @@ impl LocalAdmissionPermit {
 /// Admission and permit-release failures.
 #[derive(Debug, Eq, PartialEq, thiserror::Error)]
 pub enum LocalAdmissionError {
+    #[error("Pool dirty data needs writeback")]
+    PoolDirtyLimit,
     #[error("local admission issuer identity space is exhausted")]
     IssuerIdExhausted,
     #[error("local admission permit identity space is exhausted for issuer {issuer_id}")]
@@ -279,6 +277,14 @@ pub enum LocalAdmissionError {
 }
 
 impl LocalAdmissionError {
+    pub(crate) fn pool_pressure(&self) -> bool {
+        match self {
+            Self::PoolDirtyLimit => true,
+            Self::DirtyWriteExpansionRejected { reason, .. } => reason.pool_pressure(),
+            _ => false,
+        }
+    }
+
     /// Recover the unconsumed permit from a failed release attempt.
     #[must_use]
     pub fn into_permit(self) -> Option<LocalAdmissionPermit> {
@@ -301,7 +307,10 @@ impl LocalAdmissionError {
 pub struct LocalWriteAdmission {
     issuer_id: u64,
     config: LocalAdmissionConfig,
-    usage: LocalAdmissionUsage,
+    window: DirtyWindow,
+    dirty_ops: u32,
+    outstanding_permits: u32,
+    oldest_dirty_tick: Option<u64>,
     next_permit_id: u64,
     active_permits: BTreeMap<u64, LocalAdmissionCharge>,
     started_at: Instant,
@@ -314,7 +323,7 @@ pub struct LocalWriteAdmission {
 
 impl LocalWriteAdmission {
     /// Construct an empty admission authority with a process-unique issuer.
-    pub fn new(config: LocalAdmissionConfig) -> Result<Self, LocalAdmissionError> {
+    pub fn new(config: LocalAdmissionConfig, window: DirtyWindow) -> Result<Self, LocalAdmissionError> {
         let issuer_id = NEXT_LOCAL_ADMISSION_ISSUER_ID
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
                 current.checked_add(1)
@@ -324,7 +333,10 @@ impl LocalWriteAdmission {
         Ok(Self {
             issuer_id,
             config,
-            usage: LocalAdmissionUsage::default(),
+            window,
+            dirty_ops: 0,
+            outstanding_permits: 0,
+            oldest_dirty_tick: None,
             next_permit_id: 1,
             active_permits: BTreeMap::new(),
             started_at: now,
@@ -361,11 +373,10 @@ impl LocalWriteAdmission {
         let (new_bytes, new_ops, new_permits) =
             self.checked_dirty_write_usage(dirty_bytes, dirty_ops)?;
         let charge = LocalAdmissionCharge::dirty_write(dirty_bytes, dirty_ops, self.current_tick);
-        let permit = self.issue_permit(charge)?;
-        self.usage.dirty_bytes = new_bytes;
-        self.usage.dirty_ops = new_ops;
-        self.usage.outstanding_permits = new_permits;
-        self.usage.oldest_dirty_tick = Some(match self.usage.oldest_dirty_tick {
+        let permit = self.issue_permit(charge, new_bytes)?;
+        self.dirty_ops = new_ops;
+        self.outstanding_permits = new_permits;
+        self.oldest_dirty_tick = Some(match self.oldest_dirty_tick {
             Some(oldest) => min_u64(oldest, charge.admitted_tick),
             None => charge.admitted_tick,
         });
@@ -425,14 +436,12 @@ impl LocalWriteAdmission {
         self.check_dirty_age(self.current_tick)?;
 
         let max_bytes = self.config.effective_max_dirty_bytes();
-        let new_bytes = self
-            .usage
-            .dirty_bytes
+        let new_bytes = self.window.bytes()
             .checked_add(dirty_bytes)
             .ok_or(LocalAdmissionError::DirtyBytesOverflow)?;
         if new_bytes > max_bytes {
             return Err(LocalAdmissionError::DirtyBytesHardCap {
-                in_use: self.usage.dirty_bytes,
+                in_use: self.window.bytes(),
                 requested: dirty_bytes,
                 cap: self.config.hard_max_dirty_bytes,
                 effective_cap: max_bytes,
@@ -441,19 +450,21 @@ impl LocalWriteAdmission {
 
         let max_ops = self.config.effective_max_dirty_ops();
         let new_ops = self
-            .usage
             .dirty_ops
             .checked_add(dirty_ops)
             .ok_or(LocalAdmissionError::DirtyOpsOverflow)?;
         if new_ops > max_ops {
             return Err(LocalAdmissionError::DirtyOpsHardCap {
-                in_use: self.usage.dirty_ops,
+                in_use: self.dirty_ops,
                 requested: dirty_ops,
                 cap: self.config.hard_max_dirty_ops,
                 effective_cap: max_ops,
             });
         }
 
+        if !self.window.can_hold(new_bytes) {
+            return Err(LocalAdmissionError::PoolDirtyLimit);
+        }
         Ok((new_bytes, new_ops))
     }
 
@@ -511,17 +522,19 @@ impl LocalWriteAdmission {
                 .dirty_ops
                 .checked_add(dirty_ops)
                 .ok_or(LocalAdmissionError::DirtyOpsOverflow)?;
+            if !self.window.try_grow_to(new_bytes) {
+                return Err(LocalAdmissionError::PoolDirtyLimit);
+            }
             Ok((
                 LocalAdmissionCharge::dirty_write(
                     charge_bytes,
                     charge_ops,
                     active_charge.admitted_tick,
                 ),
-                new_bytes,
                 new_ops,
             ))
         })();
-        let (expanded_charge, new_bytes, new_ops) = match expanded {
+        let (expanded_charge, new_ops) = match expanded {
             Ok(expanded) => expanded,
             Err(reason) => {
                 return Err(LocalAdmissionError::DirtyWriteExpansionRejected {
@@ -534,8 +547,7 @@ impl LocalWriteAdmission {
         };
 
         self.active_permits.insert(permit_id, expanded_charge);
-        self.usage.dirty_bytes = new_bytes;
-        self.usage.dirty_ops = new_ops;
+        self.dirty_ops = new_ops;
         self.update_peaks();
         Ok(LocalAdmissionPermit {
             charge: expanded_charge,
@@ -550,8 +562,8 @@ impl LocalWriteAdmission {
         self.refresh_tick();
         let new_permits = self.checked_permit_count()?;
         let permit =
-            self.issue_permit(LocalAdmissionCharge::metadata_mutation(self.current_tick))?;
-        self.usage.outstanding_permits = new_permits;
+            self.issue_permit(LocalAdmissionCharge::metadata_mutation(self.current_tick), self.window.bytes())?;
+        self.outstanding_permits = new_permits;
         self.update_peaks();
         Ok(permit)
     }
@@ -589,9 +601,7 @@ impl LocalWriteAdmission {
             });
         }
 
-        let Some(new_bytes) = self
-            .usage
-            .dirty_bytes
+        let Some(new_bytes) = self.window.bytes()
             .checked_sub(active_charge.dirty_bytes)
         else {
             return Err(LocalAdmissionError::ReleaseAccountingInvariant {
@@ -601,7 +611,7 @@ impl LocalWriteAdmission {
                 permit,
             });
         };
-        let Some(new_ops) = self.usage.dirty_ops.checked_sub(active_charge.dirty_ops) else {
+        let Some(new_ops) = self.dirty_ops.checked_sub(active_charge.dirty_ops) else {
             return Err(LocalAdmissionError::ReleaseAccountingInvariant {
                 issuer_id: self.issuer_id,
                 permit_id,
@@ -609,7 +619,7 @@ impl LocalWriteAdmission {
                 permit,
             });
         };
-        let Some(new_permits) = self.usage.outstanding_permits.checked_sub(1) else {
+        let Some(new_permits) = self.outstanding_permits.checked_sub(1) else {
             return Err(LocalAdmissionError::ReleaseAccountingInvariant {
                 issuer_id: self.issuer_id,
                 permit_id,
@@ -619,17 +629,20 @@ impl LocalWriteAdmission {
         };
 
         self.active_permits.remove(&permit_id);
-        self.usage.dirty_bytes = new_bytes;
-        self.usage.dirty_ops = new_ops;
-        self.usage.outstanding_permits = new_permits;
-        self.usage.oldest_dirty_tick = self
-            .active_permits
-            .values()
-            .filter(|charge| charge.is_dirty_write())
-            .map(|charge| charge.admitted_tick)
-            .min();
+        self.window.release_to(new_bytes);
+        self.dirty_ops = new_ops;
+        self.outstanding_permits = new_permits;
+        // Permit IDs follow the monotonic issuer clock. Expansion keeps
+        // that tick. Do not rescan the remaining group on every release.
+        if active_charge.is_dirty_write() && self.oldest_dirty_tick == Some(active_charge.admitted_tick) {
+            self.oldest_dirty_tick = self.active_permits.values()
+                .find(|charge| charge.is_dirty_write())
+                .map(|charge| charge.admitted_tick);
+        }
         Ok(active_charge)
     }
+
+    pub(crate) fn writeback_due(&self) -> bool { self.window.writeback_due() }
 
     pub fn apply_dynamic_tuning(&mut self, tuning: LocalAdmissionTuning) {
         self.config = self.config.with_dynamic_tuning(tuning);
@@ -637,7 +650,12 @@ impl LocalWriteAdmission {
 
     #[must_use]
     pub const fn usage(&self) -> LocalAdmissionUsage {
-        self.usage
+        LocalAdmissionUsage {
+            dirty_bytes: self.window.bytes(),
+            dirty_ops: self.dirty_ops,
+            outstanding_permits: self.outstanding_permits,
+            oldest_dirty_tick: self.oldest_dirty_tick,
+        }
     }
 
     #[must_use]
@@ -647,7 +665,7 @@ impl LocalWriteAdmission {
 
     #[must_use]
     pub fn dirty_age_exceeded(&self) -> bool {
-        self.usage.oldest_dirty_tick.is_some_and(|oldest| {
+        self.oldest_dirty_tick.is_some_and(|oldest| {
             self.current_tick().saturating_sub(oldest) > self.config.effective_max_dirty_age_ticks()
         })
     }
@@ -658,13 +676,12 @@ impl LocalWriteAdmission {
 
     fn checked_permit_count(&self) -> Result<u32, LocalAdmissionError> {
         let new_permits = self
-            .usage
             .outstanding_permits
             .checked_add(1)
             .ok_or(LocalAdmissionError::PermitOverflow)?;
         if new_permits > self.config.hard_max_permits {
             return Err(LocalAdmissionError::PermitHardCap {
-                in_use: self.usage.outstanding_permits,
+                in_use: self.outstanding_permits,
                 requested: 1,
                 cap: self.config.hard_max_permits,
             });
@@ -675,6 +692,7 @@ impl LocalWriteAdmission {
     fn issue_permit(
         &mut self,
         charge: LocalAdmissionCharge,
+        new_bytes: u64,
     ) -> Result<LocalAdmissionPermit, LocalAdmissionError> {
         let permit_id = self.next_permit_id;
         let next_permit_id =
@@ -689,6 +707,9 @@ impl LocalWriteAdmission {
                 permit_id,
             });
         }
+        if !self.window.try_grow_to(new_bytes) {
+            return Err(LocalAdmissionError::PoolDirtyLimit);
+        }
         self.active_permits.insert(permit_id, charge);
         self.next_permit_id = next_permit_id;
         Ok(LocalAdmissionPermit {
@@ -699,7 +720,7 @@ impl LocalWriteAdmission {
     }
 
     fn check_dirty_age(&self, now_tick: u64) -> Result<(), LocalAdmissionError> {
-        if let Some(oldest_tick) = self.usage.oldest_dirty_tick {
+        if let Some(oldest_tick) = self.oldest_dirty_tick {
             let effective_cap = self.config.effective_max_dirty_age_ticks();
             if now_tick.saturating_sub(oldest_tick) > effective_cap {
                 return Err(LocalAdmissionError::DirtyAgeHardCap {
@@ -714,11 +735,11 @@ impl LocalWriteAdmission {
     }
 
     fn update_peaks(&mut self) {
-        self.peak_dirty_bytes = self.peak_dirty_bytes.max(self.usage.dirty_bytes);
-        self.peak_dirty_ops = self.peak_dirty_ops.max(self.usage.dirty_ops);
+        self.peak_dirty_bytes = self.peak_dirty_bytes.max(self.window.bytes());
+        self.peak_dirty_ops = self.peak_dirty_ops.max(self.dirty_ops);
         self.peak_outstanding_permits = self
             .peak_outstanding_permits
-            .max(self.usage.outstanding_permits);
+            .max(self.outstanding_permits);
     }
 
     /// Snapshot peak and current usage, then begin a new interval at current usage.
@@ -728,15 +749,15 @@ impl LocalWriteAdmission {
             peak_dirty_bytes: self.peak_dirty_bytes,
             peak_dirty_ops: self.peak_dirty_ops,
             peak_outstanding_permits: self.peak_outstanding_permits,
-            current_dirty_bytes: self.usage.dirty_bytes,
-            current_dirty_ops: self.usage.dirty_ops,
-            current_outstanding_permits: self.usage.outstanding_permits,
+            current_dirty_bytes: self.window.bytes(),
+            current_dirty_ops: self.dirty_ops,
+            current_outstanding_permits: self.outstanding_permits,
             current_tick: self.current_tick,
             since: self.last_snapshot,
         };
-        self.peak_dirty_bytes = self.usage.dirty_bytes;
-        self.peak_dirty_ops = self.usage.dirty_ops;
-        self.peak_outstanding_permits = self.usage.outstanding_permits;
+        self.peak_dirty_bytes = self.window.bytes();
+        self.peak_dirty_ops = self.dirty_ops;
+        self.peak_outstanding_permits = self.outstanding_permits;
         self.last_snapshot = Instant::now();
         snapshot
     }
@@ -787,7 +808,26 @@ mod tests {
     use super::*;
 
     fn test_admission(config: LocalAdmissionConfig) -> LocalWriteAdmission {
-        LocalWriteAdmission::new(config).expect("issuer identity available")
+        LocalWriteAdmission::new(config, DirtyWindow::isolated_for_test()).expect("issuer identity available")
+    }
+
+    #[test]
+    fn oldest_live_dirty_tick_skips_metadata_and_follows_surviving_permits() {
+        let mut admission = test_admission(LocalAdmissionConfig::default());
+        let meta = admission.try_admit_metadata_mutation().unwrap();
+        let first = admission.try_admit_dirty_write(1, 1).unwrap();
+        admission.advance_tick();
+        let middle = admission.try_admit_dirty_write(1, 1).unwrap();
+        admission.advance_tick();
+        let last = admission.try_admit_dirty_write(1, 1).unwrap();
+        let first = admission.try_expand_dirty_write(first, 1, 0).unwrap();
+        admission.release(middle).unwrap();
+        assert_eq!(admission.usage().oldest_dirty_tick, Some(first.charge().admitted_tick));
+        admission.release(first).unwrap();
+        assert_eq!(admission.usage().oldest_dirty_tick, Some(last.charge().admitted_tick));
+        admission.release(last).unwrap();
+        assert_eq!(admission.usage().oldest_dirty_tick, None);
+        admission.release(meta).unwrap();
     }
 
     #[test]

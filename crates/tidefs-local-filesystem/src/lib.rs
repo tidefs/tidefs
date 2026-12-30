@@ -3043,10 +3043,6 @@ pub struct FilesystemDatasetEngine {
     metadata_base: Option<crate::types::RootAuthenticationCode>,
     mutation_recorded_commit_group_write: bool,
     domain_registry: SpaceDomainRegistry,
-    /// Runtime write-admission state with hard dirty-byte/op/age caps.
-    /// Every dirty producer must acquire a [`LocalAdmissionPermit`] before
-    /// work enters any tracked queue or buffer.
-    write_admission: LocalWriteAdmission,
     /// One outstanding admission permit per dirty inode not yet committed.
     /// Contiguous writes expand the owning inode's conserved charge; newly
     /// disconnected ranges add dirty-operation debt without another slot.
@@ -3128,6 +3124,9 @@ pub struct FilesystemDatasetEngine {
     /// tidefs-queue-root: local_fs.write_buffers
     /// admission: LocalAdmissionPermit  service_curve: filesystem-owned bounded work
     write_buffers: BTreeMap<InodeId, WriteBuffer>,
+    /// The issuer outlives the buffers, rollback image and pending permits.
+    /// Its Pool credit returns last on teardown, including a failed mount.
+    write_admission: LocalWriteAdmission,
     // Cold, validated read-only intent projection. Never part of writeback,
     // replay retirement, a content version, or filesystem accounting.
     read_only_overwrites: BTreeMap<InodeId, WriteBuffer>,
@@ -10199,7 +10198,7 @@ impl PoolDatasetOwner {
             mutation_recorded_commit_group_write: false,
             domain_registry: SpaceDomainRegistry::new(),
             state_before_transaction: None,
-            write_admission: LocalWriteAdmission::new(Default::default())?,
+            write_admission: LocalWriteAdmission::new(Default::default(), store.dirty_window())?,
             pending_permits: BTreeMap::new(),
             buffered_space: BTreeMap::new(),
             staged_checkpoint: None,
@@ -16817,14 +16816,15 @@ impl PoolDatasetOwner {
                 Ok(())
             }
             Err(error) => {
-                let reason = error.to_string();
+                let refusal = FileSystemError::from_admission(&error);
                 if let Some(permit) = error.into_permit() {
                     let replaced = self.filesystem.pending_permits.insert(inode_id, permit);
                     debug_assert!(replaced.is_none());
                 } else {
                     self.filesystem.mutation_requires_reopen = true;
+                    return Err(FileSystemError::CorruptState { reason: "dirty expansion lost its permit" });
                 }
-                Err(FileSystemError::DirtyAdmissionRejected { reason })
+                Err(refusal)
             }
         }
     }
@@ -16876,31 +16876,49 @@ impl PoolDatasetOwner {
         } else {
             admission.check_dirty_write(dirty_bytes, dirty_ops)
         };
-        match check {
-            Ok(()) => Ok(false),
-            Err(_)
-                if !self.filesystem.in_transaction
-                    && !self.filesystem.pending_permits.is_empty() =>
-            {
-                if self.installing_member_batch() { return Err(FileSystemError::DirtyAdmissionDeferred); }
-                // This commit contains only previously accepted work. The
-                // incoming write has not earned a permit or touched live
-                // state. A clean refusal must not undo those acknowledgements.
-                self.commit_with_cleanup()?;
-                Ok(true)
-            }
-            Err(error) => Err(error.into()),
+        if self.filesystem.in_transaction || self.filesystem.pending_permits.is_empty() {
+            return check.map(|()| false).map_err(Into::into);
         }
+        // A soft request to drain must not turn a funded overwrite into
+        // extra work or force a publisher while a disjoint job is posted.
+        if check.is_ok() && (dirty_bytes == 0 || !admission.writeback_due() || self.installing_member_batch()) {
+            return Ok(false);
+        }
+        if self.installing_member_batch() { return Err(FileSystemError::DirtyAdmissionDeferred); }
+        // Only previously accepted work. Replan against the new predecessor
+        // on success. A refusal cannot undo the existing acknowledgements.
+        self.commit_with_cleanup()?;
+        Ok(true)
     }
 
-    /// Release all outstanding admission permits after a successful SYNC.
-    fn release_pending_permits(&mut self) -> Result<()> {
-        while let Some((inode_id, permit)) = self.filesystem.pending_permits.pop_first() {
-            if let Err(error) = self.filesystem.write_admission.release(permit) {
+    /// Only this epoch's permits are in the map. A detached checkpoint
+    /// owns its own map, but the same issuer continues to charge both.
+    fn release_pending_permits(&mut self, rollback: bool) -> Result<()> {
+        use std::ops::Bound::{Excluded, Unbounded};
+        let fs = &mut *self.filesystem;
+        let restored = rollback && !fs.write_buffers.is_empty();
+        if restored && !fs.write_buffers.iter().all(|(id, image)| {
+            fs.pending_permits.get(id).is_some_and(|p| p.charge().dirty_bytes >= image.buffered_bytes() as u64)
+        }) {
+            return Err(FileSystemError::CorruptState { reason: "restored buffer has no covering permit" });
+        }
+        let mut start = Unbounded;
+        loop {
+            let entry = if restored {
+                // No scratch map or new admission during undo. Keep the
+                // original permit (including its age) until publication.
+                let Some(&id) = fs.pending_permits.range((start, Unbounded))
+                    .map(|(id, _)| id).find(|id| !fs.write_buffers.contains_key(*id))
+                else { break; };
+                start = Excluded(id);
+                fs.pending_permits.remove_entry(&id)
+            } else {
+                fs.pending_permits.pop_first()
+            };
+            let Some((id, permit)) = entry else { break; };
+            if let Err(error) = fs.write_admission.release(permit) {
                 let reason = error.to_string();
-                if let Some(permit) = error.into_permit() {
-                    self.filesystem.pending_permits.insert(inode_id, permit);
-                }
+                if let Some(permit) = error.into_permit() { fs.pending_permits.insert(id, permit); }
                 return Err(FileSystemError::DirtyAdmissionRejected { reason });
             }
         }
@@ -20864,7 +20882,8 @@ impl PoolDatasetOwner {
         self.charge_mutation();
         let fs = &self.filesystem;
         fs.auto_commit || fs.uncommitted_mutation_count >= fs.max_uncommitted_mutations
-            || (!fs.in_transaction && fs.commit_group.should_quiesce() && !self.installing_member_batch())
+            || (!fs.in_transaction && !self.installing_member_batch()
+                && (fs.commit_group.should_quiesce() || fs.write_admission.writeback_due()))
     }
 
     fn charge_mutation(&mut self) {
@@ -22893,7 +22912,8 @@ impl PoolDatasetOwner {
     pub fn commit_group_maintenance_tick(&mut self) -> Result<bool> {
         self.ensure_mutation_allowed("run commit-group maintenance")?;
         let should_commit = match self.filesystem.commit_group.phase {
-            CommitGroupPhase::Open => self.filesystem.commit_group.should_quiesce(),
+            CommitGroupPhase::Open => self.filesystem.commit_group.should_quiesce()
+                || (!self.filesystem.in_transaction && self.filesystem.write_admission.writeback_due()),
             CommitGroupPhase::Quiesce => {
                 self.filesystem.commit_group.quiesce_timed_out()
                     || self.filesystem.commit_group.inflight_writes == 0
@@ -23114,7 +23134,7 @@ impl PoolDatasetOwner {
         self.filesystem.state.dirty_inodes.clear();
         self.filesystem.state.dirty_dirs.clear();
         self.filesystem.dirty_set.clear();
-        self.release_pending_permits()
+        self.release_pending_permits(false)
     }
 
     // A held victim has not reached this point. Only the posted rename
@@ -23535,12 +23555,6 @@ impl PoolDatasetOwner {
             self.filesystem.state.dirty_inodes.clear();
             self.filesystem.state.dirty_dirs.clear();
             self.filesystem.dirty_set.clear();
-            if let Err(error) = self.release_pending_permits() {
-                self.filesystem.mutation_requires_reopen = true;
-                eprintln!(
-                    "failed to release rolled-back admission permits; reopen required: {error}"
-                );
-            }
 
             // Restore side ledgers to pre-transaction state (#5980).
             if let Some(old_write_buffers) = delta.old_write_buffers {
@@ -23550,6 +23564,12 @@ impl PoolDatasetOwner {
             // Rollback can restore previously staged buffers. Never expose an
             // unreserved restored buffer to a sibling writer.
             self.reconcile_all_buffered_claims();
+            if let Err(error) = self.release_pending_permits(true) {
+                self.filesystem.mutation_requires_reopen = true;
+                eprintln!(
+                    "failed to release rolled-back admission permits; reopen required: {error}"
+                );
+            }
             self.filesystem.state.quota_table = delta.old_quota_table;
             self.filesystem.state.space_accounting = delta.old_space_accounting;
             self.filesystem
@@ -24993,6 +25013,88 @@ mod mutation_reopen_fence_tests {
     }
 
     #[test]
+    fn shared_dirty_window_keeps_restored_buffers_until_publication() {
+        let root = tempfile::tempdir().unwrap();
+        let mut fs = LocalFileSystem::open(root.path()).unwrap();
+        let a = fs.create_file("/a", 0o600).unwrap().inode_id;
+        let b = fs.create_file("/b", 0o600).unwrap().inode_id;
+        fs.sync_all().unwrap();
+        fs.set_auto_commit(false).unwrap();
+        fs.write_file("/a", 0, &[1; 4096]).unwrap();
+        fs.write_file("/b", 0, &[2; 4096]).unwrap();
+        // Supply exactly the post-undo map and leave both permits live.
+        // No release operation is allowed to allocate a replacement permit.
+        let charge = fs.filesystem.pending_permits[&a].charge();
+        let removed = fs.filesystem.write_buffers.remove(&b).unwrap();
+        fs.release_pending_permits(true).unwrap();
+        assert_eq!(fs.filesystem.pending_permits[&a].charge(), charge);
+        assert!(!fs.filesystem.pending_permits.contains_key(&b));
+        assert_eq!(fs.store.dirty_bytes(), 4096);
+        fs.filesystem.write_buffers.insert(b, removed);
+        assert!(fs.release_pending_permits(true).is_err());
+        assert_eq!(fs.store.dirty_bytes(), 4096);
+        fs.try_admit_write(b, 4096, 1).unwrap();
+        fs.sync_all().unwrap();
+        assert_eq!(fs.store.dirty_bytes(), 0);
+    }
+
+    #[test]
+    fn shared_dirty_window_covers_files_and_volumes_in_either_order() {
+        for volume_first in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let mut fs = LocalFileSystem::open(root.path()).unwrap();
+            fs.create_volume_dataset("vol", DatasetId::from_bytes([0x41; 16]), 4 << 20,
+                Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local).unwrap();
+            let id = fs.create_file("/file", 0o640).unwrap().inode_id;
+            fs.sync_all().unwrap();
+            fs.set_auto_commit(false).unwrap();
+            let mut volume = fs.open_pool_volume("vol").unwrap();
+            let cap = fs.store.dirty_limit();
+            let mut other = fs.store.dirty_window();
+            assert!(other.try_grow_to(cap - 4096));
+            let file = [0x34; 4096];
+            let block = [0x45; 4096];
+            let before = fs.store.generation();
+            fs.begin_transaction().unwrap();
+            if volume_first {
+                fs.write_pool_volume_blocks(&mut volume, 0, &block).unwrap();
+                assert!(matches!(fs.write_file("/file", 0, &file), Err(FileSystemError::DirtyAdmissionDeferred)));
+                assert!(fs.filesystem.pending_permits.is_empty());
+                assert!(fs.read_file("/file").unwrap().is_empty());
+                fs.zero_pool_volume_blocks(&mut volume, 0, 1).unwrap();
+            }
+            fs.write_file("/file", 0, &[1; 4096]).unwrap();
+            fs.write_file("/file", 0, &file).unwrap();
+            let charge = fs.filesystem.pending_permits[&id].charge();
+            assert_eq!(fs.store.dirty_bytes(), cap);
+            assert!(matches!(fs.write_file("/file", 4096, b"!"), Err(FileSystemError::DirtyAdmissionDeferred)));
+            assert_eq!(fs.filesystem.pending_permits[&id].charge(), charge);
+            assert!(matches!(fs.write_pool_volume_blocks(&mut volume, 0, &block), Err(FileSystemError::DirtyAdmissionDeferred)));
+            assert_eq!(fs.read_pool_volume_blocks(&volume, 0, 1).unwrap(), [0; 4096]);
+            assert_eq!(fs.read_file("/file").unwrap(), file);
+            assert_eq!(fs.store.generation(), before);
+            fs.rollback_transaction().unwrap();
+            assert_eq!(fs.store.dirty_bytes(), cap - 4096);
+            assert!(fs.read_file("/file").unwrap().is_empty());
+            fs.write_pool_volume_blocks(&mut volume, 0, &block).unwrap();
+            assert_eq!(fs.store.dirty_bytes(), cap);
+            fs.flush_pool_volume(&mut volume).unwrap();
+            assert_eq!(fs.store.dirty_bytes(), cap - 4096);
+            drop(other);
+            fs.write_file("/file", 0, &file).unwrap();
+            fs.sync_all().unwrap();
+            assert_eq!(fs.store.dirty_bytes(), 0);
+            fs.close_mounted().unwrap();
+            drop((volume, fs));
+            let fs = LocalFileSystem::open(root.path()).unwrap();
+            let volume = fs.open_pool_volume("vol").unwrap();
+            assert_eq!(fs.read_pool_volume_blocks(&volume, 0, 1).unwrap(), block);
+            assert_eq!(fs.read_file("/file").unwrap(), file);
+            assert_eq!(fs.store.dirty_bytes(), 0);
+        }
+    }
+
+    #[test]
     fn refused_write_admission_commit_keeps_acknowledged_group() {
         let root = tempfile::tempdir().unwrap();
         let mut fs = LocalFileSystem::open(root.path()).unwrap();
@@ -25002,6 +25104,7 @@ mod mutation_reopen_fence_tests {
         fs.set_write_buffer_flush_threshold_bytes(1 << 20).unwrap();
         fs.filesystem.write_admission = LocalWriteAdmission::new(
             crate::admission::LocalAdmissionConfig::new(4096, 128, 128, 2),
+            fs.store.dirty_window(),
         )
         .unwrap();
         let before = fs.selected_committed_root_summary().unwrap();
@@ -25019,6 +25122,7 @@ mod mutation_reopen_fence_tests {
         ));
         assert_eq!(fs.selected_committed_root_summary().unwrap(), before);
         assert_eq!(fs.lookup("/acknowledged").unwrap(), prior.inode_id);
+        assert_eq!(fs.store.dirty_bytes(), first.len() as u64);
         assert_eq!(fs.read_file("/file").unwrap(), first);
         assert!(fs.filesystem.pending_permits.contains_key(&file));
 
@@ -25116,6 +25220,7 @@ mod mutation_reopen_fence_tests {
         fs.set_auto_commit(false).unwrap();
         fs.filesystem.write_admission = LocalWriteAdmission::new(
             crate::admission::LocalAdmissionConfig::new(1 << 20, 128, 128, 1),
+            fs.store.dirty_window(),
         )
         .unwrap();
         let before = fs.selected_committed_root_summary().unwrap();

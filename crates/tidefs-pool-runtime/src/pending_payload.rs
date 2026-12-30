@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Unpublished dataset payload on one imported pool. These are transient debits,
-//! not allocator receipts, memory limits or durable acknowledgements.
+//! not allocator receipts or durable acknowledgements.
 use super::{DatasetId, PoolRuntime, PoolRuntimeError, Result};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::num::NonZeroU64;
 
 /// A hosted singleton already advanced the append cursor at issue. The
@@ -277,14 +278,129 @@ impl Ledger {
 #[derive(Debug)]
 pub(super) struct PendingPayload {
     ledger: Mutex<Ledger>,
+    // Logical dirty bytes have a different lifetime from physical payment.
+    // A volume can return space after releasing the Pool owner. A file
+    // retains its permits even when its physical debit becomes a seal.
+    dirty: OnceLock<DirtyBudget>,
     // One import, one publication authority. A lost completion must be
     // able to revoke it while a different attachment holds the owner.
     fenced: std::sync::atomic::AtomicBool,
 }
 
+/// One limit for all open and detached writers on an import. Independent
+/// of scratch, read replies and the space to publish already accepted data.
+pub const MAX_DIRTY_BYTES: u64 = 256 << 20;
+
+#[derive(Debug)]
+struct DirtyBudget {
+    limit: u64,
+    used: AtomicU64,
+}
+
+impl DirtyBudget {
+    fn used(&self) -> u64 { self.used.load(Ordering::Acquire) }
+}
+
+/// One nontransferable balance per filesystem issuer or volume handle.
+/// No entry per write. Returning a balance only subtracts this holder's
+/// share from the *current* total, never an old snapshot of sibling use.
+#[derive(Debug)]
+pub struct DirtyWindow {
+    owner: Arc<PendingPayload>,
+    held: u64,
+}
+
+impl PoolRuntime {
+    /// Includes other filesystems, detached publication cuts and volumes.
+    /// A snapshot is not a reservation.
+    pub fn dirty_bytes(&self) -> u64 {
+        self.pending_payload.dirty.get().map_or(0, DirtyBudget::used)
+    }
+
+    pub fn dirty_limit(&self) -> u64 {
+        self.pending_payload.dirty.get().map_or(MAX_DIRTY_BYTES, |budget| budget.limit)
+    }
+
+    // First admission fixes the policy even for an offline writer. Never
+    // replace a balance already shared with a detached handle.
+    #[cfg(target_os = "linux")]
+    pub(super) fn set_import_dirty_limit(&self, mib: Option<u64>) -> std::io::Result<()> {
+        let limit = mib.unwrap_or(MAX_DIRTY_BYTES >> 20);
+        if !(4..=(MAX_DIRTY_BYTES >> 20)).contains(&limit) {
+            return Err(std::io::Error::other("expected dirty-mib in 4..=256"));
+        }
+        if self.pending_payload.budget(limit << 20).limit != limit << 20 {
+            return Err(std::io::Error::other("Pool already admitted a different dirty limit"));
+        }
+        Ok(())
+    }
+
+    pub fn dirty_window(&self) -> DirtyWindow {
+        DirtyWindow { owner: Arc::clone(&self.pending_payload), held: 0 }
+    }
+}
+
+impl DirtyWindow {
+    #[cfg(feature = "root-sync-fault")]
+    pub fn isolated_for_test() -> Self {
+        Self { owner: Arc::new(PendingPayload::new(0)), held: 0 }
+    }
+
+    pub const fn bytes(&self) -> u64 { self.held }
+
+    /// Scheduling only. Check the real price at admission even if this
+    /// probe succeeded. Neither replacement nor release needs free space.
+    pub fn can_hold(&self, next: u64) -> bool {
+        next <= self.held || next - self.held <= self.owner.dirty.get()
+            .map_or(MAX_DIRTY_BYTES, |budget| budget.limit - budget.used())
+    }
+
+    /// Start draining substantial contributors with a quarter of the Pool
+    /// window still free. Do not turn every small writer into a sync writer
+    /// behind a large one. Inside the last MiB any holder can help.
+    pub fn writeback_due(&self) -> bool {
+        if self.held == 0 { return false; }
+        let budget = self.owner.dirty.get().expect("funded window");
+        let free = budget.limit - budget.used();
+        free <= budget.limit / 4 && (self.held >= budget.limit / 4 || free <= 1 << 20)
+    }
+
+    /// Charge the high water before dropping the owner or changing a map.
+    /// A failed claim returns the excess to the same account.
+    #[must_use]
+    pub fn try_grow_to(&mut self, next: u64) -> bool {
+        let extra = next.checked_sub(self.held).expect("dirty growth cannot release a live edit");
+        if extra == 0 { return true; }
+        let budget = self.owner.budget(MAX_DIRTY_BYTES);
+        if budget.used.fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+            current.checked_add(extra).filter(|n| *n <= budget.limit)
+        }).is_err() { return false; }
+        self.held = next;
+        true
+    }
+
+    pub fn release_to(&mut self, next: u64) {
+        let freed = self.held.checked_sub(next).expect("dirty debit underflow");
+        if freed == 0 { return; }
+        let budget = self.owner.dirty.get().expect("funded window");
+        let prior = budget.used.fetch_sub(freed, Ordering::AcqRel);
+        assert!(prior >= freed);
+        self.held = next;
+    }
+}
+
+impl Drop for DirtyWindow {
+    fn drop(&mut self) { self.release_to(0); }
+}
+
 impl PendingPayload {
+    fn budget(&self, limit: u64) -> &DirtyBudget {
+        self.dirty.get_or_init(|| DirtyBudget { limit, used: AtomicU64::new(0) })
+    }
+
     pub(super) fn new(root_price: u64) -> Self {
         Self {
+            dirty: OnceLock::new(),
             ledger: Mutex::new(Ledger {
                 fixed: 0, roots: 0, staged: 0, replacing: 0, volumes: 0, rooted_volume_fixed: 0,
                 root_price, frontier: 0, seals: [const { None }; SEALS],

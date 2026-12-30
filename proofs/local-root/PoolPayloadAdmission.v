@@ -403,3 +403,64 @@ Example cleared_pressure_does_not_defer :
   pressure_for_admission 1 (1 :: 0 :: nil) (0 :: 0 :: nil) = 0.
 Proof. reflexivity. Qed.
 Print Assumptions admission_uses_current_pressure.
+
+Module DirtyWindow.
+(* A writer owns just its contribution, including any older cut still
+   using its account. Grow before funding the disk claim. Do not spend a
+   reduction while the old image is still visible outside the owner lock. *)
+Definition acquire limit peers old next := replace limit peers old (Nat.max old next).
+Theorem covers_both limit peers old next held :
+  peers + old <= limit -> acquire limit peers old next = Some held ->
+  held <= limit /\ peers + old <= held /\ peers + next <= held.
+Proof.
+  unfold acquire, replace. intros Bound.
+  destruct ((Nat.max old next <=? old) || (peers + Nat.max old next <=? limit)) eqn:E;
+    intros H; inversion H; subst. apply Bool.orb_true_iff in E.
+  destruct E as [E|E]; apply Nat.leb_le in E; lia.
+Qed.
+Theorem refuse_before_funding limit peers old next :
+  peers + old <= limit -> limit < peers + next -> acquire limit peers old next = None.
+Proof. unfold acquire. intros. apply refuse_overcommit; lia. Qed.
+(* Siblings may have changed their debits during the detached copy.
+   Completion shrinks only the calling writer. Refusal keeps its old
+   debit. Neither may restore an old snapshot of the Pool total. *)
+Theorem settle limit live_peers old next (accepted : bool) :
+  replace limit live_peers (Nat.max old next) (if accepted then next else old) =
+  Some (live_peers + (if accepted then next else old)).
+Proof. apply release_works_even_under_pressure. destruct accepted; lia. Qed.
+Theorem cut_returns_only_its_permits limit peers sealed younger :
+  replace limit peers (sealed + younger) younger = Some (peers + younger).
+Proof. apply release_works_even_under_pressure. lia. Qed.
+Theorem competing_writer limit peers a b x y held :
+  peers + b + a <= limit -> acquire limit (peers + b) a x = Some held ->
+  limit < peers + Nat.max a x + y -> acquire limit (peers + Nat.max a x) b y = None.
+Proof. intros B A L. pose proof (covers_both _ _ _ _ _ B A).
+  apply refuse_before_funding; lia. Qed.
+Print Assumptions covers_both.
+Print Assumptions settle.
+Print Assumptions cut_returns_only_its_permits.
+Print Assumptions competing_writer.
+End DirtyWindow.
+
+Module DirtyPressure.
+(* A substantial holder can settle an existing group early. Near the
+   hard limit even small exports participate. This is scheduling, not
+   authorization, and it never clears a saved failure. *)
+Definition due limit margin total own :=
+  (0 <? own) && (limit - limit / 4 <=? total) &&
+  ((limit / 4 <=? own) || (limit - total <=? margin)).
+Lemma full_needs_service limit margin own :
+  0 < own -> due limit margin limit own = true.
+Proof. intro H. unfold due. apply Bool.andb_true_iff. split.
+  - apply Bool.andb_true_iff. split; [apply Nat.ltb_lt|apply Nat.leb_le]; lia.
+  - apply Bool.orb_true_iff. right. apply Nat.leb_le. lia.
+Qed.
+Lemma no_clean_flush limit margin total : due limit margin total 0 = false.
+Proof. reflexivity. Qed.
+Lemma small_busy_writer limit margin total own :
+  own < limit / 4 -> margin < limit - total -> due limit margin total own = false.
+Proof. intros A B. unfold due. rewrite (proj2 (Nat.leb_gt _ _) A), (proj2 (Nat.leb_gt _ _) B).
+  apply Bool.andb_false_r. Qed.
+Print Assumptions full_needs_service.
+Print Assumptions small_busy_writer.
+End DirtyPressure.

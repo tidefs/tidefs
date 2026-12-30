@@ -4924,7 +4924,7 @@ fn pool_status(
     let attr_sampling = cache_report.as_ref().map(|report| report.attr_sampling);
     use tidefs_cache_core::BudgetCategory::{DataCache, InodeState};
     let (topology, reopen_required, carrier_statfs, capacity, read_cache_budget, inode_stats,
-        data_charges, inode_rows, release_debt) = match admin {
+        data_charges, inode_rows, release_debt, dirty) = match admin {
         LiveOwnerAdmin::Fuse { pool_owner, .. } => {
             // The engine's statfs would acquire this owner internally. Take
             // the owner just once, without waiting behind member I/O, and
@@ -4948,6 +4948,7 @@ fn pool_status(
                 Some(data_charges),
                 budget.partition_charges(InodeState),
                 owner.pool_runtime().volume_reclaim_debt(),
+                (owner.pool_runtime().dirty_bytes(), owner.pool_runtime().dirty_limit()),
             )
         }
         #[cfg(feature = "block-volume")]
@@ -4962,6 +4963,7 @@ fn pool_status(
                 None,
                 Vec::new(),
                 runtime.volume_reclaim_debt(),
+                (runtime.dirty_bytes(), runtime.dirty_limit()),
             ),
             Err(std::sync::TryLockError::WouldBlock) => return pool_status_owner_busy(),
             Err(std::sync::TryLockError::Poisoned(_)) => {
@@ -5025,6 +5027,7 @@ fn pool_status(
     if request.output.wants_json() {
         let mut status =
             pool_status_json(manifest, carrier_statfs, physical_capacity, &topology, access);
+        status["pool_dirty"] = json!({"current_bytes": dirty.0, "limit_bytes": dirty.1});
         #[cfg(target_os = "linux")]
         {
             let service = match admin {

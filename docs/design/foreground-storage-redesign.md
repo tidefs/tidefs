@@ -73,6 +73,88 @@ including sync tails, against the parent, stock and OpenZFS. A stalled
 independent read, an incorrect acknowledgement or recovery, or worse
 settled performance rejects the design; component timings cannot pass it.
 
+In four interleaved rounds, remove six entries in each of twelve groups,
+including hard links, open files and directories. Sync the parent with
+handles held and again after release. Cut the guest, check names and bytes
+twice on fresh import, then export. The second sync covers names, not
+necessarily reclamation of every last reference. All sixteen cuts matched.
+Medians in the same disposable guest:
+
+| build | removal through final directory sync | p95 sync while held | member flushes | setup through export |
+| --- | ---: | ---: | ---: | ---: |
+| `f4492140b7` | 1.43 s | 229 ms | 24 | 13.99 s |
+| prior `b3c2abd835` | 1.40 s | 219 ms | 24 | 13.44 s |
+| stock `8932c1e37b` | 2.33 s | 424 ms | 106 | 17.47 s |
+| OpenZFS | 0.38 s | 95 ms | 12 | 8.95 s |
+
+Releasing the owner allowed progress under a held read. It did not
+improve this workload over the parent. Do not ship it as a speedup.
+The two waits are not interchangeable. In `raw_receipt_selection`,
+recovery can select a higher generation from just one normal copy.
+Durably prepare all its dependencies before issuing that copy. Sync
+the selection before acknowledgement. The reserved-intent experiment
+also orders a durable body before a durable head. Neither a deleted
+barrier nor retrying the earlier direct-fsync trial solves this gap.
+
+### Bound the dirty working set once per import
+
+In `f4492140b7`, opening another filesystem creates another independent
+256 MiB allowance. A volume export can grow a private map until *disk*
+admission refuses it. A fast provider can return all its input slots
+while those edits still occupy memory. Counting only parked requests,
+checking each mount separately, or equating encoded disk price with
+memory cannot bound this sum. A sparse map can hold tombstones with no
+new payload at all.
+
+Use the existing PoolRuntime import ledger. One dirty window, by default
+the ordinary 256 MiB file limit, covers **all** its filesystem engines
+and private volume handles. Before Linux host registration, the owner reads
+an optional `dirty-mib` from `/run/tidefs/host-io` under the same ownership
+rules as `transient-mib`. Accept 4 to 256 MiB, inclusive. Bad values fail
+registration. The first charge or registration fixes that import's policy.
+Offline imports use the default. This is separate from the provider's
+node-wide transfer grant. Filesystem policy can restrict age, bytes,
+operations and permits further. Count newly covered file bytes, not
+all calls to write. A pending file group keeps its permits across close
+and selection, including a detached cut and a younger generation. Volume
+semantics supply a delta for just the touched leaves, including their
+base spans and discarded blocks. No reread of the dirty set and no new
+per-write registry. Preserve the old cost until the underlying map has
+released it. On rollback, a restored file buffer keeps its upper bound
+and original age. A selected cut returns only its own permits. IDs are
+monotonic; find the first surviving data permit instead of walking the
+remaining group for the minimum tick after each release. Replacing already funded rows, selecting a root, rollback
+and teardown must not require free room in the dirty window.
+
+Charge before accepting the input. Pressure is not a media error, a
+reason to overwrite a sibling's credit, or permission to commit a
+private edit. Give older eligible work its ordinary drain turn. A clean
+refusal preserves the visible overlay and does not issue a receipt.
+On file growth, normal group boundaries or between ublk batches, the Pool
+asks holders of at least a quarter of the allowance to drain at 75%
+occupancy. Inside the last MiB even small contributors can help. This
+is not another barrier receipt. Only local writable exports participate
+in the block poll. Use their existing FLUSH path for the whole private
+image and save the first error for the next barrier. A slow member can
+therefore delay a queue batch. Raw private handles and explicit file
+transactions cannot be forced to publish. A writer whose peers still
+own the available bytes can get `EAGAIN`, never speculative success.
+Keep transfer and completion capacity, allocator reserves and quota
+independent. No new replay state, format, host executor or close policy.
+A small machine reaches the shared limit earlier than many separate
+limits. At scale, the cost is a short shared charge update, not a walk
+of all files or exports. This is a bound on admitted dirty data, not
+on total RSS, unrelated metadata, cache, or all Pools on a node.
+
+Reject a double charge, early release, changed bytes on refusal, or
+an unflushable writer at capacity. Check the last available byte and
+one beyond it, mixed file and volume pressure in both orders, a held
+publication, rollback and export, then cold recovery on the mounted and
+block carriers. The [shared window check](../../validation/local-volume-snapshot-identity/README.md#share-the-dirty-data-allowance-across-fuse-and-ublk)
+uses a real file and volume on one import. Compare accepted work through final sync and recovery
+against the parent, stock and OpenZFS; a lower peak obtained by dropping
+work is not a performance improvement.
+
 ### Pass the drained writer to label export
 
 The shared raw mutation gate in `33c4e0a006` checks guarded writes as

@@ -517,7 +517,7 @@ impl fmt::Display for FileSystemError {
             Self::LifecycleError { reason } => write!(f, "mount refused by lifecycle: {reason}"),
             Self::DatasetLocked { reason } => write!(f, "dataset is locked: {reason}"),
             Self::RenameBindingChanged => write!(f, "rename binding changed before publication"),
-            Self::DirtyAdmissionDeferred => write!(f, "dirty admission awaits a member completion"),
+            Self::DirtyAdmissionDeferred => write!(f, "dirty admission awaits writeback or member completion"),
             Self::DirtyAdmissionRejected { reason } => write!(f, "write admission rejected: {reason}"),
             #[cfg(feature = "replication-io")]
             Self::MalformedSenderAuthority { reason } => {
@@ -651,6 +651,7 @@ impl From<PoolRuntimeError> for FileSystemError {
                     source,
                 }
             }
+            PoolRuntimeError::DirtyWindowFull => Self::DirtyAdmissionDeferred,
             PoolRuntimeError::PublicationRequiresReopen => Self::MutationRequiresReopen {
                 operation: "publish canonical Pool root",
             },
@@ -735,11 +736,16 @@ impl From<tidefs_dataset_lifecycle::LifecycleError> for FileSystemError {
     }
 }
 
+impl FileSystemError {
+    pub(crate) fn from_admission(e: &crate::admission::LocalAdmissionError) -> Self {
+        if e.pool_pressure() { return Self::DirtyAdmissionDeferred; }
+        Self::DirtyAdmissionRejected { reason: e.to_string() }
+    }
+}
+
 impl From<crate::admission::LocalAdmissionError> for FileSystemError {
     fn from(e: crate::admission::LocalAdmissionError) -> Self {
-        FileSystemError::DirtyAdmissionRejected {
-            reason: e.to_string(),
-        }
+        Self::from_admission(&e)
     }
 }
 
