@@ -1156,12 +1156,15 @@ New functionality waits for the [performance gate](TEST_SIGNAL_POLICY.md#perform
 on the path it extends. No second stack, parallel format or standalone
 framework is a deliverable.
 
-**Taken — snajpagent, storage engine design in `docs/ARCHITECTURE.md`.**
-Specify the shared path from filesystem and volume operations to media
-and back through recovery, including paged indexes, backreferences,
-execution lanes, cluster fencing and memory under pressure. Require
-bounded small-machine operation and competitive full workloads, not a
-second stack. Design only; no change to other implementation claims.
+The [shared engine design](ARCHITECTURE.md#storage-engine-from-the-operation-down)
+now names the boundaries from a caller's obligation to placement, recovery
+and reuse. Implementation remains open. Replace the resident inventories
+and whole-graph rebuilds, transfer actual buffer charges and run ordinary
+and maintenance work through the same checked operations. Keep separate
+execution lanes. Check the [memory envelopes](ARCHITECTURE.md#two-worked-envelopes),
+[generated code](ARCHITECTURE.md#check-the-generated-path) and
+[full carrier outcomes](ARCHITECTURE.md#carrier-decisions). None of the
+sizing examples establishes a supported configuration or OpenZFS parity.
 
 #### First changes on the existing local paths
 

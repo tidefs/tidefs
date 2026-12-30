@@ -18,6 +18,10 @@ current source, and the [product backlog](PRODUCT_BACKLOG.md#delivery-order). Cl
 output apply only when deciding what TideFS may publish; they do not select or
 block ordinary implementation work.
 
+For the proposed replacement of whole-Pool working sets and serialized
+I/O, see [Storage engine from the operation down](#storage-engine-from-the-operation-down).
+For the existing implementation, see the [source map](#current-runtime-and-authority-map).
+
 ## App Entrypoints
 
 | Path | Source role |
@@ -531,6 +535,1156 @@ part of the named local block carrier that publishes one exact volume root in
 the shared Pool authority and performs real namespaced read/write/flush through
 that root. A catalog-only geometry record, parser-only attach command, ublk-only
 device launch, or second directory/file backend does not satisfy the slice.
+
+## Storage engine from the operation down
+
+**Target, not a description of a working build.** Start here for changes to
+shared storage. The [four modes](#four-mode-product-architecture) assign
+responsibilities. This section specifies how to implement them. It changes
+no product mode, acknowledgement, format or feature gate by itself.
+
+**A Pool is a durable graph, not the contents of a running process.** An
+import needs its authority, the selected root, bounded recovery space and
+room to do work. It must not need a resident directory of every file,
+allocation, block, device region, snapshot or peer. Adding ten billion cold
+objects should cost media, not ten billion RAM obligations. Turning every
+cache off must leave a slower, correct way to open, read, commit and free.
+
+Three rules drive the design:
+
+1. **Name what the caller needs.** A write produces a specific version. A
+   sync captures an obligation over versions, not a request to empty queues.
+   A hard link adds a name, not a second file. A snapshot holds a root, not
+   a second set of block references. A relocation changes a location, not
+   the identity of every object above it.
+2. **Make a page the unit of knowledge and a frame the unit of scheduling.**
+   Follow authenticated paths, edit bounded pages, pass vectors of handles
+   to ready operations. Neither a complete manifest nor one heap object per
+   byte range is the interface. One synchronous request is a legal frame.
+3. **Order the decisions that conflict.** Independent workers may finish in
+   any order. One Pool order decides which dependencies became durable,
+   which views can see them and which old allocations can be reused. A
+   transport completion makes none of these decisions.
+
+Read by question: [which layer?](#where-a-decision-lives) ·
+[what must finish?](#the-operation-and-its-obligation) ·
+[what is on media?](#how-to-find-one-record) ·
+[who still owns it?](#backreferences-and-last-owner-release) ·
+[what fits?](#the-working-set-is-a-contract) ·
+[what runs together?](#execution-from-one-request-to-a-full-vector) ·
+[what survives?](#one-decision-through-recovery) ·
+[how could this lose?](#replace-the-existing-path-and-try-to-disprove-the-design).
+
+### Where a decision lives
+
+```text
+          filesystem calls                 block requests
+          VFS / FUSE / guest                blk / ublk / guest
+                 |                                  |
+          namespace + file                    volume + queues
+                 +---------- typed edit / view -----+
+                                |
+                  dataset objects, ranges, names
+                    |                       |
+             checked page walk       holds, deltas, waiters
+                    |                       |
+                    +----- Pool transaction order ---- ownership / fence
+                                |                      local or clustered
+                  reference graph + placement plan
+                                |
+               verify / transform / protect / issue
+                          |             |
+                    local member    remote member -> same member checks
+                          +------ evidence -----+
+                                |
+                   select, install view, complete
+```
+
+This is a call and ownership diagram, not a thread or service per box.
+The return path carries typed results. The only downward request to
+select comes from the Pool transaction owner. Local decisions are calls,
+not RPCs to a synthetic peer. Only execution crosses to shared host workers.
+The userspace import and control owner is `tidefsd <poolname>`. Kernel execution
+uses the [resident Pool core](KERNEL_RESIDENT_POOL_ENGINE_ARCHITECTURE.md)
+and kernel queues, not a call back to that process. Neither can own a live
+import behind the other.
+
+**Implementation boundaries.** Names in code font below describe proposed
+internal interfaces, not a list of new crates. Keep wire parsing, checked
+arithmetic, ordering rules and state transitions free of OS facilities.
+The host supplies storage for bounded slots, pins, wakeups, I/O and clocks.
+Use concrete types at the hot calls, not an engine-wide trait object.
+
+| Owner in dependency order | What crosses the boundary | What it prevents |
+| --- | --- | --- |
+| Carrier | `RequestId`, handle incarnation, caller credentials, `BufferLease`, one `ReplySlot` | The adapter cannot decide placement or retry a mutation after posting. Cancellation may detach a waiter, not recycle its DMA buffer. |
+| Filesystem / volume | `FileEdit` or `BlockEdit` lowered to checked `ReadSet`, `WriteSet`, `Obligation` | Permissions, ACLs, rename and orphan rules stay out of block I/O. Alignment, capacity, discard and queue barriers stay out of file code. |
+| Dataset object layer | `ObjectSet`, `ObjectId`, `Span`, `Tree<K,V>`, `RangeEdit`, `Delta`, `Cursor` | Both engines use identical split, splice, hole, retained-slice and checked path-copy code. Neither submits a prebuilt Pool root. |
+| Pool transaction layer (`PoolRuntime`) | `ViewPin`, `Hold`, `Grant`, `EditId`, `Cut`, `Waiter`, `Selected` | One ledger, one dependency order, one publisher. Storage cannot guess a sync's scope. An old operation cannot consume a new grant. |
+| Persistent references and Pool placement | `RecordRef<T>`, `EdgeDelta`, `Birth`, `Placement`, `Reservation`, `Prepared` | The same allocator and verifier serve foreground, recovery and repair. An address or a count is not a right to reuse. |
+| I/O graph and buffers | `Frame<S>`, `SpanList`, `ChildSet`, `Ticket`, `Terminal` | A compressor, member, transport or worker cannot assign identity, acknowledge durability or acquire new authority. |
+| Environment | Local device submission or a fenced, exact remote operation; page source, CPU primitive, clock and completion ports | Local code need not serialize an operation. Neither device nor network retry can invent a second logical write. |
+
+Memory admission, cached representations and execution resources span these
+layers. They have their own owners, not their own durable truth. The same
+applies to status: report the actual serving view, outstanding obligation,
+blocked resource and oldest unretired work, not the last requested setting.
+
+**Module dependencies.** Keep the object and transaction code below both
+semantic engines. Move the volume-specific editor out of the transaction
+owner, even if it stays in the same package. The dependency is from both
+editors to the same API. For example, `ranges::splice` takes a checked
+interval and an ordered stream of replacement slices. It returns new
+leaves, exact inherited slices and edge changes through a bounded sink.
+It cannot inspect an inode, adjust EOF, round a block request, issue I/O
+or lock a `PoolDatasetOwner`. A file truncate and volume shrink both use
+it. A quota check belongs above it and placement below it. The page code
+returns `NeedPage(reference, resume)` on a miss, so neither the cursor
+nor the wire codec needs to call the scheduler. Test this boundary by
+following **both** installed callers down to the same inner loop.
+
+**Why these cuts.** In [OpenZFS file writes][eng-file] and [Linux zvol
+writes][eng-zvol], different front ends use DMU holds and transactions.
+[Dirty dbufs][eng-dbuf] link work to parents. [Transaction groups][eng-txg]
+separate admission from sync. [ZIO][eng-zio] distinguishes child readiness
+from completion. [ABDs][eng-abd] let consumers operate on slices without
+owning the physical buffer layout. Keep those distinctions. Go further in
+three places:
+
+- Give a waiter the exact accepted dependency set. The [ZIL commit
+  discussion][eng-zil] explains how an object-scoped commit can include
+  unrelated work. A narrow waiter still owes every transitive predecessor.
+- Give logical records, their physical births and their incoming references
+  separate names. Share, repair and transfer without walking every namespace.
+- Make even the indexes of summaries pageable. [OpenZFS's block reference
+  table][eng-brt] uses regional counts to avoid unnecessary lookups. At one
+  EiB, even two bytes per 16 MiB region would take 128 GiB. Keep the ability
+  to prove absence, not a requirement to pin every count.
+
+Use [CephFS capability revocation][eng-caps] as a failure case to match, not a
+reason to place a metadata server in a local lookup. Use [VPP's frames][eng-vpp]
+to reason about dispatch cost, not about storage order. No imported code.
+
+### The operation and its obligation
+
+`PoolId` and `DatasetId` are stable. `Incarnation` distinguishes reuse of
+an object number or an attachment. `EditId` is unique within a fenced
+writer epoch. `Version` identifies a logical update. `Birth` identifies
+one physical allocation, including member incarnation and a non-repeating
+allocation sequence. `CutId` identifies a durable Pool decision. Addresses,
+file offsets, sectors, lengths, RAM bytes and reserved media bytes are
+different types. Do checked conversions at boundaries. Check end offsets
+and products before narrowing to an I/O descriptor or a machine word.
+Exhaustion drains and rekeys under a new authority or refuses; never wrap.
+
+A live read pins a **composite view**: selected roots including placement,
+covered intent prefix, immutable sealed edits and the visible tip of the
+open edits. A snapshot pins its captured semantic root, not today's overlay.
+A physical issue also pins the resolved placement. A read may return an
+older allowed version, never bytes spliced across two views. A cache entry
+is not a pin. No writable engine reference escapes to a worker.
+
+```text
+inspect(view, op)                 -> needs pages | holds + read set + effects
+reserve(holds, limits, policy)    -> grant | park | refuse
+apply(grant, checked read set)    -> visible(edit, obligation) | replan before effect
+freeze(required, predecessor)    -> closed set of edits + funded dependencies
+plan(closed set, placements)     -> ordered immutable images + exact member budgets
+issue(plan)                      -> unstarted(plan) | posted(ticket) | indeterminate
+join(ticket, terminals)          -> prepared(evidence) | failed | indeterminate
+select(prepared, current fence)  -> selected(cut, coverage) | indeterminate
+complete(waiter, coverage)       -> reply once or retain the obligation
+```
+
+These transitions do not each need an allocation. Only the granting owner
+can construct a grant. Move it into a plan; do not copy a `paid = true` bit,
+rebind by size or use an untyped “done” flag. A pure plan may declare every
+child identity before issue. Only **verified** child outcomes authorize
+selection. A parent needs exact immutable identities,
+lengths and digests before encoding; it need not wait for child durability
+to encode. If a format requires numbered receipts, the allocator binds
+the exact ordered `(key, immutable bytes, birth)` inputs to a non-reusable
+reservation. Validate freshness, order, roster, cursor and per-grant cost
+before submission. Never predict a counter in file code, sort the promised
+rows again, or give the physical engine a `FileGroup` case. An inherited
+child instead needs the checked reference in the pinned predecessor.
+
+Enforce this in the interface. For example, an unissued plan borrows its
+view, while a posted job owns everything needed after the call returns:
+
+```text
+Plan<'view>      = checked inputs + move-only reservations
+Submit<'view>    = Unstarted(Plan<'view>) | Posted(Job) | Uncertain(FenceDebt)
+Job              = owned pins + claims + terminal slots + registration
+Prepared         = consumed Job + verified evidence bound to one predecessor
+Selection        = Selected(Coverage) | Uncertain(FenceDebt)
+```
+
+Keep posted jobs in a bounded owner arena. Cancellation drops a waiter,
+not the arena entry. A caller cannot construct `Prepared` from receipts
+alone or return `Unstarted` after the first possible effect. For a known
+terminal failure, the owner reconciles the exact work and error obligation.
+For `FenceDebt`, it blocks reuse until it has proof of exclusion. The
+distinction must survive driver errors before a completion ID is returned.
+
+| Event | Capture at admission or barrier | Earliest result and constraints |
+| --- | --- | --- |
+| Buffered write | Exact inode or volume incarnation, range, version, base, dirty and physical claims | Accepted overlay readable on the live owner. Not a durable result. Overlap keeps older bytes while any reader, sync or provider still needs them. |
+| File close / last release | Required materialization, lock release, error and existing commit triggers, each with its own lifetime | Preserve the real `FLUSH` error point, including a failed member write or barrier. Keep accepted bytes readable after a known failure. Last release cannot turn a previous failure into success. Don't wait for a batch. |
+| `fdatasync` / `fsync` | Target versions through the observed fence, required size, mappings, allocation, replay and namespace dependencies; include required metadata for full sync | Complete only on coverage and required final barriers. An existing intent or older unsatisfied close is not erased by newer bytes. A later write cannot move the fence. |
+| Link, rename, unlink, truncate | Exact source and destination names, parent versions, victim, ancestry checks, links, EOF, quota and open-orphan transitions as applicable | Atomic visibility. Preserve mounted rename's durability on return. A directory sync covers required bindings and children needed to recover them. An unlinked open file stays reachable by handle. |
+| Buffered block, preflush, FUA | Volume and geometry generation, ordered ingress sequence across queues, previous required prefix, this write's postcondition | Preflush covers the earlier prefix **before** the new effect. FUA covers this write before reply. Both flags require both edges. A plain FLUSH captures all required earlier writes; a hole must not expose stale bytes after discard or regrowth. |
+| Snapshot, rollback, resize, export | Stop or fence conflicting admissions; drain specified predecessors, pins, dirty state and logs | Publish catalog, root, accounting and lifetime changes together. Failed drain keeps ownership. Export waits for all required work and final label transition. |
+
+For mmap, direct I/O and writeback, include the kernel's dirty ranges and
+write errors in the same fence. Coordinate invalidation and page faults
+before granting a contradictory view. An unimplemented coherence transition
+is a refusal, not a reason to bypass the page cache. A synchronous request
+includes its durability edge regardless of the buffering route.
+
+**Do not store an ever-growing graph of calls.** Record the last writer per
+active range/name, a dataset metadata sequence, barrier cuts and unresolved
+exceptions in bounded ordered runs. A range records the slice of its source,
+not just the last writer's start. Coalesce only identical dependencies.
+Coupled changes share one edit identity. A prefix is usable only through its
+first gap; retain sparse completions above it. Disjoint edits can share a
+prepare or be left for the next cut. A narrower cut must be dependency
+closed, including reservations, quotas, replay order and retirement. If that
+cannot be proved, seal the complete admitted epoch. On a descriptor limit,
+close admission and drain; never forget an edge. Compress completed history
+only after the last dependent waiter and recovery obligation have advanced.
+
+### How to find one record
+
+Start at the selector, not at a scan for record signatures. The proposed
+layout has two pointer types. `ControlPtr<T>` names exact protected physical
+copies of a control page, with length, birth and expected digest. It needs no
+placement lookup. `RecordRef<T>` names immutable content in the dataset
+graph by original scope, kind, stable record identity, revision, lengths,
+policy at birth and commitment. A selected placement binds it to actual
+receipts, locations, transforms and fault domains. It can move without
+rewriting immutable ancestors. A logical reference is never just a hash,
+and a raw offset is never enough to serve a read.
+
+```text
+fixed label / selector slots (identity, topology generation, fenced cut)
+  -> bounded bootstrap (direct control pointers, replay bounds)
+     -> catalog by id + by parent/name, typed roots, policies, obligations
+     -> record directory: logical record -> placement + first owner
+     -> member directory: member, region, sector -> birth, record, fragment
+     -> shared owners, live revisions, pending drops, old placements
+     -> allocation summaries -> region trees -> free runs / sector maps
+     -> control arena map, intent heads, applied cuts, repair / drain cursors
+
+typed filesystem root                  typed volume root
+  -> inode number + incarnation          -> geometry + resize fence
+     -> attributes, names, file spans    -> block spans
+                       \                 /
+                immutable records and slices
+```
+
+This describes the *reachable state*. Small values may live in their parent.
+Nothing here requires one device operation per arrow. Bound the number of
+bootstrap pointers and label replicas by the supported configuration. A
+large roster has a paged topology directory; the trusted starting quorum
+and paths to it must fit without consulting its own unverified contents.
+
+**Break the allocator recursion.** Control indexes are exclusive trees per
+cut, sharing unchanged pages with retained cuts, not ordinary records with
+rows inside themselves. Allocate their pages from disjoint control arenas.
+Reserve a fixed-position, shadowed bitmap hierarchy for the arena slots;
+its own pages lie outside the space it describes. Child coordinates follow
+from region and ordinal. Parent entries select a shadow slot and digest.
+Reserve an unused shadow at each changed level *before* dirtying a path.
+For `H` distinct retained control images budget at least `H + 1` slots per
+such page including the build slot; never overwrite a selected or pinned
+slot. Record displaced control slots in delayed-free bitmaps by retirement
+cohort. Advance a cohort only past its last protected cut and I/O fence.
+A new bitmap root and all other control roots are selected together.
+
+This trades reserved media for a finite proof of bootstrap and free-space
+progress. The arena needs its own split, retirement and recovery reserve.
+Never charge bitmap pages back to the bitmap or recursively journal a
+journal page. A snapshot holds a semantic root, **not** an entire old
+allocator. Limit live physical-view pins; a slow reader may delay recycling.
+Drain, detach a bounded verified copy or stall the next selection before
+running out of shadows. Never expire a physical pin on a timer. Changing
+arena boundaries requires a funded control transition; plentiful free data
+space alone cannot satisfy metadata admission.
+
+#### Page algebra and directories
+
+One checked cursor library, specialized layouts. The cursor holds a root
+pin, key, bounded stack of page identities and positions. It can drop a
+page, yield for I/O and resume under that root. `seek`, `next`, `splice`,
+`split`, `join` and `diff` take byte and work budgets. Validate kind, scope,
+birth, digest, limits, level descent, count, key bounds, ordering, child
+coverage and slot arithmetic before returning a borrowed row. Prove a miss
+with the relevant fence keys, not a negative hash hit. Check the same rules
+in import, native reads, receive, repair and offline tooling.
+
+Use slotted leaves with a compact offset array, sorted keys and bounded
+prefix restart points for variable strings. Use fixed-width key lanes or a
+bitmap and rank for dense ordinals. Separate search bytes from cold values.
+Large keys or values spill to bounded verified records; retain an exact
+comparison path. Bound height and decoded bytes as well as fanout. Split by
+encoded occupancy including the incoming entry. Reserve worst-case splits
+through a new root. Merge below a lower threshold; do not oscillate at a
+single boundary. Seek the next leaf through the pinned path, not an unchecked
+sibling pointer left over from an older tree. Path-copy shared ancestors
+once per cut. An unchanged child is an authenticated reference, not work to
+serialize again. No full-size duplicate flat manifest behind a paged API.
+
+| Directory | Keys and representation | Cost or semantic boundary |
+| --- | --- | --- |
+| Pool and dataset | Stable ID to typed root, properties, policy revision, counters and lineage. Separate `(parent ID, component)` to ID. | Rewrite affected search paths, not all names on data sync or every descendant on move. Reject cycles and inconsistent secondary keys. |
+| Filesystem object set | Sparse numeric inode tree; pack small records, inline short values; spill independent attribute, ACL, extent and directory roots. Persist generation and free-ID state. | One inode lookup need not load the directory, other values or file. Reuse changes incarnation. Large xattrs have independent bounds. |
+| Names | Ordered `(directory, full name)` to `(inode, incarnation, kind)`; inline small directories. Maintain the inverse link index in the same edit. | No path strings in inode identity. Handle hash collisions by full name. Bind readdir cookies to an allowed view and resume key, not a physical slot. Keep per-open cursor state bounded. |
+| File and volume ranges | Nonoverlapping half-open spans; inline short runs, radix-index large sparse offsets, dense bitmap leaves where cheaper. Slice = record, object offset, visible length. | Split at affected endpoints. Preserve unmodified slices and distinguish holes, reserved unwritten bytes and written zeros. Never allocate per virtual block. Geometry and EOF stay above this editor. |
+| Snapshots, clones, logs, orphans | Root holds, origin relation, ordered replay entries and open-unlinked identities, each indexed by stable identity. | Pin without copying descendants. Walk differing subtrees for send; receive a bounded, unselected graph before atomic exposure. Bound pins, queues and change history. |
+| Physical placement | Group records by locality of birth, pack nearby receipts, index exact exceptions; inverse map ordered by member and physical range. | Recover the precise record and stripe position from a failed sector. No whole-device scan for an owner. No unbounded chain of redirects. |
+| Free space, accounting, work | Region tree with aligned largest runs, free bytes and class summaries; per-region runs or dense bitmaps. Separate exact quota/reserve and durable work cursors. | Summaries prune candidates. Only the exact versioned map grants space. Distinguish live, reserved, dirty, snapshot-held, retired, unavailable and reusable bytes. |
+| Cluster and service | Topology by failure domain, authority epochs and grants by exact scope, outstanding operation ranges, resumable transfer positions. | No permanent in-RAM queue for every node pair, dataset or object. Demand-load details. Restrict fanout to participating members and the decision group. |
+
+**Look at the worst miss.** With 26 names per leaf, fanout 32 and a
+billion names, a packed directory needs six internal levels plus the leaf.
+This is arithmetic for a candidate layout, not a height guarantee at low
+occupancy. A 4 KiB page and a 16-level cursor would need 64 KiB to pin the
+whole path, or a stack of coordinates and a rolling window if pages are
+refetched. Count the extra reads. A point lookup costs `h` logical pages;
+if each also misses in a placement tree of height `p`, the naive bound is
+`h * (p + 1)` page reads, **not** `h`. At `h = 7` and `p = 4` that is 35
+reads for the directory alone, before receipts outside those pages, the
+target inode or data. This is a serious disadvantage against a direct
+block pointer.
+
+**Avoid a second tree descent per level.** For the common small placement,
+put a compact original placement witness in the authenticated parent.
+It binds the record, birth, location, layout and required receipt identity.
+Use it only if the selected control root proves the original placement is
+still current. The record directory maintains a count of exceptions in
+each subtree. Zero at the root needs no other page; otherwise descend
+only until a checked zero or the exact row. Cache these proofs by immutable
+subtree. Lay out neighboring record IDs together and fetch placement leaves
+in vectors for scans. A wide placement that cannot fit goes directly to
+the directory. Account for reduced parent fanout in the comparison.
+
+An exception means **any** change from the original witness, including
+repair, a new receipt for identical bytes or a change back to an old
+address. Keep it until the last reference dies. Update the row, ancestor
+summaries and retirement state together; the directory gives the current
+placement, never a forwarding chain. Only the allocator can create an
+original witness. Copying an old reference preserves it. A zero proves
+unchanged placement, not current ownership: verify the logical path, birth,
+receipt and bytes under the pinned cut. A stale proof requires resolution;
+a failed check is not a cache miss. This optimization cannot replace any
+existing receipt check until this equivalence is proved across recovery.
+
+Time the first cold random lookup on fresh media **and after a full device
+evacuation**, when nearly every relevant subtree might have exceptions.
+Compare direct protected metadata pointers with parent updates on moves.
+If the extra dependent reads dominate after turnover, prefer that simpler
+layout. Count parent rewrites and snapshot costs in the same comparison.
+
+#### Placement and space
+
+The [dataset policy](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md) says
+what survives. The Pool chooses devices and regions. One reservation binds
+policy, topology, alignment, range list, births, worst-case encoded length,
+protection width, metadata and receipt space. Reserve disjoint windows for
+active allocators, not an append tail for each file. Cold regions need no
+resident allocator. As in [metaslab activation][eng-metaslab], the expensive
+run index belongs to the working set. Limit candidate probes per turn and
+resume from a cursor. A probe limit means yield, not `ENOSPC`.
+
+Keep logical extent, verification unit, compression frame, EC stripe,
+allocation run and transfer vector distinct. Pack small immutable records
+with a checked offset directory and per-record integrity. Split a large
+body over a bounded run list when necessary; pay for the descriptor and
+all fragments. Never force a 4 KiB read to decompress an arbitrary pack.
+A useful counterexample is the [fragmented refill](design/foreground-storage-redesign.md#mapped-singleton-turnover-at-saturation):
+344,064 bytes free in total did not fit one 131,116-byte body. A grant must
+survive the actual geometry, even when compression saves nothing. Keep room
+for the last metadata split, a selection, a retirement step and a recovery
+step. A promise to compact later is not a reservation.
+
+### Backreferences and last-owner release
+
+Keep three questions separate:
+
+| Question | Authoritative lookup | What does **not** follow |
+| --- | --- | --- |
+| Which names reach this inode? | `(object set, inode, incarnation)` to exact `(parent, name)` bindings in that namespace version, inline one, spill many. | Link count alone cannot identify names. A pathname does not keep a physical address alive. |
+| Which immutable parents hold this record? | Child record to immediate owning edges, including typed roots, recovery roots and explicit holds. | There is no row per transitive pathname, snapshot or client. A cache entry is not an owning edge. |
+| Which record occupies this sector? | `(member incarnation, region, range, birth, fragment)` to record and receipt, checked in both directions. | An old address hit cannot authorize repair, trim or a read in today's view. |
+
+**Store only immediate ownership.** The referenced graph is acyclic: an
+immutable parent can name an existing child or a lower-ranked new child.
+Reject cycles unconditionally. Sharing across scopes needs an explicit
+right under the original policy and key domain. Directory `..`, hard link
+IDs, diagnostic backlinks and clone ancestry are not owning pointers in
+this DAG. Each owning slot is distinct, even if two slices name one child.
+Store the single incoming edge in the record row. Spill additional owners
+to a sorted, paged set keyed by child and exact edge identity. A shared
+count or regional zero is useful only as a checked summary of this set.
+A missing page is never zero. Counts must not wrap or silently saturate.
+
+**Avoid a reverse rewrite for every slot of every copied page.** Give a
+linear succession of a logical page a `FamilyId` and ordered, never reused
+revisions. Label an owning slot by stable key, not its byte offset. Encode
+one equal run of edges as `(family, slot, first revision, end exclusive)`
+with the child slice and policy. A page slot carries the start of its run.
+A separate ordered set records retained revisions per family. Membership
+for a particular slot requires a retained revision in the interval whose
+drop cursor has not passed that slot. Never infer membership from the
+endpoints alone. A copied, unchanged slot inherits its run. A changed slot
+closes the old interval and opens a new one. A deletion closes the run;
+reinsertion starts another even if the bytes are identical. A split,
+merge, fork from a non-tip, clone divergence or rollback into old state
+starts new families for the affected pages. Never extend an abandoned
+branch. Price the full affected pages in those cases. A single revision
+with a private parent degenerates to one edge. This optimization belongs
+in the reference layer, not in every tree editor.
+
+For example, snapshot S holds revision 7 of page P. Revisions 7 and 8
+both map slot `x` to A. Revision 9 replaces it with B. A has one interval
+`P:x:[7,9)`, B has `P:x:[9,open)`. Retiring 8 does not free A: 7 still
+exists. Deleting S removes a root hold; it does not immediately free A
+either. A clone that copied the old slot into Q adds a distinct `Q:x`
+owner. Repair of A updates its placement once for all these owners. A
+historical physical reader still holds its old birth. After both S and Q
+release A, an old reader can therefore still prevent reuse of that sector.
+
+**Bound the last unlink.** In the selecting transaction apply additions
+before testing removals. When a parent loses its last incoming edge,
+transfer it to a durable drop queue with a slot cursor; do not recurse on
+the foreground stack. No resurrection from the queue. Process one dropping
+revision per family at a time. For each outgoing slot, find another retained
+revision in its run, excluding the dropping revision. If none exists,
+remove that exact edge and enqueue any newly unowned child. Commit cursor,
+edge removals and new holds together. The processed prefix no longer owns
+edges; remove the revision after the last slot. Serialize against edits of
+that family. Recovery continues at the selected cursor.
+
+**Do not allocate the worklist when space runs out.** Reserve a fixed hold
+field in each record row at creation. On the last unlink replace its last
+owner with `(dropping, next slot, queue link)` in that field. Use a bounded
+set of durable queue heads and tails. A step can transfer just one child,
+advancing its parent's cursor and linking the child's existing row in one
+cut. Keep a started parent schedulable even after a crash. This costs row
+space but avoids a fanout-sized allocation to begin freeing space. Avoid
+page merges on this path and reserve the eventual free-map update at
+allocation (a bitmap bit or credit for the worst run split).
+
+For each tree touched by a one-slot release, count the maximum paths and
+pages copied, including the tail link, ancestor summaries and allocator
+state. Let `D` be their summed control-space bound per decision. Reserve
+the peak overlap of those writes with all unrecyclable earlier steps. For
+example, with at most `H` previous batches still occupying scratch, reserve
+`(H + 1) * D` there, separately from fixed bitmap shadows. Cap outstanding
+retirement cohorts, not just pinned root count: a single old pin could
+otherwise strand an arbitrary number of batches. At the cap wait for the
+pin or fence; report that dependency. With pins released and working
+media, require the next step to fit with no user space free. If the bound
+does not close, refuse the geometry before granting writes.
+
+The cost is real: revision indexing, extra writes on splits, and a slot
+walk on retirement. Batch sorted edge deltas by child leaf. Compare with
+literal `(parent revision, slot)` rows as the simpler control. Reject the
+interval form if retained history or random reverse writes outweigh its
+savings; never run two lifetime authorities. Scrub reconciles forward and
+reverse sets at one cut by ordered external runs with bounded scratch.
+Disagreement quarantines space. An operator asking for *all* affected
+paths gets a paged traversal from sector to record, parents, roots and
+names, proportional to output and visited edges, not a constant-time claim.
+
+Physical reuse is a separate decision. Hold old placements until no
+selected or recovery view, intent, provider, reader, peer or repair can
+still use that birth. A free transition is durable before regrant. Trim
+also takes exclusive custody of the free range through its last possible
+effect; a late discard is as dangerous as a late write.
+
+### The working set is a contract
+
+At 1 EiB and 128 KiB records there are `2^43` records. An extra 16 bytes
+per record is **128 TiB**. At 4 KiB it is **4 PiB**. A 128-byte row per
+128 KiB record is already 1 PiB of media before splits, replication or
+backreferences. Price encoded headers, the inverse maps and their write
+amplification, not just user capacity. Sparse holes require no rows. Use
+runs and packs where they actually reduce cost. Never size a RAM table by
+capacity divided by minimum sector size. Use paged roots and checked wide
+aggregates; an individual device offset still has to fit that device's ABI.
+
+#### Reserve before work becomes irrevocable
+
+One node governor owns a hierarchy of limits. The effective node envelope
+is at most the configured cap and the measured host or cgroup allowance
+after non-engine commitments and safety margin. A Pool has a cap and,
+where configured, a guaranteed floor. Its datasets, lanes and memory zones
+subdivide that budget. Reject impossible simultaneous floors. In a cluster,
+reserve on each participating node; bytes available on A cannot pay for B.
+The parent charges a delegated tranche in full. Children spend out of it
+locally, return unused portions and reconcile on withdrawal. Never count
+outstanding tranches as available. Small machines use direct debits.
+
+```text
+charged = live backing + private copies + metadata + stacks + queues
+        + committed scratch not yet allocated + unused delegated credit
+        + memory awaiting terminal completion or safe reclamation
+charged + unspent nonborrowable progress reserves <= effective cap
+```
+
+Categories are disjoint. Converting a reservation into backing moves its
+charge. Count shared physical memory once per node with accountable shares
+for its consumers; a pin restricts eviction, not a second allocation. Count
+page tables, retained allocator capacity, alignment, vector slack, ghost
+keys, allocator metadata, socket buffers, registered pages, DMA bounce
+buffers, in-flight decompression, old and new tables during resize, queue
+and per-CPU storage. Track hard bytes, reclaimable bytes, grants, outstanding
+pins and high-water use separately. Reconcile with actual resident and
+kernel charges, not the sum of overlapping process RSS. If the kernel or a
+library cannot be bounded, reserve its measured ceiling outside the usable
+budget or do not claim a hard limit on that configuration.
+
+A `Grant` is a vector, not a RAM counter. It reserves dirty logical bytes,
+actual memory, physical and control space by target, log/fold capacity,
+pins, issue slots, child outcomes and a path to completion. The tightest
+resource wins. For each stage specify the maximum **simultaneously live**
+input, output, descriptors, scratch and downstream credits. Sum concurrent
+branches; use a maximum only for provably disjoint lifetimes. Stream large
+requests through a bounded window. A required atomic edit must fit the
+funded operation including its full persistent tail; splitting transport
+must not split the atomic result. Admission cannot assume a later cache
+eviction, successful dedup, better compression or a responsive peer.
+
+Keep separate, prefunded paths for a demand read, drain/selection, last
+reference release, recovery, error completion and shutdown. A worker cannot
+consume the credit it needs to return its own result. Calculate the cold
+floor from the actual format: maximum tree depth and row size, active member
+width, allowed transform windows, minimum repair unit, replay record and
+largest indivisible edit. Check it at creation, writable import, policy or
+topology change and when lowering limits. The same media may be read in
+smaller windows; a node unable to recover the admitted format refuses the
+role before activation. Never grow the minimum decoder just because more
+RAM was available to the writer.
+
+#### Two worked envelopes
+
+These are **falsifiable sizing inputs**, not measurements or defaults.
+
+| Simultaneous charge or reserve | 64,000,000-byte machine, 12 MiB engine cap | 2–4 TB machine, example 512 GiB cap |
+| --- | ---: | ---: |
+| Fixed state, stacks, active handles, topology, slots | 2 MiB | 8 GiB |
+| Demand read, commit and stop, replay, reclaim and repair reserves | 3 MiB | 16 GiB |
+| Editing and sealed dirty data, including old versions | 2 MiB | 48 GiB |
+| Transfer, transform and vector workspaces | 1 MiB | 24 GiB |
+| Elastic residency including all index and cache overhead | 4 MiB | 416 GiB |
+| **Total ceiling** | **12 MiB** | **512 GiB** |
+
+- **Tiny.** That leaves 51,417,088 bytes for the OS, program image,
+  uncharged system costs, applications and safety. Prove that remainder on
+  the machine; a 64 MiB container on a server is not this test. Start with
+  one local device, 4 KiB metadata pages, one bounded transfer per active
+  lane and no speculative reads. Example transfer arithmetic: two 128 KiB
+  input/output pairs plus two 128 KiB verification windows leave 256 KiB
+  of the 1 MiB for descriptors, rounding and scratch. A further copy must
+  fit or serialize. Reserve e.g. 512 KiB for demand, 1 MiB for commit and
+  stop, 1 MiB for replay and 512 KiB for reclamation/repair. These slices
+  have to cover their paths *with zero clean cache*. Stream path copies,
+  do not pin every path through every index. Bound open handles, outstanding
+  lookups and kernel references before granting them. A codec needing a
+  larger indivisible window is inadmissible. Measure a minimal kernel and
+  userspace configuration separately. If stacks or the OS exceed the
+  envelope, report the failed fit and actual minimum, not a 64 MB claim.
+- **Large.** 416 GiB with 64 KiB cache units buys at most 6,815,744
+  payloads before headers. At 4 KiB the upper bound is 109,051,904; even
+  64 bytes of metadata each would cost 6.5 GiB **inside** that budget.
+  Allocate slabs by demand per locality domain. Keep a small routing table
+  over active shards, not a directory replicated per CPU. Batch handoffs,
+  counters and remote frees. Track time on remote memory, imbalance,
+  coherence traffic and memory bandwidth before adding workers. No CPU
+  pinning by default. Raising RAM from 2 to 4 TB need not raise dirty debt,
+  queue depth or the cost of reboot.
+
+In either envelope the dirty ceiling is also bounded by conservative
+sustainable drain rate times the allowed drain time, after accounting for
+write amplification and competing mandatory work. For example, 200 MiB/s of
+physical service, 4× amplification and a 2 s drain budget buy at most
+100 MiB of new logical debt before subtracting older work. Reduce admission
+when service falls, down to zero on a blocked dependency. Set a separate
+upper bound on **replay work** including worst-case metadata fanout, not just
+log bytes. No controller guarantees a deadline on a failed member.
+
+#### Every cache has a source and a price
+
+Use one resident directory per shard, not a payload cache plus an unbounded
+map telling us what the cache contains. A slot identifies backing pages,
+representation, verified scope, generation, weight, current pins and state.
+Keep compact fingerprints and slot IDs in fixed-size hash groups; compare
+the full key and view on a hit. Bound probes, overflow and rebuild memory.
+An overflow may bypass a *clean* fill. It cannot lose dirty state, claim
+authority or make a record disappear. A cold metadata lookup goes to the
+paged index directly. There is no recursive cache directory lookup.
+
+| Resident data | Key / validity | Miss, sharing and pressure |
+| --- | --- | --- |
+| Names, negative entries, ACLs, inode projections | Namespace view, parent incarnation and version, name and relevant credential/policy epoch | Verify the page on miss. A cached name never grants access. Rename invalidates both parents. Bound negative entries and kernel lookup references. |
+| Decoded pages, upper indexes, proofs, layout and free-run hints | Exact tree, page identity and revision, selected mapping or region version | Share immutable backing with checked cursors. Drop decoded accelerators first. Never allocate from a stale hint. |
+| File and volume payload, compressed and decoded forms | Immutable reference and authorized representation, range, integrity and key context | One in-flight fill per compatible identity; bound waiters. Share slices, not data across security domains. Count both forms while both exist. Admit the second only for saved decode or I/O cost. |
+| Dirty bytes, pending versions, user or kernel pages | Exact edit, range and writeback owner | One dirty authority. Hand off explicitly with version and error state; writeback completion of A cannot clean B. A dirty page is not a cache victim. |
+| Recent misses, frequency, prefetch streams, dedup and secondary-cache hints | Bounded samples and generation-tagged handles | Fingerprints may steer policy, never prove presence or absence. A secondary hit still verifies identity. Make its index pageable too. No entry per evicted block. |
+| Remote view and shared-host cache | Scope, grant, epoch, lifetime, exact version and access domain | Revalidate before serving. Recall stops new hits and drains pins. A remote clean copy cannot count as a replica or justify reuse. |
+
+Use the [actual cache boundaries](cache-authority-model.md). Count Linux
+page-cache hits and daemon misses separately; do not conclude that another
+RAM copy pays from a high internal hit ratio. A shared-host transfer lends
+an immutable range and returns a lease, not an unrestricted mapping. Admit
+new retention at the owner. Evictability differs from residency, including
+for [referenced ARC buffers][eng-arc]. Bound both pin count and bytes.
+
+**Control loop.** Hardware discovery supplies limits, not target occupancy.
+Start narrow. Track offered rate, queue age, service time, read stalls,
+bytes copied, dirty age, hit cost by representation, refaults, unused
+prefetch, pressure, drain and repair progress. Aggregate bounded samples
+locally. Do not scan residents or maintain a history per inode.
+
+1. On every admission enforce exact limits. On hard pressure stop speculation
+   and new debt, recall idle tranches, evict unpinned clean bytes, drain or
+   refuse. A limit decrease below live commitments is pending until drained;
+   expose the excess. Fencing is not memory reclamation.
+2. Start replacement with byte-weighted recency and reuse queues and bounded
+   ghost samples. A scan gets a small probation window and bypasses on
+   pressure. Repeated useful hits can promote a page. A hit sets a sampled
+   shard-local reference bit, not a global list update. Protect demand and
+   upper paths by measured miss penalty, not by permanently pinning them.
+3. Per control interval compare the **incremental** saved wait per extra
+   charged byte across metadata, payload, decoded copies, prefetch and
+   second-level caches. Subtract additional CPU, transfers, eviction and
+   displaced work. Use bounded shadow samples or matched windows, including
+   the other caches already running. A faster lookup that moves time into
+   sync or repair loses. Respect [payback and freshness](design/adaptive-marginal-payback.md).
+4. Initial controller to try: require two consistent windows beyond noise,
+   move at most 1/32 of elastic capacity per decision, change one resource
+   per contested domain, then hold for two windows. Skip sparse or stale
+   observations. Reverse on a tail or progress regression; pressure cuts
+   immediately. Persist no tuning decision as recovery authority. Durable
+   layout changes require an independently funded, recoverable operation.
+
+A scan followed by a hot random set should first bypass, then grow the
+useful residency. A sync storm should shrink speculative depth, reserve
+terminal service and drain older edits. A stalled device should stop new
+placement there, not spawn CPU workers. Report why the controller changed
+course and which constraint bound it. This is feedback under limits, not a
+claim to know the optimal policy for an unseen workload.
+
+### Execution from one request to a full vector
+
+Separate the **dependency graph** (which results permit another step) from
+its **schedule** (which ready items are cheap to process together). A node
+is a bounded operation over a typed frame. It can finish, split a batch,
+issue work, or park a continuation. A frame crossing a process boundary
+contains validated region handles and offsets, never pointers, closures or
+mutable process state. A dataset transaction is not an I/O request and an
+I/O vector is not a transaction.
+
+```text
+                  pin view + acquire credits
+                            |
+ READ: overlay -> holes / resident / resolve -> fetch -> verify -> assemble
+                                   |              |       |
+                                   +-- index miss +       +-- recover stripe
+                                         |                        |
+                                  checked page read <---- recheck identity
+
+ WRITE: hold -> splice -> freeze -> frame bytes -> reserve exact placement
+                               |       |                  |
+                    metadata planner   +-- primitives     +-- member children
+                               |                          |
+                               +-- parent images ------> prepare + verify
+                                                         |
+                                      coverage <--- ordered selection
+
+ side:  scrub / repair     trim     rebalance / rebake     drop / reclaim
+             \              |               |                  /
+              same checked views, child protocol and placement rules
+```
+
+#### Frames, ownership and subpipelines
+
+- A worker owns a bounded slot arena. A local `WorkId` indexes a slot and
+  carries a generation. Reuse waits for all outstanding responses. A foreign
+  completion also names provider registration, import, grant, operation and
+  child ordinal. Reject stale or duplicate terminals without consuming the
+  live slot. Do not truncate a wide identity to fit a hot lane.
+- `Frame<S>` borrows a contiguous list of ready slot IDs for stage `S`.
+  A frame header carries common context, lane count, byte bound and oldest
+  deadline. Use structure-of-arrays columns for the keys, offsets, lengths,
+  masks and results the batch actually needs. Keep waiters, error history,
+  large digests and infrequent policy state in side storage. A candidate
+  32-lane vector of 8-byte handles costs 256 bytes before the header; the
+  payload remains in place. Small machines use shorter windows in the same
+  loop. Align independently written queue cursors, not every request.
+- `SpanList` is an inline span or a bounded scatter list over charged
+  backing. A producer has exclusive writable access until it seals a range.
+  Readers borrow immutable slices. A transform obtains separate output or
+  proves exclusive in-place ownership. Pin source pages, DMA mappings and
+  keys through the final possible access. No unconditional flattening for
+  checksums, transport or parity. If a device needs a bounce buffer, charge
+  and count that copy. Seal or copy untrusted mutable input before checking
+  it; a lifetime token alone cannot prevent an external writer changing it.
+- Classify a ready vector by compatible operation, format, policy, key
+  domain, target and boundary. Compact masks into the next ready frames.
+  Keep error lanes and source ordinals. Merge adjacent I/O only inside the
+  same permitted order, transfer limit and failure boundary. Partial results
+  scatter to their own children. No waiting to fill a vector. Dispatch on
+  available work, byte limit, service quantum or oldest deadline. Fuse short
+  consecutive stages on the same worker. A type transition need not enqueue.
+- A parent owns a fixed-size or windowed `ChildSet`. A ready result fixes an
+  input to a parent image; a terminal ends custody; verified durable evidence
+  counts toward protection. Track these separately. Reserve return slots
+  before posting. The last required result schedules the continuation once.
+  Losing a race for a mirror read does not release the losing buffer. Drain
+  all issued children even on failure. Large trees are walked in windows,
+  not materialized into a graph of futures.
+
+**Example.** A frame contains a 4 KiB dirty hit, a hole, two reads of the
+same cold record and one different cold record. Resolve the first two into
+reply slices now. Issue two fills and keep three range waiters. If only one
+fill verifies, release its waiters; send only the failed record to alternate
+placement. Preserve each caller's result and error ordering. Demand can
+attach to an existing prefetch but cannot depend on optional work retaining
+priority or custody. If the batch shrinks to one item the worker still uses
+this path.
+
+| Pipeline | Work and returns | Bound or special rule |
+| --- | --- | --- |
+| Read | Resolve dirty coverage and gaps, page walk, verified fill, decode, overlay, return requested spans. | Separate metadata continuation credits. Avoid recursive index faults by direct control pointers. A failed data check may try a verified replica, never old content. |
+| Write | Accept a version, share immutable input, prepare replacements and ancestors, issue disjoint writes, rejoin against grant and predecessor. | One logical edit is applied once. Payload need not be recopied between executor and commit. Unselected images are not new read authority. |
+| Namespace / metadata | Batch free-ID grants, page faults and disjoint edits. Sort changed keys per page and build once. | Serialize conflicting slots or parent changes. Keep both parents, victim, timestamps, quota and open references together. A directory scan yields by rows and bytes. |
+| Commit and replay | Seal a finite set, topologically finish dependencies, verify, select and release exact waiters. Fold logs in order. | Reserved service independent of ordinary queue saturation. No wait on a worker that needs this same publication turn. |
+| Primitive | Fingerprint, compress/decompress, encrypt/decrypt, checksum, parity generation/reconstruction. | Shared bounded pools by primitive family, not a thread per codec, file or pipeline. A primitive only returns bytes and evidence in its authorized context. |
+| Scrub / repair | Walk a stable cut and every required fragment, verify, classify, reconstruct, propose replacement, revalidate, select. | A cache hit or first valid copy cannot complete scrub. Concurrent relocation invalidates stale repair, not the live placement. Account for unverified and unreadable ranges. |
+| Trim | Take an exclusive free-range ticket, issue discard, reconcile exact terminal or fence. | No discard of a reservation, live old birth or range with uncertain custody. |
+| Rebalance / rebake | Select a bounded source window, verify, copy or re-encode, nominate new placement, compare source, publish, retire. | Changing policy or immutable format needs a semantic replacement when identity changes. A move alone cannot weaken protection. |
+| Reclaim / snapshot deletion | Consume durable drops and old placements, release eligible runs, update summaries and cursors together. | Can run at zero optional credit. A foreground writer cannot outpace the funded drain indefinitely. |
+| Send / receive / recovery | Compare pinned roots, stream changed records and exact dependencies, verify staged state, checkpoint progress. | A stream is not a second catalog. No partially exposed destination. Charge transit and staged space; resume only from authenticated cursors. |
+
+**Primitive subgraph.** Follow the existing [transform order](TRANSFORM_PIPELINE_AUTHORITY.md).
+Identity and any eligible dedup planning precede compression and encryption.
+Protect the stored frame. For EC, derive shards from the specified stored
+representation and bind fragment ordinals, digests and stripe geometry.
+On read verify available fragments, reconstruct as needed, check the exact
+stored frame, authenticate/decrypt, decompress under the declared bound and
+verify the expected logical identity. Distinguish frame, fragment, logical
+and metadata commitments. Fuse passes over identical bytes only for the
+same verification purpose; a worker's self-reported digest is not an
+independent expectation. Use established primitives and authorized key
+handles. Unsupported combinations still refuse.
+
+#### Where lockless access pays
+
+Keep synchronization in a small set of reviewed primitives with explicit
+memory-order and lifetime contracts. Lockless here describes a path, not
+an end-to-end guarantee that a writer, device or sleeping reader progresses.
+
+| Primitive | Read / producer side | Mutation, reclamation and slow path |
+| --- | --- | --- |
+| `ViewCell` | Load an immutable descriptor under a short read-side guard, acquire a nonzero pin while protected, recheck the published descriptor and authority. | Serialize replacement, publish the complete descriptor with release semantics. Retire only after a grace period **and** all long pins. Retry a bounded number of times, then take the short guarded path. Never load a naked pointer and increment its refcount after protection ends. |
+| `ResidentShard` | Probe immutable keys under the same lifetime rule, pin and validate slot generation, read, sample use locally. | One owner or short shard lock on insert, eviction and fill coalescing. A retired slot waits for pins and readers; stop growing before retired bytes exhaust the cap. No global hit-list lock. |
+| `Port<T>` | One producer fills owned slots then release-publishes its write cursor; one consumer acquire-loads it and release-returns its read cursor. Producer acquires the read cursor before recycling. | Only for a single producer and consumer. Use bounded fan-in via short per-shard locks or an owner, not a ring per CPU pair. On full, return the item; register then recheck before parking to avoid a lost wake. A wake is not the memory barrier. |
+| `ConflictSet` | Plan on a pinned version outside locks, prepay resources, then check versions under guards. | Order by dataset, class, object, name or interval with a stable tie break. Coalesce overlaps and acquire in that order. On a missing page or conflict, drop guards and resume with the same operation identity. Queue contended writers fairly. |
+| `RegionGrant` | Spend nonoverlapping extents and prepaid bytes locally. | Serialize refill, withdrawal, birth issuance and final reuse per region. Do not promise lock-free allocation from the last free run. |
+| `DecisionSlot` | Submit immutable candidate and expected predecessor. | One selector per Pool. Hold a logical ticket over I/O, not a CPU lock. No other selector may start. A different paid edit can progress. |
+
+For kernel pointers use [RCU lifetime rules][eng-rcu]; in userspace use a
+reviewed equivalent or short locks until equivalent lifetime and pressure
+bounds are established. Never wait for I/O inside a read-side critical
+section. [Sequence counters][eng-seq] alone do not protect pointers. Use
+[ring publication rules][eng-ring] only where the producer count permits.
+CPU ordering does not replace [DMA synchronization][eng-dma], media flush
+or remote fencing. Kernel callbacks obey their sleep, allocation and
+[SIMD context limits][eng-fpu]. No unchecked shared-memory atomics across
+process death. Retain the registration until revocation and drain.
+
+**Visibility without a global mutation lock.** Each active shard has a
+versioned head. A one-shard edit installs a complete immutable successor
+under its writer guard. For a cross-shard edit, preallocate one descriptor,
+link all pending heads under ordered guards and release-publish one committed
+state after validation. A reader sees an old predecessor for a pending or
+aborted edit. For a multi-key read, pin all observed versions and validate
+heads and descriptor states again in a second pass starting after the last
+first read. Monotonic generations prevent ABA. Retry on change, then use
+ordered guards to capture the pins. Keep descriptor chains bounded by
+folding committed heads and limiting open edits. No per-read global epoch
+increment. Capture a cut by closing the current admission generation,
+draining its bounded active editors and freezing the committed shard heads.
+A selector cannot see half a linked edit. Order the admission switch with
+both admission and pinning; a read spanning a switch must retain one coherent
+view or restart before returning bytes.
+
+Do not wait for memory, fault a page, enter transport, join a child or take
+a lifecycle drain under a conflict guard. A rare operation with an unbounded
+read set (for example a deep ancestry check during rename) takes a scoped
+namespace-change exclusion token, walks in bounded windows, rechecks the
+fence and applies a bounded edit. It must not pin the entire ancestry or
+hold a CPU lock while waiting. Queue behind this token only mutations that
+can invalidate the walk. Bound pending tickets and report the blocked scope.
+
+#### Host scheduling and progress
+
+The userspace host has **separate shared read and write pools across all
+mounts and Pool processes**. Ordinary requests use them, not only optional
+transforms. No mount-local pool, hybrid inline fallback or second scheduler
+inside a block export. Keep distinct scrub/repair, trim and rebalance/rebake
+pools. Reserve progress for commit, recovery and release. A small host can
+park inactive workers and time-share cores; it cannot multiplex all classes
+onto one blocking worker. Keep the accounting and graph in kernel mode,
+not the userspace executor. No per-dataset thread, busy loop or CPU affinity
+requirement.
+
+Schedule per active Pool then dataset by deficit in bytes and estimated work,
+with an age limit and reserved service for mandatory lanes. Bound each turn
+in instructions or rows, bytes and fanout. Cap outstanding transfers per
+member and link. Start with one window; grow only while useful throughput
+rises without deadline regressions. Use measured bandwidth times service
+latency divided by transfer size as a concurrency estimate, not a grant.
+Shrink on queue inflation, timeouts, memory pressure or stalled returns.
+An idle device is not evidence that a compressed workload needs more I/O.
+
+A small transform runs on its already admitted pipeline worker. When the
+observed queue of runnable primitives and CPU cost exceed handoff and
+cache penalties, lend a bounded vector to the appropriate shared primitive
+pool. Require spare CPU, byte and return credit. Park the continuation,
+release the worker, resume once on its original lane. Reduce parallelism
+with hysteresis. Workers cannot synchronously call back into their parent
+queue. A short repair quantum must progress even during a read flood;
+close and sync cannot depend on obtaining optional scrub or prefetch slots.
+
+**Full-queue test.** Reserve a return cell for every issued child and a
+continuation before splitting. A saturated write pool can stop new writes,
+but cannot occupy the read reserve, consume the return cells or keep a
+selector waiting for a worker it has pinned. A missing child consumes its
+own grant until terminal or effective fence. The read reserve covers at
+least one cold lookup plus data step, not just a cache hit. At high space
+pressure, schedule the oldest actionable release and its required metadata
+I/O before more optional work. If the only candidate needs a live snapshot,
+report that constraint; don't spin a cleaner. At shutdown stop new opens,
+stop new work, drain or fence every issuer, satisfy final barriers, then
+retire the endpoint and complete export in the required carrier order.
+
+### One decision through recovery
+
+Use one open epoch and one closing or sealed epoch per Pool to start.
+Their combined debt fits one budget. Split work by active dataset and
+key range, not by carrier. Keep the serialization point small: admission
+validates the live edit; the selector validates the predecessor, fence,
+resource transfers and evidence for the changed paths. Data transforms,
+index walks, allocator search, member waits and graph verification must not
+run under one owner mutex. A second writer may prepare an independent
+edit, not choose a second successor.
+
+#### An actual mixed cut
+
+Suppose the selected predecessor is C40. A file write A replaces bytes
+`[0,4096)`; a block write V changes one block of a different dataset. A
+file sync captures A. B overwrites the same file range after the fence.
+
+1. A and V acquire different grants under the same ledger. A reads through
+   its accepted overlay. The file sync pins A's bytes, old edge, required
+   metadata and any earlier dependencies. B needs separate credit for the
+   overlap; it cannot change the image promised to A. If accepted, B is the
+   live read source even while A is being selected.
+2. The volume FLUSH closes V's earlier queue prefix. If both cuts are
+   ready, sort the **edits** by page, build each shared ancestor once, and
+   price a single successor to C40. Do not combine two roots computed from
+   C40. If V is missing an input and independent, let A progress; retain V's
+   grant and rebase its delta on C41. A required shared predecessor cannot
+   be skipped. A barrier already issued cannot cover a later append.
+3. Suppose V's child returns first. The terminal gives the slot back after
+   its bytes are safe to release, not the right to answer FLUSH. For a joint
+   cut both graphs have to verify before selecting C41. Queue a required
+   close result separately; its member error is not hidden by publication
+   of another edit. Never require a new arrival to run a continuation.
+4. Install C41, advance only covered waiters, and retain B's overlay and
+   debit. If the owner dies before B is durably covered, fresh import must
+   expose A and V for the acknowledged joint cut. If B was also selected,
+   expose B. Never clear B's dirty range on A's completion. If the two
+   cuts were separate, compare each result with its own coverage.
+
+The same rule applies to rename over an open victim: the two directory
+edits, victim link count, persisted orphan hold and parent updates are one
+edit. Recovery cannot pick one parent from each root. The last close drops
+the orphan hold only after all surviving handles and obligations permit it.
+
+#### Selector and log
+
+1. **Prepare.** Under an exact predecessor and writer epoch, assign fresh
+   ranges outside all protected views. Charge space and checks for every
+   target, including receipts and metadata. Write immutable data and changed
+   pages, then obtain the required durable barriers and independent readback
+   evidence. Verify exact lengths, frame identities, current epoch, policy,
+   distinct target identities and failure domains. Count neither a queued
+   request nor a synthetic, duplicate or wrong-generation receipt. A large
+   cut can use multiple bounded prepare windows; none selects a root.
+2. **Select.** Preserve the prior decision while writing the next protected
+   slot. Bind predecessor, cut, writer incarnation, topology, catalog, typed
+   roots, policies, placement, space maps, holds, retirements and log cuts
+   by exact commitments. Require the layout's decision evidence, barriers
+   and readback. The selected closure, not append order, is authoritative.
+   No speculative write may enter a region an existing recovery scanner can
+   accept. Change the recovery rule and all its writers together.
+3. **Join.** Recheck the exact mounted semantic root and any required table,
+   update the served view, account for outstanding pins and release only
+   covered claims. A failure here after selection fences the import. Keep
+   caller acknowledgement distinct from the on-media decision.
+4. **Recover.** Establish exclusion over the old owner, providers and device
+   access before writable activation. Read the bounded selector set; validate
+   the decision, bootstrap, selected roots and replay bounds. Resolve a
+   partial decision by the defined layout rule or refuse. Do not silently
+   choose an older root if the selected one is damaged. Replay selected
+   uncovered work in order and resume durable cursors. Check each lazy page
+   on first use and fail the affected operation on corruption. Do not advertise
+   a full integrity scan from a successful import. Keep any existing stronger
+   admission checks until the replacement proves equivalent protection.
+
+**First bring-up:** use checkpoint coverage for new durable paths. Preserve
+all already accepted intent obligations. **Target for small synchronous
+operations:** bounded per-dataset intent areas and a compact Pool decision
+covering exact prefixes. An entry binds edit identity, base, dependencies,
+replayable semantic delta or stable bytes, allocation claims and replay cost.
+The Pool decision advances only compatible prefixes with durable evidence,
+not a second autonomous log head. No replay by pathname. An ineligible
+operation waits for a checkpoint. Preserve ordering if a checkpoint would
+pass an older intent. A full ring forces fold using reserved capacity.
+
+Fold into the same page editor, record the applied prefix in the selected
+checkpoint, then free log space only when every required recovery image has
+advanced. A second crash must either repeat the exact unselected fold or see
+its applied marker, never debit space twice. Budget the selected but unfolded
+allocations in every subsequent admission. Compare the cost of the decision,
+fold, lifetime tracking and restart with a small checkpoint. If the log still
+rewrites the same closure or misses that comparison, remove the extra route.
+
+| Failure point | Required action |
+| --- | --- |
+| No effect, offer rejected | Return the unspent grant to the operation, restore the previous overlay and unmodified obligation; park or replan without changing the caller's guarantee. |
+| Known rejected member write at strict close | Deliver the error at close, keep the admitted data readable and charged. Unrelated safe work may progress. No implied sync acknowledgement. |
+| Attempted publication, uncertain barrier, failed verification or lost provider custody | Stop affected mutations and success replies. Preserve pins and claims until exact reconciliation or an effective fence. No alternate publisher or clean retry. |
+| Prepared, not selected | Ignore the candidate on recovery. Reuse its ranges only when no stale writer or transfer can still touch them. |
+| Selection possibly durable, reply lost | Resolve the exact decision on recovery. An unacknowledged operation may have committed; never infer absence from the missing reply. |
+| Bad selected dependency, conflicting selectors, stale topology or unreadable allocation state | Recover from verified redundancy for that exact identity if allowed, otherwise refuse or report integrity failure. Never guess free space or roll back an acknowledgement. |
+
+#### The network adds two interfaces
+
+**Who may act?** `Authority<Local>` is the imported device claim and local
+incarnation. `Authority<Cluster>` requires the committed configuration,
+term, holder incarnation, scope and granted rights. Establish authority at
+open and revalidate at the final point of mutation and selection. Local
+builds have no peer map or lease renewal path. A cluster adds a control
+protocol to the same transaction owner, not a second catalog, filesystem
+or block engine. [Mode changes](adr/0007-local-and-clustered-posix-block-modes.md)
+still require an explicit drain and ownership transfer.
+
+**Where does the I/O run?** A `MemberOp` is either local submission or a
+bounded request to the exact member owner. Remote submission carries the
+fence, operation identity, expected old state, range, reservation, birth,
+content commitment and required result. The receiver checks the grant at
+issue, records the necessary outcome and returns exact evidence. Never
+turn a peer's success into a local offset. A control majority establishes
+one decision order, not data durability. Require both the committed decision
+and the specified storage evidence. A reachable minority cannot issue new
+rights. A two-node configuration that loses its deciding majority stalls
+rather than assuming a timeout identifies the surviving writer.
+
+Use a bounded replay window per active session. Bind `(epoch, session,
+sequence)` to the request commitment and outcome. A repeat with identical
+input returns the reconciled outcome; a conflicting repeat fails. Persist
+acknowledgement watermarks before evicting results, reject old sequences
+rather than executing them again, and stop granting new work when an
+unreconciled window fills. Recover this state with the same decision order.
+Bound retransmissions, registered memory, per-peer bytes and total fanout.
+Separate credit for recall, recovery and return traffic from bulk data.
+
+A live remote cache hit needs current read authority or an explicitly
+pinned historical view. For conflicting access stop new grants, recall
+existing rights, flush dirty owners, invalidate conflicting kernel and
+remote views, and drain old terminals. A disconnected writer requires a
+fence **where old I/O can still happen**. A stale completion check alone
+cannot prevent a delayed overwrite or DMA. If the device, transport or
+client cannot enforce exclusion, quarantine the affected ranges and refuse
+transfer. A reconnect or lease timeout is insufficient. Transfer the final
+selected cut, replay bounds, outstanding holds, deduplication window and
+allocator grants, then activate the successor. Apply the same rule to a
+member replacement, degraded import, rebuild, roster change and export.
+
+Keep device discovery, lifecycle labels and topology decisions separate
+from dataset transactions. For removal, stop new placement on the member,
+walk its physical inverse index, move and verify each required copy, and
+recheck for residual placements, historical views and provider custody
+before committing retirement. Persist a bounded cursor. A crash midway
+cannot make an incompletely evacuated member disappear from the roster.
+
+**Scaling limit.** Let `b` be completed edits per decision and `t` the
+non-overlappable decision service time. Sustainable publication cannot
+exceed `b/t` edits per second. An arrival rate of a million edits/s at a
+1 ms decision interval requires at least a thousand edits per decision,
+even with unlimited CPU. A single synchronous stream may offer only one.
+Do not wait a millisecond to fill a batch. Shard preparation and ownership
+of grants; return compact verified subtree deltas to the selector. Measure
+bytes and CPU reaching that selector per changed page. No full cluster
+broadcast for a point write, no permanent per-client-by-device table.
+If the single-Pool frontier still dominates, report that limit. The
+[partitioned publication alternative](design/adaptive-storage.md#scale-the-authority-as-well-as-the-data-path)
+needs a new proof of consistent cuts, allocation isolation, transfer and
+cross-domain atomicity; it is not a knob in this design.
+
+### Replace the existing path and try to disprove the design
+
+**Source baseline: `tidefs/tidefs@41a7d0159b`.** The scope change after
+that pin is documentation only. These are concrete replacement points,
+not estimates based on package names. Keep the operating carriers. Change
+who makes the decision and what they have to hold.
+
+| Starting point on the pin | Change and work that must disappear |
+| --- | --- |
+| [FUSE](../apps/tidefs-posix-filesystem-adapter-daemon/src/fuse_vfs_adapter.rs) `write`, `flush`, `fsync` → [VFS](../crates/tidefs-local-filesystem/src/vfs_engine_impl.rs) → [mounted owner](../crates/tidefs-local-filesystem/src/lib.rs) `SharedPoolDatasetOwner`, `prepare_mounted_commit` | Move request execution off dispatch. Remove the owner mutex from page walks and member waits. Replace the unconditional `flush_all_write_buffers` at commit with the funded dependency closure. Keep real `FLUSH`, last-release, lock and error semantics. |
+| [Volume backend](../apps/tidefs-block-volume-adapter-daemon/src/canonical_volume.rs) → [runtime](../crates/tidefs-pool-runtime/src/lib.rs) `publish_volume_writeback`, `try_publish_combined_filesystem_checkpoint`, `try_select_shared_checkpoint` → [Pool](../crates/tidefs-local-object-store/src/pool/mod.rs) `try_put_canonical_root_with_shared_dependencies` | Keep the common publisher. Move physical eligibility and pricing out of the two semantic callers. Share one reservation, dependency plan and issue/return machine for singleton, mirror and other admitted layouts. Do not add a file-specific checkpoint variant. |
+| `FileSystemState`, [directory pages](../crates/tidefs-local-filesystem/src/directory_table/disk.rs), [indexed manifest](../crates/tidefs-local-filesystem/src/encoding.rs), [volume spans](../crates/tidefs-pool-runtime/src/volume_ranges.rs) | Keep ordered leaves and checked slices. Replace resident global inode, directory, extent and key-position maps with bounded cursors. Eliminate rebuilding a complete authenticated transaction or scanning all inodes to find one row. |
+| [Catalog](../crates/tidefs-dataset-catalog/src/lib.rs) `DatasetCatalog`, `CanonicalPoolRoot`, `encode_pool_root`, [recovery](../crates/tidefs-local-filesystem/src/recovery.rs) `load_selected_filesystem` | Stop encoding all catalog names and root entries on every unrelated data sync. Replace rebuilding mounted state at import with verified roots and a bounded recovery suffix. Do not conflate first-access cost with import savings. |
+| [Store](../crates/tidefs-local-object-store/src/store.rs) `LocalObjectStore`, `scan_block_device_for_index`, [raw inventory](../crates/tidefs-local-object-store/src/store/raw_inventory.rs) | Replace the all-live key index, history and scan-dependent free-space reconstruction with selected placement, reverse and region roots. Stop making independent writes wait for one replay-visible append tail. |
+| [Governor](../crates/tidefs-cache-core/src/governor.rs), [weighted ARC](../crates/tidefs-cache-core/src/weighted_arc.rs), mounted cache projections | Turn separate limits and resident estimates into transferable charged backing. Keep distinct policy queues, remove duplicate payloads and uncharged directory growth. |
+| [Replicated-volume apply](../crates/tidefs-pool-runtime/src/replicated_volume.rs), [cluster control](../apps/tidefsctl/src/commands/cluster.rs) | Bind the applied projection to the exact committed operation and placement evidence. Neither a fixed voter set nor a local mirror proves general clustered storage. |
+
+**Implementation order within one integration.** First model grant
+conservation, visibility, cut coverage, edge equivalence and retirement
+across crash. Then implement the shared page and reference operations,
+control-space bootstrap and checked readers. Switch admission, edit,
+publication, replay and reclamation together. Route both front ends and
+side jobs through the common scheduler, move real cache ownership and
+remove old decisions. Port the [native catalog](../kmod/src/ordinary/catalog.rs),
+[publisher](../kmod/src/ordinary/publish.rs), [block reader](../crates/tidefs-block-kmod/src/ordinary_member.rs),
+[VFS reader](../crates/tidefs-kmod-posix-vfs/ordinary_mount/envelope.rs),
+guest, offline, repair, send/receive and clustered consumers of changed
+records in the same cutover. Use the [unreleased layout rule](UNRELEASED_AUTHORITY_POLICY.md#core-rule):
+no version bump, fallback reader or independently writable old stack.
+Keep named external contracts. This order does not authorize adding new
+product functionality before its performance gate.
+
+Start with [independent placement](../proofs/local-root/IndependentPlacementCommit.v),
+[mapping pages](../proofs/local-root/AuthenticatedMappingPage.v),
+[page retirement](../proofs/local-root/IndexedPageRetirement.v),
+[host lane budgets](../proofs/local-root/HostExecutorLaneBudget.v),
+[slot retirement](../proofs/frame-join/SlotRetire.v) and
+[cluster replay](../proofs/cluster-delegation/CrashReplay.v). Extend their
+properties before implementing new transitions. In particular prove that
+compressed owner runs denote the literal edge set at every interrupted
+cursor, a frozen edit is visible all or not at all, every required terminal
+has reserved room, and a selected or physically pinned birth cannot be
+regranted. Model weak-memory publication separately from crash ordering.
+Device, kernel and peer assumptions need real tests. Review the complete
+integration before building, checking proofs or measuring it.
+
+#### Check the generated path
+
+For each hot loop specify the machine work it buys. Distinguish vector
+scheduling from SIMD. The former groups independent jobs; the latter is
+useful for suitable key lanes, checksums, byte comparisons, codecs and
+parity, not every pointer traversal. Select a supported implementation at
+initialization or per compatible batch. Keep scalar tails and an identical
+portable path. Avoid a CPU-feature test, virtual call, reference-count
+bounce or heap allocation per record. Use static specialization only for
+hot, finite choices. Share cold error paths. A larger instruction footprint
+can lose more than the saved dispatch.
+
+Inspect the **linked** release binaries, service and native modules actually
+used for the run, with their real feature sets, compiler, target, LTO and
+build IDs. Keep matching debug symbols. Disassemble the sampled caller as
+well as any out-of-line callee with `llvm-objdump -d --demangle` or the
+target equivalent. Check layout and stride, stack frames, spills, panic and
+allocation edges, indirect calls, locked instructions, vector width, tails
+and bytes moved. Compare portable and dispatched paths on supported CPUs;
+validate the untaken path as well. Assembly alone cannot count executions.
+Match instruction and allocation profiles, cache and branch misses, bus
+traffic, contention and scheduler traces to delivered work.
+
+| Loop | Expected code and rejection signal |
+| --- | --- |
+| Resident read hit | Bounded group probes, full key and view check, lifetime protection and needed reply transfer. Investigate any allocator, mandatory global write, serialized IPC for each stage or full-body copy. |
+| Range splice and page seek | Borrowed validated slots and path-local edits. Reject full map materialization, dynamic comparison dispatch per key or repeated verification of an unchanged page inside one valid pin. |
+| Frame classify and transform | Dense ID iteration, bounded compaction and direct or batch-selected kernels. Reject a boxed future per child, mandatory flattening, unbounded gather, slower width-one latency or an architecture-specific result difference. |
+| Admission and completion | Move slot ownership, debit a local grant, batch returns. Reject global cache-line traffic proportional to vector width, duplicate callbacks or hidden lock-held member I/O. |
+| Prepare and publish | Work follows changed paths, actual placements and required verification. Reject duplicate encoders, per-object round trips through a central owner or recopying unchanged datasets. |
+
+#### Carrier decisions
+
+- **Serial floor.** In the [8,192-file trace](../validation/source-tree-slice/linux-7.0-full-owner-cut-comparison.md#measure-member-waits-inside-close),
+  member syncs inside close alone occupied 27.510 s. OpenZFS finished
+  through final sync in 1.823679 s. That leaves about **223 µs per file**
+  even with all other work free, versus **3,358 µs** in those waits. This
+  historical trace includes scheduling. It is not a device latency bound.
+  Start an exact required seal as soon as possible and reuse its verified
+  result if still current. Recompute the non-overlappable part on matched
+  hardware. If it alone exceeds the budget, report the contract or media
+  constraint. Do not hide a changed close guarantee behind an executor.
+- **Same-mount progress.** Hold A's real content barrier. With spare grants
+  require B's write and read through another handle and C's cold read to
+  finish before release. Delay a required waiter. Exercise [failed member
+  writes](../validation/mounted-close-member-write-failure/README.md),
+  duplicate descriptors, last release, interruption and provider death.
+  Hold a read and a write separately at width one and two on the same
+  mount, across mounts and across two Pool processes. Check actual routing,
+  terminal capacity and no hidden private worker.
+- **Mixed durability.** Repeat the mixed cut in both orders with selection
+  held, partial prepare, torn selector, wrong receipt, one mirror advanced,
+  altered table, lost reply and a second crash during recovery. Use an
+  independent acknowledged-state ledger. Reopen through fresh processes;
+  distinguish process loss, guest loss and physical power failure. Check
+  sync and first-sync tails, not just aggregate bandwidth. Exercise real
+  multiqueue preflush/FUA, resize, sparse overwrite, zero, discard and
+  filesystem-on-volume against a zvol.
+- **Footprint and lifetime.** On fixed hardware grow cold population by
+  orders of magnitude, then vary RAM independently. Test cold random paths,
+  hot directories, scans, hard links, giant sparse offsets, snapshots,
+  clone branches where admitted, stalled readers and last-reference drops.
+  Refill fragmented media through multiple turnovers during scrub, repair,
+  relocation and trim. Require bounded peak memory, bounded replay, a
+  plateau in deferred work, useful background progress and real space reuse.
+  A reduced import time paid back in the first traversal is not a win.
+- **Scale.** Sweep offered concurrency and available cores independently.
+  Compare equal durability, freshness and failure domains against CephFS
+  and RBD for clustered behavior. Vary clients and nodes on **one Pool**.
+  Include a hot directory, checkpoints, slow peers, recall storms, holder
+  loss, partition, reconfiguration, rebuild and repeated old-writer I/O.
+  Report the bottleneck and unavailable operations, not just total IOPS.
+
+Apply the [performance gate](TEST_SIGNAL_POLICY.md#performance-acceptance)
+to the complete installed path. Alternate at least three measured runs per
+side. Require at least OpenZFS throughput and no worse p95, allowing only
+measured noise capped at 5% per metric. Time the applicable preselected
+xfstests rows and set against a supported reference, each at most 1.25×.
+Report misses and refusals separately, including configurations unable to
+boot. Include final drain, recovery, first access and export. Recheck the
+[full archive](../validation/source-tree-slice/linux-7.0-full-owner-cut-comparison.md#repeat-with-counters-on-the-full-tree)
+that took 658.82 s versus 28.80 s through sync and 70.50 s versus 3.42 s
+to ready. No subsystem result certifies the architecture.
+
+[eng-file]: https://github.com/openzfs/zfs/blob/zfs-2.4.1/module/zfs/zfs_vnops.c
+[eng-zvol]: https://github.com/openzfs/zfs/blob/zfs-2.4.1/module/os/linux/zfs/zvol_os.c
+[eng-dbuf]: https://github.com/openzfs/zfs/blob/zfs-2.4.1/module/zfs/dbuf.c
+[eng-txg]: https://github.com/openzfs/zfs/blob/zfs-2.4.1/module/zfs/txg.c
+[eng-zio]: https://github.com/openzfs/zfs/blob/zfs-2.4.1/module/zfs/zio.c
+[eng-abd]: https://github.com/openzfs/zfs/blob/zfs-2.4.1/module/zfs/abd.c
+[eng-zil]: https://github.com/openzfs/zfs/blob/zfs-2.4.1/module/zfs/zil.c
+[eng-brt]: https://github.com/openzfs/zfs/blob/zfs-2.4.1/module/zfs/brt.c
+[eng-metaslab]: https://github.com/openzfs/zfs/blob/zfs-2.4.1/module/zfs/metaslab.c
+[eng-arc]: https://github.com/openzfs/zfs/blob/zfs-2.4.1/module/zfs/arc.c
+[eng-vpp]: https://github.com/FDio/vpp/blob/v25.06/src/vlib/node.h
+[eng-caps]: https://docs.ceph.com/en/latest/cephfs/capabilities/
+[eng-rcu]: https://docs.kernel.org/RCU/whatisRCU.html
+[eng-seq]: https://docs.kernel.org/locking/seqlock.html
+[eng-ring]: https://docs.kernel.org/core-api/circular-buffers.html
+[eng-dma]: https://docs.kernel.org/core-api/dma-api-howto.html
+[eng-fpu]: https://docs.kernel.org/core-api/floating-point.html
 
 ## Current Runtime And Authority Map
 
