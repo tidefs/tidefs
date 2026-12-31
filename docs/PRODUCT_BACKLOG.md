@@ -26557,6 +26557,14 @@ the first unlink. A failed or incomplete walk must never authorize
 reuse. Check interrupted cursor publication and cold import. This is
 the logical ownership side, not the separate mapped member turnover,
 file manifest, receipt pricing or native writer work.
+For the same Pool cut, maintain dataset ID-to-name bindings in
+`tidefs-dataset-catalog` and use them in `tidefs-pool-runtime` for
+lineage checks and cold open. Do not copy the whole catalog to find a
+parent or re-encode unchanged dataset rows on ordinary sync. Check
+ambiguous IDs, rename, release of a reservation, snapshot and clone
+reopen, and exact agreement with the native root reader. This covers
+the common directory and its userspace publisher, not a second format
+or a change to native admission.
 Start the [shared engine](ARCHITECTURE.md#storage-engine-from-the-operation-down)
 cutover with one bounded range walk for file and volume edits. In
 `tidefs-local-filesystem` and `tidefs-pool-runtime`, resolve pending bytes,
