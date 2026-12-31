@@ -26562,9 +26562,14 @@ For the same Pool cut, maintain dataset ID-to-name bindings in
 lineage checks and cold open. Do not copy the whole catalog to find a
 parent or re-encode unchanged dataset rows on ordinary sync. Check
 ambiguous IDs, rename, release of a reservation, snapshot and clone
-reopen, and exact agreement with the native root reader. This covers
-the common directory and its userspace publisher, not a second format
-or a change to native admission.
+reopen, and exact agreement with the native root reader. Bound the
+directory bytes rewritten by an ordinary data sync as the catalog
+grows. Change the common Pool-root encoding in place, including the
+native row and frontier updates, userspace publication, cold, offline
+and repair readers, and retirement of displaced directory pages. Check
+an interrupted change and refusal of a missing or misbound page through
+both carriers. This does not change native admission, its intent and
+selector protocols, or the separate mapped-member work.
 Start the [shared engine](ARCHITECTURE.md#storage-engine-from-the-operation-down)
 cutover with one bounded range walk for file and volume edits. In
 `tidefs-local-filesystem` and `tidefs-pool-runtime`, resolve pending bytes,
