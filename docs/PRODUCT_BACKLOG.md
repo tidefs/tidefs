@@ -26570,6 +26570,13 @@ and repair readers, and retirement of displaced directory pages. Check
 an interrupted change and refusal of a missing or misbound page through
 both carriers. This does not change native admission, its intent and
 selector protocols, or the separate mapped-member work.
+For enrolled block members, bind Pool application to the exact committed
+write in `tidefs-pool-log` and `tidefs-pool-runtime`. Reopen against the
+original voter journal without retaining a second in-memory history of
+successful writes. Check interrupted application, a mismatched write or
+predecessor, and a member ahead of the committed prefix. This covers
+the local projection and its receipts, not quorum policy, journal storage,
+the filesystem voter, peer transport or the cold ublk rejoin investigation.
 Start the [shared engine](ARCHITECTURE.md#storage-engine-from-the-operation-down)
 cutover with one bounded range walk for file and volume edits. In
 `tidefs-local-filesystem` and `tidefs-pool-runtime`, resolve pending bytes,
